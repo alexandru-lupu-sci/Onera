@@ -145,7 +145,7 @@
           border: "#263347", dragBorder: "#6fa3d4",
           zero: "rgba(122,136,156,0.22)", delta: "rgba(122,136,156,0.34)",
           grid5s: "rgba(122,136,156,0.14)", epBound: "rgba(166,179,196,0.30)",
-          hlBg: "rgba(78,123,186,0.11)", dragBg: "rgba(78,123,186,0.16)",
+          hlBg: "rgba(78,123,186,0.06)", dragBg: "rgba(78,123,186,0.16)",
           epHi: "#7aa7d6", epMuted: "rgba(122,136,156,0.78)",
           rmBg: "rgba(122,136,156,0.14)", rmBgHot: "rgba(204,114,124,0.22)",
           rmStroke: "#7a889c", rmStrokeHot: "#cc727c",
@@ -161,7 +161,7 @@
           border: "#475569", dragBorder: "#60a5fa",
           zero: "rgba(148,163,184,0.28)", delta: "rgba(148,163,184,0.42)",
           grid5s: "rgba(148,163,184,0.20)", epBound: "rgba(203,213,225,0.40)",
-          hlBg: "rgba(83,134,207,0.12)", dragBg: "rgba(83,134,207,0.16)",
+          hlBg: "rgba(83,134,207,0.065)", dragBg: "rgba(83,134,207,0.16)",
           epHi: "#7eb2f0", epMuted: "rgba(148,163,184,0.85)",
           rmBg: "rgba(148,163,184,0.16)", rmBgHot: "rgba(235,132,142,0.24)",
           rmStroke: "#94a3b8", rmStrokeHot: "#eb848e",
@@ -177,7 +177,7 @@
           border: "#94a3b8", dragBorder: "#5b8fd9",
           zero: "rgba(148,163,184,0.45)", delta: "rgba(100,116,139,0.52)",
           grid5s: "rgba(148,163,184,0.34)", epBound: "rgba(51,65,85,0.42)",
-          hlBg: "rgba(91,143,217,0.08)", dragBg: "rgba(91,143,217,0.10)",
+          hlBg: "rgba(91,143,217,0.045)", dragBg: "rgba(91,143,217,0.10)",
           epHi: "#467ac4", epMuted: "rgba(100,116,139,0.85)",
           rmBg: "rgba(148,163,184,0.14)", rmBgHot: "rgba(222,107,118,0.18)",
           rmStroke: "#64748b", rmStrokeHot: "#de6b76",
@@ -1178,6 +1178,27 @@
 
       getVisibleChannelNames: function () {
         return st.chs.map(function (c) { return c.name; });
+      },
+
+      stepAmpScale: function (delta) {
+        if (!sessionMeta) return;
+        var vals = [];
+        if (ampSel && ampSel.options && ampSel.options.length) {
+          for (var i = 0; i < ampSel.options.length; i++) {
+            var n = parseInt(ampSel.options[i].value, 10);
+            if (!isNaN(n)) vals.push(n);
+          }
+        }
+        if (!vals.length) vals = [0, 35, 50, 75, 100, 150, 200];
+        var curIdx = vals.indexOf(Number(st.ampScale || 0));
+        if (curIdx < 0) curIdx = 0;
+        var nextIdx = Math.max(0, Math.min(vals.length - 1, curIdx + (delta < 0 ? -1 : 1)));
+        var nv = vals[nextIdx];
+        if (nv !== st.ampScale) {
+          st.ampScale = nv;
+          saveSessionView();
+          drawCanvas();
+        }
       },
 
       setTheme: function (theme) {
