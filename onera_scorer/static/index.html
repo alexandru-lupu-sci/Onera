@@ -304,7 +304,7 @@
           <button type="button" id="btn_stage_art" class="btn btn-coral" data-stage="ART">ART</button>
           <button type="button" id="btn_toggle_ma" class="btn">+ MA</button>
 
-          <button type="button" id="btn_revert" class="btn">↩️ Revert</button>
+          <button type="button" id="btn_revert" class="btn" title="Revert last edit (Key: Backspace or Ctrl/Cmd+Z)">↩️ Revert</button>
           <button type="button" id="btn_clear_all" class="btn btn-coral">🗑️ Clear All</button>
 
           <span class="onera-tb-sep">|</span>
@@ -320,11 +320,11 @@
 
           <span class="onera-tb-sep">|</span>
 
-          <button type="button" id="onera_keys_btn" class="onera-ctrl-btn is-standalone onera-fs-only" title="Shortcuts: 0=W · 1=N1 · 2=N2 · 3=N3 · 5=REM · F=ART · G=+MA · X=Unselect · ←/→=Epoch · Multi-select: Hold Ctrl (Cmd on macOS) + Click · Shift + Drag">⌨ Keys</button>
+          <button type="button" id="onera_keys_btn" class="onera-ctrl-btn is-standalone onera-fs-only" title="Shortcuts: 0=W · 1=N1 · 2=N2 · 3=N3 · 5=REM · F=ART · G=+MA · X=Unselect · Backspace=Revert · ←/→=Epoch · ↑/↓=Amp · Multi-select: Hold Ctrl (Cmd on macOS) + Click · Shift + Drag">⌨ Keys</button>
           <button type="button" id="onera_fs_btn" class="onera-ctrl-btn is-standalone fs-toggle-btn" title="Toggle Full-Screen Scoring Workspace (Esc to exit)">⛶ Full Screen</button>
         </div>
         <div id="shortcuts_bar" class="shortcuts-bar">
-          <b>Shortcuts:</b> <code>0</code>=W · <code>1</code>=N1 · <code>2</code>=N2 · <code>3</code>=N3 · <code>5</code>=REM · <code>F</code>=ART · <code>G</code>=+MA · <code>X</code>=Unselect · <code>←</code>/<code>→</code>=Epoch · <b>Multi-Select:</b> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click · <code>Shift</code> + Drag
+          <b>Shortcuts:</b> <code>0</code>=W · <code>1</code>=N1 · <code>2</code>=N2 · <code>3</code>=N3 · <code>5</code>=REM · <code>F</code>=ART · <code>G</code>=+MA · <code>X</code>=Unselect · <code>Backspace</code>=Revert · <code>←</code>/<code>→</code>=Epoch · <code>↑</code>/<code>↓</code>=Amp · <b>Multi-Select:</b> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click · <code>Shift</code> + Drag
         </div>
       </div>
 
@@ -361,7 +361,7 @@
             </select>
             <div id="onera_wave_title" class="wave-title">30s Pre-Filtered Waveforms</div>
             <div class="wave-controls">
-              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG/EOG traces (EMG/ECG/misc stay auto-scaled)">
+              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG/EOG traces (Keys: ↑/↓ · EMG/ECG/misc stay auto-scaled)">
                 <option value="0">Amp: Auto</option>
                 <option value="35">±35 µV</option>
                 <option value="50">±50 µV</option>

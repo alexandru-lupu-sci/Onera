@@ -1698,14 +1698,20 @@
       else if (c === "KeyF" || k === "f" || k === "F") act = "ART";
       else if (c === "KeyG" || k === "g" || k === "G") act = "MA";
       else if (c === "KeyX" || k === "x" || k === "X") act = "UNSELECT";
+      else if (c === "Backspace" || k === "Backspace") act = "REVERT";
       else if (c === "ArrowLeft" || k === "ArrowLeft") act = "PREV";
       else if (c === "ArrowRight" || k === "ArrowRight") act = "NEXT";
+      else if (c === "ArrowUp" || k === "ArrowUp") act = "AMP_UP";
+      else if (c === "ArrowDown" || k === "ArrowDown") act = "AMP_DOWN";
       if (!act) return;
-      if (e.repeat && act !== "PREV" && act !== "NEXT") return;
+      if (e.repeat && act !== "PREV" && act !== "NEXT" && act !== "AMP_UP" && act !== "AMP_DOWN") return;
 
       e.preventDefault();
       if (act === "PREV") jumpSingle(state.activeEp - 1);
       else if (act === "NEXT") jumpSingle(state.activeEp + 1);
+      else if (act === "AMP_UP") { if (waveView) waveView.stepAmpScale(-1); }
+      else if (act === "AMP_DOWN") { if (waveView) waveView.stepAmpScale(1); }
+      else if (act === "REVERT") { if (state.session.can_undo) revertLast(); }
       else if (act === "UNSELECT") unselectEpochs();
       else if (act === "MA") toggleMa();
       else applyStage(act);
