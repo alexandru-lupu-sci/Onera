@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import datetime
 import html as html_lib
 import json
@@ -423,6 +424,14 @@ class SessionManager:
 
         job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
+            if len(self.jobs) >= 16:
+                stale = [
+                    jid
+                    for jid, jinfo in self.jobs.items()
+                    if jinfo.get("status") in ("done", "error")
+                ]
+                for jid in stale[:-8]:
+                    self.jobs.pop(jid, None)
             self.jobs[job_id] = {
                 "job_id": job_id,
                 "status": "running",
@@ -525,22 +534,24 @@ class SessionManager:
                 emg_ch: str | None = None
 
                 if not is_yasa_run:
-                    raw_manual_chs = config.get("manual_chs") or config.get("visual_chs") or []
-                    display_chs = [
-                        c
-                        for c in raw_manual_chs  # type: ignore[union-attr]
-                        if c in all_ch_names and c not in ref_chs
-                    ]
+                    raw_vis_chs = config.get("visual_chs") or config.get("manual_chs") or []
+                    display_chs = list(
+                        dict.fromkeys(
+                            c
+                            for c in raw_vis_chs  # type: ignore[union-attr]
+                            if c in all_ch_names and c not in ref_chs
+                        )
+                    )
                     if not display_chs:
-                        display_chs = [c for c in all_ch_names if c not in ref_chs][:4] or list(all_ch_names[:4])
+                        ch_order_rank = {"eog": 0, "eeg": 1, "emg": 2, "ecg": 3, "resp": 4, "misc": 5}
+                        non_ref_fallback = [c for c in all_ch_names if c not in ref_chs][:4] or list(all_ch_names[:4])
+                        man_types_preview = classify_sleep_channels(non_ref_fallback, ref_chs=ref_chs)
+                        display_chs = sorted(
+                            list(dict.fromkeys(non_ref_fallback)),
+                            key=lambda c: ch_order_rank.get(man_types_preview.get(c, "eeg"), 5),
+                        )
                     if not display_chs:
                         raise ValueError("No valid display channels selected.")
-                    ch_order_rank = {"eeg": 0, "eog": 1, "emg": 2, "ecg": 3, "misc": 4}
-                    man_types_preview = classify_sleep_channels(display_chs, ref_chs=ref_chs)
-                    display_chs = sorted(
-                        list(dict.fromkeys(display_chs)),
-                        key=lambda c: ch_order_rank.get(man_types_preview.get(c, "eeg"), 4),
-                    )
                     pick_chs = list(dict.fromkeys(display_chs + ref_chs))
                 else:
                     primary_eeg = str(config.get("primary_eeg") or "")
@@ -572,12 +583,14 @@ class SessionManager:
                             c for c in active_eegs + [eog_ch, emg_ch] if c and c in all_ch_names
                         )
                     )
-                    extra_vis_chs = [
-                        c
-                        for c in (config.get("visual_chs") or [])  # type: ignore[union-attr]
-                        if c in all_ch_names and c not in ref_chs and c not in yasa_chs
-                    ]
-                    needed_chs = list(dict.fromkeys(yasa_chs + extra_vis_chs))
+                    requested_vis = list(
+                        dict.fromkeys(
+                            c
+                            for c in (config.get("visual_chs") or config.get("manual_chs") or [])  # type: ignore[union-attr]
+                            if c in all_ch_names and c not in ref_chs
+                        )
+                    )
+                    needed_chs = list(dict.fromkeys(yasa_chs + requested_vis))
                     pick_chs = list(dict.fromkeys(needed_chs + ref_chs))
 
                 raw_channels: dict = self.data_cache["channels"]  # type: ignore[assignment]
@@ -700,11 +713,14 @@ class SessionManager:
                     needed_types_map = classify_sleep_channels(needed_chs, ref_chs=ref_chs)
                     needed_types_map.update(auto_type_overrides)
                     needed_types_preview = [needed_types_map.get(c, "eeg") for c in needed_chs]
-                    ch_order_rank = {"eeg": 0, "eog": 1, "emg": 2, "ecg": 3, "misc": 4}
-                    disp_picks = sorted(
-                        range(len(needed_chs)),
-                        key=lambda i: ch_order_rank.get(needed_types_preview[i], 4),
-                    )
+                    ch_order_rank = {"eog": 0, "eeg": 1, "emg": 2, "ecg": 3, "resp": 4, "misc": 5}
+                    if requested_vis:
+                        disp_picks = [needed_chs.index(c) for c in requested_vis if c in needed_chs]
+                    else:
+                        disp_picks = sorted(
+                            range(len(needed_chs)),
+                            key=lambda i: ch_order_rank.get(needed_types_preview[i], 5),
+                        )
                     if not disp_picks:
                         disp_picks = list(range(min(3, len(needed_chs))))
                     display_chs = [needed_chs[i] for i in disp_picks]
@@ -800,8 +816,8 @@ class SessionManager:
                         top2_idx = sorted_idxs[1] if sorted_idxs[0] == chosen_idx else sorted_idxs[0]
                         runner = STAGE_ORDER[int(top2_idx)]
                         margin = 100.0 * float(ep_probs[chosen_idx] - ep_probs[top2_idx])
-                        vote_counts = pd.Series(votes).value_counts()
-                        vote_str = " | ".join(f"{k}:{v}" for k, v in vote_counts.items())
+                        vote_counts = Counter(votes).most_common()
+                        vote_str = " | ".join(f"{k}:{v}" for k, v in vote_counts)
 
                         raw_yasa_stages.append(chosen)
                         agreement_pcts.append(round(agree, 1))
@@ -1118,10 +1134,11 @@ class SessionManager:
                         is_flagged.append(flagged)
                         flag_reasons.append(reason_str)
                         base_status.append(st_lbl)
+                        agr_hover = f" | Agree: {agr_i:.0f}%" if len(active_eegs) > 1 else ""
                         base_hover.append(
                             f"<b>Ep #{i + 1}</b> ({time_starts[i]}–{time_ends[i]})<br>"
                             f"Stage: <b>{auto_i}</b> ({html_lib.escape(str(st_lbl))})<br>"
-                            f"Confidence: <b>{conf_i:.1f}%</b> | Agree: {agr_i:.0f}%<br>"
+                            f"Confidence: <b>{conf_i:.1f}%</b>{agr_hover}<br>"
                             f"Note: {html_lib.escape(str(reason_str))}"
                         )
 
@@ -1537,13 +1554,27 @@ class SessionManager:
         s1_lbl = str(cmeta.get("scorer1_label") or "Scorer 1")
         s2_lbl = str(cmeta.get("scorer2_label") or "Scorer 2")
         has_yasa = bool(cmeta.get("has_yasa", not is_manual_mode))
+        show_agr = len(bundle.get("active_eegs_used") or []) > 1  # type: ignore[arg-type]
 
         patches: list[dict[str, object]] = []
+        auto_all = base_df["Auto_Stage"].tolist()
+        base_status_col = base_df["Base_Status"].tolist()
+        base_hover_col = base_df["Base_Hover"].tolist()
+        t_starts_col = base_df["Time_Start"].tolist()
+        t_ends_col = base_df["Time_End"].tolist()
+        confs_col = base_df["Confidence_Pct"].tolist()
+        agrs_col = base_df["Agreement_Pct"].tolist()
+        reasons_col = base_df["Flag_Reason"].tolist()
+        raw_yasa_col = base_df["Raw_YASA_Stage"].tolist() if "Raw_YASA_Stage" in base_df.columns else [""] * n_ep
+        s1_st_col = base_df["Scorer1_Stage"].tolist() if is_consensus_mode else []
+        s2_st_col = base_df["Scorer2_Stage"].tolist() if is_consensus_mode else []
+        s1_ma_col = base_df["Scorer1_MA"].tolist() if is_consensus_mode else []
+        s2_ma_col = base_df["Scorer2_MA"].tolist() if is_consensus_mode else []
+
         for idx in sorted(set(indices)):
             if not (0 <= idx < n_ep):
                 continue
-            row = base_df.iloc[idx]
-            auto_st = str(row["Auto_Stage"])
+            auto_st = str(auto_all[idx])
             is_ed = idx in edits
             final_st = str(edits[idx]) if is_ed else auto_st
             has_ma = idx in mas
@@ -1553,23 +1584,24 @@ class SessionManager:
                 final_stage=final_st,
                 is_manual_edit=is_ed,
                 has_ma=has_ma,
-                base_status=str(row["Base_Status"]),
-                base_hover=str(row["Base_Hover"]),
-                time_start=str(row["Time_Start"]),
-                time_end=str(row["Time_End"]),
-                conf_pct=float(row["Confidence_Pct"]),
-                agr_pct=float(row["Agreement_Pct"]),
-                flag_reason=str(row["Flag_Reason"]),
+                base_status=str(base_status_col[idx]),
+                base_hover=str(base_hover_col[idx]),
+                time_start=str(t_starts_col[idx]),
+                time_end=str(t_ends_col[idx]),
+                conf_pct=float(confs_col[idx]),
+                agr_pct=float(agrs_col[idx]),
+                flag_reason=str(reasons_col[idx]),
                 is_manual_mode=is_manual_mode,
                 is_consensus_mode=is_consensus_mode,
                 s1_label=s1_lbl,
                 s2_label=s2_lbl,
-                s1_stage=str(row["Scorer1_Stage"]) if is_consensus_mode else "",
-                s2_stage=str(row["Scorer2_Stage"]) if is_consensus_mode else "",
-                s1_ma=bool(row["Scorer1_MA"]) if is_consensus_mode else False,
-                s2_ma=bool(row["Scorer2_MA"]) if is_consensus_mode else False,
+                s1_stage=str(s1_st_col[idx]) if is_consensus_mode else "",
+                s2_stage=str(s2_st_col[idx]) if is_consensus_mode else "",
+                s1_ma=bool(s1_ma_col[idx]) if is_consensus_mode else False,
+                s2_ma=bool(s2_ma_col[idx]) if is_consensus_mode else False,
                 has_yasa=has_yasa,
-                yasa_stage=str(row["Raw_YASA_Stage"]) if "Raw_YASA_Stage" in row else "",
+                yasa_stage=str(raw_yasa_col[idx]),
+                show_agreement=show_agr,
             )
             patches.append({
                 "idx": idx,
@@ -1580,7 +1612,6 @@ class SessionManager:
                 "hover_text": hover,
             })
 
-        auto_all = base_df["Auto_Stage"].tolist()
         final_all = [edits.get(i, auto_all[i]) for i in range(n_ep)]
         has_s4 = "S4" in final_all
         jump_indices = (
@@ -1811,6 +1842,23 @@ class SessionManager:
         ch_bytes_list: list[bytes] = []
         byte_offset = 0
 
+        need_resample = ep_samps > MAX_SMOOTH_PTS_PER_EP
+        rs_idx0: np.ndarray | None = None
+        rs_idx1: np.ndarray | None = None
+        rs_frac: np.ndarray | None = None
+        if need_resample:
+            x_new = np.linspace(0.0, float(ep_samps), SMOOTH_RESAMPLE_PTS + 1, dtype=np.float64)
+            rs_idx0 = np.floor(x_new).astype(np.intp)
+            rs_idx1 = np.minimum(rs_idx0 + 1, ep_samps)
+            rs_frac = (x_new - rs_idx0).astype(np.float32)
+
+        emg_edges = (
+            np.linspace(0, ep_samps, EMG_BINS_PER_EP + 1, dtype=int)
+            if ep_samps >= EMG_BINS_PER_EP * 2
+            else None
+        )
+        ds_buf = np.empty(EMG_BINS_PER_EP * 2, dtype=np.float32) if emg_edges is not None else None
+
         for ch_name in ch_list:
             loaded = self.ensure_display_channel(ch_name)
             if loaded is None:
@@ -1820,12 +1868,12 @@ class SessionManager:
             ctype = str(loaded["type"])
             encode_max = float(loaded["encodeMax"])  # type: ignore[arg-type]
             w_len = int(w1d.shape[0])
-            scale_q = 32767.0 / max(1e-12, encode_max)
+            scale_q = np.float32(32767.0 / max(1e-12, encode_max))
 
-            is_emg_minmax = ctype == "emg" and ep_samps >= EMG_BINS_PER_EP * 2
+            is_emg_minmax = ctype == "emg" and emg_edges is not None
             if is_emg_minmax:
+                assert emg_edges is not None and ds_buf is not None
                 pts_per_ep = EMG_BINS_PER_EP * 2
-                edges = np.linspace(0, ep_samps, EMG_BINS_PER_EP + 1, dtype=int)
                 out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
                 for bi, ep in enumerate(range(s_ep, e_ep)):
                     s0 = ep * ep_samps
@@ -1840,15 +1888,11 @@ class SessionManager:
                         seg[:avail] = w1d[s0 : s0 + avail]
                     if not np.all(np.isfinite(seg)):
                         seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
-                    ds = np.empty(pts_per_ep, dtype=np.float64)
-                    ds[0::2] = np.minimum.reduceat(seg, edges[:-1])
-                    ds[1::2] = np.maximum.reduceat(seg, edges[:-1])
-                    out_q[bi] = np.clip(np.round(ds * scale_q), -32767, 32767).astype("<i2")
+                    ds_buf[0::2] = np.minimum.reduceat(seg, emg_edges[:-1])
+                    ds_buf[1::2] = np.maximum.reduceat(seg, emg_edges[:-1])
+                    out_q[bi] = np.clip(np.rint(ds_buf * scale_q), -32767.0, 32767.0).astype("<i2")
             else:
-                need_resample = ep_samps > MAX_SMOOTH_PTS_PER_EP
                 pts_per_ep = (SMOOTH_RESAMPLE_PTS + 1) if need_resample else (ep_samps + 1)
-                x_new = np.linspace(0.0, float(ep_samps), SMOOTH_RESAMPLE_PTS + 1) if need_resample else None
-                x_old = np.arange(ep_samps + 1, dtype=np.float64) if need_resample else None
                 out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
                 need_len = ep_samps + 1
                 for bi, ep in enumerate(range(s_ep, e_ep)):
@@ -1867,10 +1911,12 @@ class SessionManager:
                     if not np.all(np.isfinite(seg)):
                         seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
                     if need_resample:
-                        vals = np.interp(x_new, x_old, seg)  # type: ignore[arg-type]
+                        assert rs_idx0 is not None and rs_idx1 is not None and rs_frac is not None
+                        v0 = seg[rs_idx0]
+                        vals = v0 + (seg[rs_idx1] - v0) * rs_frac
                     else:
-                        vals = seg.astype(np.float64, copy=False)
-                    out_q[bi] = np.clip(np.round(vals * scale_q), -32767, 32767).astype("<i2")
+                        vals = seg
+                    out_q[bi] = np.clip(np.rint(vals * scale_q), -32767.0, 32767.0).astype("<i2")
 
             raw_bytes = out_q.tobytes()
             ch_meta_list.append({

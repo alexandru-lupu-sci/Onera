@@ -42,11 +42,13 @@ WAVE_PALETTE = {
     "eog": "#268074",
     "emg": "#b54854",
     "ecg": "#6c52a8",
+    "resp": "#2d8a68",
     "misc": "#475569",
 }
 MULTI_ELECTRODE_PRESETS = {
-    "Preset 1: Frontal-Central Quad [F3, F4, C3, C4] (Recommended)": ["F3", "F4", "C3", "C4"],
-    "Preset 2: Contralateral Pair [F4, C3]": ["F4", "C3"],
+    "Frontal-Central Quad [F3, F4, C3, C4] (Recommended)": ["F3", "F4", "C3", "C4"],
+    "Central Pair [C3, C4] (Fast, YASA-Native)": ["C3", "C4"],
+    "Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]": ["F3", "F4", "C3", "C4", "O1", "O2"],
 }
 MAX_SMOOTH_PTS_PER_EP = 7680
 SMOOTH_RESAMPLE_PTS = 6000
@@ -804,7 +806,7 @@ def compute_inter_rater_metrics(
 
 
 def classify_sleep_channels(ch_names: list[str], ref_chs: list[str] | None = None) -> dict[str, str]:
-    """Classify PSG channel names into MNE physiological types ('eeg', 'eog', 'emg', 'ecg', 'misc')."""
+    """Classify PSG channel names into MNE physiological types ('eeg', 'eog', 'emg', 'ecg', 'resp', 'misc')."""
     ref_set = set(ref_chs or [])
     ch_types: dict[str, str] = {}
     for ch in ch_names:
@@ -826,6 +828,7 @@ def classify_sleep_channels(ch_names: list[str], ref_chs: list[str] | None = Non
             for k in (
                 "RESP",
                 "FLOW",
+                "AIRFLOW",
                 "NASAL",
                 "ORAL",
                 "THERM",
@@ -833,6 +836,14 @@ def classify_sleep_channels(ch_names: list[str], ref_chs: list[str] | None = Non
                 "ABDO",
                 "BELT",
                 "EFFORT",
+                "CHEST",
+                "PNEUMO",
+            )
+        ):
+            ch_types[ch] = "resp"
+        elif any(
+            k in up
+            for k in (
                 "SNORE",
                 "MIC",
                 "SOUND",
@@ -910,8 +921,29 @@ def _emg_priority(ch_name: str) -> tuple[int, str]:
     return (3, u)
 
 
+def _resp_priority(ch_name: str) -> tuple[int, str]:
+    u = ch_name.upper()
+    if any(k in u for k in ("AIRFLOW", "FLOW", "NASAL", "ORAL", "THERM", "RESP")):
+        return (0, u)
+    if any(k in u for k in ("THOR", "CHEST")):
+        return (1, u)
+    return (2, u)
+
+
+def _match_sites_in_order(candidates: list[str], sites: tuple[str, ...]) -> list[str]:
+    matched: list[str] = []
+    for site in sites:
+        site_u = site.upper().strip()
+        for c in candidates:
+            u, base = _norm_ch_token(c)
+            if (u == site_u or base == site_u) and c not in matched:
+                matched.append(c)
+                break
+    return matched
+
+
 def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> dict[str, object]:
-    """Compute smart Wake Override, reference, primary YASA, visual, and manual channel defaults."""
+    """Compute smart Wake Override, reference, primary YASA, unified display montage, and preset defaults."""
     default_lo = ""
     for cand in marker_labels:
         if cand.lower().replace("_", "").replace(" ", "").replace("-", "") in ("lightsoff", "lightoff"):
@@ -926,6 +958,8 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
     eeg_candidates = [ch for ch in ch_list if ch_types.get(ch) == "eeg"] or ch_list
     eog_candidates = [ch for ch in ch_list if ch_types.get(ch) == "eog"]
     emg_candidates = [ch for ch in ch_list if ch_types.get(ch) == "emg"]
+    ecg_candidates = [ch for ch in ch_list if ch_types.get(ch) == "ecg"]
+    resp_candidates = [ch for ch in ch_list if ch_types.get(ch) == "resp"]
 
     standalone_mastoids = {"M1", "M2", "A1", "A2"}
     all_bipolar_eeg = bool(eeg_candidates) and all("-" in c for c in eeg_candidates)
@@ -936,60 +970,82 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
     )
 
     eeg_prefs = ("C4", "C4-M1", "C4-A1", "C3", "C3-M2", "C3-A2", "Fpz-Cz", "F4", "F4-M1", "F3", "F3-M2", "Pz-Oz", "Cz", "Fz")
-    sec_eeg_prefs = ("C3", "C3-M2", "C3-A2", "C4", "C4-M1", "Pz-Oz", "F3", "F3-M2", "F4", "F4-M1", "Cz", "Fz")
-    eog_prefs = ("EOG_H", "EOGli", "EOGre", "EOG_V", "EOG horizontal", "E1-M2", "E2-M1", "E1", "E2", "EOG1", "EOG2", "EOG", "LOC", "ROC")
+    eog_prefs = ("EOG_H", "EOG_V", "E1-M2", "E2-M1", "E1", "E2", "EOG1", "EOG2", "EOGli", "EOGre", "LOC", "ROC", "HEOG", "VEOG", "EOG", "EOG horizontal")
 
     default_eeg = _pick_preferred(eeg_candidates, eeg_prefs)
     default_eog = _pick_preferred(eog_candidates, eog_prefs) or ""
     emg_sorted = sorted(emg_candidates, key=_emg_priority)
     default_emg = emg_sorted[0] if emg_sorted else ""
-
     non_ref_chs = [c for c in ch_list if c not in default_refs]
-    secondary_eeg = _pick_preferred(
-        [c for c in eeg_candidates if c != default_eeg and c not in default_refs],
-        sec_eeg_prefs,
-    )
 
-    default_manual_chs: list[str] = []
-    for mc in (default_eeg, secondary_eeg, default_eog, default_emg):
-        if mc and mc not in default_refs and mc not in default_manual_chs:
-            default_manual_chs.append(mc)
-    if not default_manual_chs:
-        default_manual_chs = non_ref_chs[:4] or ch_list[:4]
-
+    # Standard clinical AASM PSG vertical order (top-to-bottom):
+    # EOG -> Frontal EEG -> Central EEG -> Occipital EEG -> Chin EMG -> ECG -> Respiration
     default_visual_chs: list[str] = []
+
+    # 1) EOG: up to 2 channels at top
+    vis_non_ref_eog = [ec for ec in eog_candidates if ec not in default_refs]
+    eog_pref_order: list[str] = []
+    for p in eog_prefs:
+        pu = p.upper().strip()
+        for ec in vis_non_ref_eog:
+            if ec not in eog_pref_order and (ec.upper().strip() == pu or _norm_ch_token(ec)[1] == _norm_ch_token(pu)[1]):
+                eog_pref_order.append(ec)
+    for ec in vis_non_ref_eog:
+        if ec not in eog_pref_order:
+            eog_pref_order.append(ec)
+    for ec in eog_pref_order[:2]:
+        if ec not in default_visual_chs:
+            default_visual_chs.append(ec)
+
+    # 2) EEG: Frontal (F3, F4) -> Central (C3, C4) -> Occipital (O1, O2) or bipolar/EEG fallbacks
     vis_non_ref_eegs = [c for c in eeg_candidates if c not in default_refs]
-    for site in ("F3", "F4", "C3", "C4"):
-        for c in vis_non_ref_eegs:
-            if _norm_ch_token(c)[1] == site and c not in default_visual_chs:
+    std_aasm_sites = ("F3", "F4", "C3", "C4", "O1", "O2")
+    aasm_eegs = _match_sites_in_order(vis_non_ref_eegs, std_aasm_sites)
+    if aasm_eegs:
+        default_visual_chs.extend(c for c in aasm_eegs if c not in default_visual_chs)
+    else:
+        bipolar_eegs = _match_sites_in_order(vis_non_ref_eegs, ("Fpz-Cz", "Pz-Oz", "Cz", "Fz"))
+        for c in (bipolar_eegs if bipolar_eegs else vis_non_ref_eegs[:4]):
+            if c not in default_visual_chs:
                 default_visual_chs.append(c)
-                break
-    if not default_visual_chs:
-        for c in (default_eeg, secondary_eeg):
-            if c and c in vis_non_ref_eegs and c not in default_visual_chs:
-                default_visual_chs.append(c)
-    for c in [ec for ec in eog_candidates if ec not in default_refs][:2]:
-        if c not in default_visual_chs:
-            default_visual_chs.append(c)
-    for c in [mc for mc in emg_sorted if mc not in default_refs][:2]:
-        if c not in default_visual_chs:
-            default_visual_chs.append(c)
+
+    # 3) EMG: 1 primary chin/generic EMG (secondary/lab EMGs like EMG_eye or Leg remain unselected by default)
+    primary_emgs = [mc for mc in emg_sorted if mc not in default_refs and _emg_priority(mc)[0] <= 2]
+    for mc in primary_emgs[:1]:
+        if mc not in default_visual_chs:
+            default_visual_chs.append(mc)
+
+    # 4) Cardiorespiratory context: 1 ECG + up to 2 Respiration channels when present
+    for cc in [c for c in ecg_candidates if c not in default_refs][:1]:
+        if cc not in default_visual_chs:
+            default_visual_chs.append(cc)
+    for rc in [c for c in sorted(resp_candidates, key=_resp_priority) if c not in default_refs][:2]:
+        if rc not in default_visual_chs:
+            default_visual_chs.append(rc)
+
     if not default_visual_chs:
         default_visual_chs = non_ref_chs[:4] or ch_list[:4]
 
-    default_custom = [c for c in eeg_candidates if _norm_ch_token(c)[1] in {"F3", "F4", "C3", "C4"}][:4] or eeg_candidates[:2]
+    # Custom consensus default: all detected standard sleep EEG leads present in the file
+    default_custom = _match_sites_in_order(vis_non_ref_eegs, std_aasm_sites) or vis_non_ref_eegs[:6] or eeg_candidates[:4]
+    primary_final = default_eeg or (eeg_candidates[0] if eeg_candidates else "")
+    preset_resolved = {
+        k: resolve_preset_channels(k, non_ref_chs, primary_final)
+        for k in MULTI_ELECTRODE_PRESETS
+    }
 
     return {
         "lightsoff": default_lo,
         "ignore_start_1": def_start_1,
         "ignore_stop_1": def_stop_1,
         "refs": default_refs,
-        "primary_eeg": default_eeg or (eeg_candidates[0] if eeg_candidates else ""),
+        "primary_eeg": primary_final,
         "eog": default_eog,
         "emg": default_emg,
         "visual_chs": default_visual_chs,
-        "manual_chs": default_manual_chs,
+        "manual_chs": list(default_visual_chs),
         "custom_eegs": default_custom,
+        "preset_resolved": preset_resolved,
         "eeg_candidates": eeg_candidates,
         "non_ref_chs": non_ref_chs or ch_list,
     }
@@ -1004,8 +1060,14 @@ def resolve_preset_channels(
     """Resolve multi-electrode preset or custom selection onto concrete recording channel names."""
     if preset_label == "Custom EEG Channels":
         targets = list(custom_eegs or [])
+    elif preset_label in MULTI_ELECTRODE_PRESETS:
+        targets = MULTI_ELECTRODE_PRESETS[preset_label]
+    elif str(preset_label).startswith("Preset 1:"):
+        targets = ["F3", "F4", "C3", "C4"]
+    elif str(preset_label).startswith("Preset 2:"):
+        targets = ["F4", "C3"]
     else:
-        targets = MULTI_ELECTRODE_PRESETS.get(preset_label, [])
+        targets = []
     upper_lookup = {c.upper().strip(): c for c in raw_ch_names}
     norm_lookup: dict[str, str] = {}
     for c in raw_ch_names:
@@ -1179,12 +1241,22 @@ def prepare_display_waveforms(
     sos_eeg = None
     sos_emg = None
     sos_ecg = None
+    sos_resp = None
     if n_s > 30:
         if nyq > 1.5:
             hi = min(35.0, nyq - 1.0)
             if hi > 0.3:
                 sos_eeg = scipy_signal.butter(4, [0.3 / nyq, hi / nyq], btype="bandpass", output="sos")
+            if hi > 0.5:
+                sos_ecg = scipy_signal.butter(4, [0.5 / nyq, hi / nyq], btype="bandpass", output="sos")
+            else:
+                sos_ecg = scipy_signal.butter(4, 0.5 / nyq, btype="highpass", output="sos")
+        elif nyq > 0.6:
             sos_ecg = scipy_signal.butter(4, 0.5 / nyq, btype="highpass", output="sos")
+        if nyq > 2.2:
+            hi_resp = min(2.0, nyq * 0.45)
+            if hi_resp > 0.15:
+                sos_resp = scipy_signal.butter(2, [0.1 / nyq, hi_resp / nyq], btype="bandpass", output="sos")
         if nyq > 12.0:
             hi_emg = min(70.0, nyq - 1.0)
             if hi_emg > 10.0:
@@ -1207,6 +1279,12 @@ def prepare_display_waveforms(
             ch64 = raw64 * 1e6
             if sos_ecg is not None:
                 ch64 = scipy_signal.sosfiltfilt(sos_ecg, ch64)
+        elif ctype == "resp":
+            fin = np.isfinite(raw64)
+            med = float(np.median(raw64[fin])) if np.any(fin) else 0.0
+            ch64 = np.where(fin, raw64 - med, 0.0)
+            if sos_resp is not None and ch64.size > 30:
+                ch64 = scipy_signal.sosfiltfilt(sos_resp, ch64)
         else:
             fin = np.isfinite(raw64)
             med = float(np.median(raw64[fin])) if np.any(fin) else 0.0
@@ -1226,6 +1304,9 @@ def prepare_display_waveforms(
         elif ctype == "ecg":
             p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 200.0
             ylims.append(max(100.0, min(5000.0, p99 * 1.3)))
+        elif ctype == "resp":
+            p98 = float(np.percentile(fin_abs, 98)) if fin_abs.size > 0 else 0.0
+            ylims.append(max(1e-9, p98 * 1.35) if p98 > 0.0 else 1.0)
         elif ctype not in ("eeg", "eog"):
             p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 0.0
             ylims.append(max(1e-9, p99 * 1.3) if p99 > 0.0 else 1.0)
@@ -1263,6 +1344,7 @@ def format_epoch_overlay(
     s2_ma: bool = False,
     has_yasa: bool = True,
     yasa_stage: str = "",
+    show_agreement: bool = True,
 ) -> tuple[str, str]:
     """Compute canonical Status and Hover_Text for an epoch given edits and +MA state."""
     conf_finite = conf_pct is not None and pd.notna(conf_pct) and np.isfinite(float(conf_pct))
@@ -1306,9 +1388,10 @@ def format_epoch_overlay(
             )
         else:
             st_str = f"Auto: {auto_stage} → Manual: {final_stage}" if final_stage != auto_stage else f"Manual: {final_stage}"
+            agr_part = f" | Agree: {float(agr_pct):.0f}%" if show_agreement and agr_finite else ""
             conf_line = (
-                f"Confidence: <b>{float(conf_pct):.1f}%</b> | Agree: {float(agr_pct):.0f}%<br>"
-                if conf_finite and agr_finite
+                f"Confidence: <b>{float(conf_pct):.1f}%</b>{agr_part}<br>"
+                if conf_finite
                 else ""
             )
             hover = (
@@ -1342,6 +1425,7 @@ def build_scored_epochs_df(
     s1_lbl = str(cons_meta.get("scorer1_label") or "Scorer 1")
     s2_lbl = str(cons_meta.get("scorer2_label") or "Scorer 2")
     has_yasa = bool(cons_meta.get("has_yasa", not is_manual_mode))
+    show_agr = len(bundle.get("active_eegs_used") or []) > 1  # type: ignore[arg-type]
 
     df = base_df.copy()
     n_ep = len(df)
@@ -1396,6 +1480,7 @@ def build_scored_epochs_df(
                 s2_ma=bool(s2_mas[idx]),
                 has_yasa=has_yasa,
                 yasa_stage=str(raw_yasa_stages[idx]),
+                show_agreement=show_agr,
             )
             status_labels[idx] = st_str
             hover_texts[idx] = hv

@@ -3,7 +3,7 @@
   "use strict";
 
   var EPOCH_LRU_MAX = 1800;
-  var TILE_LRU_MAX = 28;
+  var TILE_LRU_MAX = 64;
 
   function createLRU(maxSize, onEvict) {
     var map = new Map();
@@ -44,6 +44,7 @@
     var b2 = document.getElementById("onera_cols_2");
     var w30 = document.getElementById("onera_win_30");
     var w60 = document.getElementById("onera_win_60");
+    var w90 = document.getElementById("onera_win_90");
     var ampSel = document.getElementById("onera_amp_scale");
     var addSel = document.getElementById("onera_add_ch_select");
     var titleEl = document.getElementById("onera_wave_title");
@@ -57,8 +58,29 @@
     var cachedWaveTheme = null;
 
     var epochCache = createLRU(EPOCH_LRU_MAX);
-    var tileCache = createLRU(TILE_LRU_MAX, function (_k, tCv) {
-      if (tCv) { tCv.width = 0; tCv.height = 0; }
+    var canvasPool = [];
+    var latestTileBySlot = new Map();
+    function clearCanvasPool() {
+      for (var pi = 0; pi < canvasPool.length; pi++) {
+        var pc = canvasPool[pi];
+        if (pc) { pc.width = 0; pc.height = 0; }
+      }
+      canvasPool.length = 0;
+    }
+    var tileCache = createLRU(TILE_LRU_MAX, function (k, tCv) {
+      var parts = String(k).split("|");
+      if (parts.length >= 4) {
+        var sk = parts[0] + "|" + parts[1] + "|" + parts[3];
+        var slotEnt = latestTileBySlot.get(sk);
+        if (slotEnt && slotEnt.cv === tCv) latestTileBySlot.delete(sk);
+      }
+      if (!tCv) return;
+      if (canvasPool.length < 8) {
+        canvasPool.push(tCv);
+      } else {
+        tCv.width = 0;
+        tCv.height = 0;
+      }
     });
     var lastTileConfigKey = "";
 
@@ -93,8 +115,139 @@
     };
 
     var snapAnimId = null, drawRafId = null, wheelSnapTimer = null, trackBoxes = [];
+    var lastLayout = null, prebakeHandle = null, prebakeIsIdle = false;
+    var winAnim = null, colAnim = null, colSnapCv = null, colTargetCv = null;
+    var activeBakeQueue = null;
+    var ampPreviewActive = false, ampRebakeTimer = null;
+
+    function easeInOutCubic(p) {
+      return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    }
+
+    function cancelAmpRebake() {
+      ampPreviewActive = false;
+      if (ampRebakeTimer !== null) {
+        clearTimeout(ampRebakeTimer);
+        ampRebakeTimer = null;
+      }
+    }
+
+    function computeTrackLayout(nCh, colsIn, W, H, isFS, padT, padB, gapY) {
+      var cols = (nCh > 1 && colsIn === 2) ? 2 : 1;
+      var nRows = cols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
+      var padL = 58, padR = 6, colGap = 8;
+      var colW = cols === 2 ? Math.max(150, (W - colGap) / 2) : Math.max(150, W - 2);
+      var colOrigins = cols === 2 ? [0, colW + colGap] : [0];
+      var plotW = Math.max(70, colW - padL - padR);
+      var chH = Math.max(isFS ? 18 : 36, (H - padT - padB - gapY * (nRows - 1)) / nRows);
+      var boxes = [];
+      for (var i = 0; i < nCh; i++) {
+        var colIdx = cols === 2 ? (i % 2) : 0;
+        var rowIdx = cols === 2 ? Math.floor(i / 2) : i;
+        var xBase = colOrigins[colIdx];
+        var yTop = padT + rowIdx * (chH + gapY);
+        boxes.push({ colIdx: colIdx, rowIdx: rowIdx, xBase: xBase, xPlot: xBase + padL, yTop: yTop, colW: colW, plotW: plotW, chH: chH });
+      }
+      return { cols: cols, nRows: nRows, padL: padL, padR: padR, colGap: colGap, colW: colW, colOrigins: colOrigins, plotW: plotW, chH: chH, boxes: boxes };
+    }
+
+    function triggerAmpScaleChange(nv) {
+      st.ampScale = nv;
+      saveSessionView();
+      cancelPrebake();
+      syncHeaderUI();
+      ampPreviewActive = true;
+      scheduleDraw();
+      if (ampRebakeTimer !== null) clearTimeout(ampRebakeTimer);
+      ampRebakeTimer = setTimeout(function () {
+        ampRebakeTimer = null;
+        ampPreviewActive = false;
+        scheduleDraw();
+      }, 75);
+    }
+
+    function cancelPrebake() {
+      if (prebakeHandle !== null) {
+        if (prebakeIsIdle && typeof window.cancelIdleCallback === "function") {
+          window.cancelIdleCallback(prebakeHandle);
+        } else {
+          clearTimeout(prebakeHandle);
+        }
+        prebakeHandle = null;
+        prebakeIsIdle = false;
+      }
+    }
+
+    function schedulePrebakeNeighbors() {
+      if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || prebakeHandle !== null) {
+        return;
+      }
+      var runSlice = function () {
+        prebakeHandle = null;
+        prebakeIsIdle = false;
+        if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId) return;
+        ensureTileConfig(lastLayout);
+        var reach = st.winSec >= 90 ? 4 : (st.winSec >= 60 ? 3 : 2);
+        var offsets = [];
+        for (var d = 1; d <= reach; d++) {
+          if (lastPanDir < 0) {
+            offsets.push(-d, d);
+          } else {
+            offsets.push(d, -d);
+          }
+        }
+        var nEp = sessionMeta.nEp || 1;
+        var baseEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
+        for (var oi = 0; oi < offsets.length; oi++) {
+          var candEp = baseEp + offsets[oi];
+          if (candEp < 0 || candEp >= nEp) continue;
+          for (var colB = 0; colB < lastLayout.cols; colB++) {
+            var tileKey = candEp + "|" + colB + "|" + st.ampScale + "|" + st.winSec;
+            if (tileCache.has(tileKey)) continue;
+            var baked = getOrBakeTile(candEp, colB, lastLayout);
+            if (baked) {
+              schedulePrebakeNeighbors();
+              return;
+            }
+          }
+        }
+        var altWins = [30, 60, 90];
+        for (var ai = 0; ai < altWins.length; ai++) {
+          var altWin = altWins[ai];
+          if (altWin === st.winSec) continue;
+          var altCands = altWin >= 60 ? [baseEp, baseEp + 1, baseEp - 1] : [baseEp];
+          for (var aci = 0; aci < altCands.length; aci++) {
+            var altEp = altCands[aci];
+            if (altEp < 0 || altEp >= nEp) continue;
+            for (var altCol = 0; altCol < lastLayout.cols; altCol++) {
+              var altKey = altEp + "|" + altCol + "|" + st.ampScale + "|" + altWin;
+              if (tileCache.has(altKey)) continue;
+              var bakedAlt = getOrBakeTile(altEp, altCol, lastLayout, altWin);
+              if (bakedAlt) {
+                schedulePrebakeNeighbors();
+                return;
+              }
+            }
+          }
+        }
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        prebakeIsIdle = true;
+        prebakeHandle = window.requestIdleCallback(runSlice, { timeout: 120 });
+      } else {
+        prebakeIsIdle = false;
+        prebakeHandle = setTimeout(runSlice, 16);
+      }
+    }
 
     function stopSnapAnim() {
+      winAnim = null;
+      colAnim = null;
+      if (activeBakeQueue) {
+        activeBakeQueue.abort();
+        activeBakeQueue = null;
+      }
+      cancelPrebake();
       if (wheelSnapTimer !== null) {
         clearTimeout(wheelSnapTimer);
         wheelSnapTimer = null;
@@ -144,7 +297,8 @@
           bg: "#000000", text: "#a6b3c4", label: "#c8d2df", axis: "#5a687c",
           border: "#263347", dragBorder: "#6fa3d4",
           zero: "rgba(122,136,156,0.22)", delta: "rgba(122,136,156,0.34)",
-          grid5s: "rgba(122,136,156,0.14)", epBound: "rgba(166,179,196,0.30)",
+          grid5s: "rgba(122,136,156,0.14)", epBound: "rgba(186,208,234,0.55)",
+          epBoundOverlay: "rgba(186,208,234,0.34)",
           hlBg: "rgba(78,123,186,0.06)", dragBg: "rgba(78,123,186,0.16)",
           epHi: "#7aa7d6", epMuted: "rgba(122,136,156,0.78)",
           rmBg: "rgba(122,136,156,0.14)", rmBgHot: "rgba(204,114,124,0.22)",
@@ -152,7 +306,7 @@
           grip: "#5a687c", gripHot: "#c8d2df", dropBar: "#6fa3d4",
           evLights: "rgba(101,173,134,0.88)", evLightsBg: "rgba(20,42,32,0.85)",
           evOther: "rgba(158,133,201,0.90)", evOtherBg: "rgba(32,25,48,0.86)",
-          traces: { eeg: "#79ace0", eog: "#62bfb0", emg: "#d6858f", ecg: "#a692d9", misc: "#8e9eb3" }
+          traces: { eeg: "#79ace0", eog: "#62bfb0", emg: "#d6858f", ecg: "#a692d9", resp: "#64b897", misc: "#8e9eb3" }
         };
       } else if (mode === "night") {
         cachedWaveTheme = {
@@ -161,6 +315,7 @@
           border: "#475569", dragBorder: "#60a5fa",
           zero: "rgba(148,163,184,0.28)", delta: "rgba(148,163,184,0.42)",
           grid5s: "rgba(148,163,184,0.20)", epBound: "rgba(203,213,225,0.40)",
+          epBoundOverlay: null,
           hlBg: "rgba(83,134,207,0.065)", dragBg: "rgba(83,134,207,0.16)",
           epHi: "#7eb2f0", epMuted: "rgba(148,163,184,0.85)",
           rmBg: "rgba(148,163,184,0.16)", rmBgHot: "rgba(235,132,142,0.24)",
@@ -168,7 +323,7 @@
           grip: "#64748b", gripHot: "#e2e8f0", dropBar: "#60a5fa",
           evLights: "rgba(120,199,157,0.92)", evLightsBg: "rgba(28,56,44,0.78)",
           evOther: "rgba(182,158,235,0.94)", evOtherBg: "rgba(44,36,64,0.82)",
-          traces: { eeg: "#8ec0fa", eog: "#73d4c5", emg: "#f299a2", ecg: "#bfa8f5", misc: "#aab8ca" }
+          traces: { eeg: "#8ec0fa", eog: "#73d4c5", emg: "#f299a2", ecg: "#bfa8f5", resp: "#72d1aa", misc: "#aab8ca" }
         };
       } else {
         cachedWaveTheme = {
@@ -177,6 +332,7 @@
           border: "#94a3b8", dragBorder: "#5b8fd9",
           zero: "rgba(148,163,184,0.45)", delta: "rgba(100,116,139,0.52)",
           grid5s: "rgba(148,163,184,0.34)", epBound: "rgba(51,65,85,0.42)",
+          epBoundOverlay: null,
           hlBg: "rgba(91,143,217,0.045)", dragBg: "rgba(91,143,217,0.10)",
           epHi: "#467ac4", epMuted: "rgba(100,116,139,0.85)",
           rmBg: "rgba(148,163,184,0.14)", rmBgHot: "rgba(222,107,118,0.18)",
@@ -184,7 +340,7 @@
           grip: "#94a3b8", gripHot: "#334155", dropBar: "#5b8fd9",
           evLights: "rgba(46,125,87,0.90)", evLightsBg: "rgba(223,242,232,0.90)",
           evOther: "rgba(109,84,166,0.92)", evOtherBg: "rgba(239,233,250,0.92)",
-          traces: { eeg: "#2f63ab", eog: "#268074", emg: "#b54854", ecg: "#6c52a8", misc: "#475569" }
+          traces: { eeg: "#2f63ab", eog: "#268074", emg: "#b54854", ecg: "#6c52a8", resp: "#2d8a68", misc: "#475569" }
         };
       }
       return cachedWaveTheme;
@@ -199,7 +355,8 @@
     function alignedViewSec(epIdx, winSec) {
       var tot = sessionMeta ? sessionMeta.totalSec : 30;
       var maxV = Math.max(0, tot - winSec);
-      var raw = epIdx * 30.0 - (winSec === 60 ? 15.0 : 0.0);
+      var off = (winSec - 30.0) * 0.5;
+      var raw = epIdx * 30.0 - off;
       return Math.max(0, Math.min(maxV, raw));
     }
 
@@ -239,6 +396,7 @@
       if (b2) b2.classList.toggle("is-active", st.cols === 2);
       if (w30) w30.classList.toggle("is-active", st.winSec === 30);
       if (w60) w60.classList.toggle("is-active", st.winSec === 60);
+      if (w90) w90.classList.toggle("is-active", st.winSec === 90);
       if (ampSel) {
         var ampVal = String(st.ampScale || 0);
         if (ampSel.value !== ampVal) ampSel.value = ampVal;
@@ -312,6 +470,7 @@
           if (myGen !== sessionGen) return;
           decodeBinaryFrame(buf);
           scheduleDraw();
+          if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
         })
         .catch(function () {
           // Non-fatal network/abort error; next view tick retries cleanly
@@ -363,14 +522,14 @@
         fetchEpochBatch(visRuns[ri][0], visRuns[ri][1], st.chs, false);
       }
 
-      if (activePrefetchCount < 1) {
-        var back = panDir < 0 ? 8 : 2;
-        var fwd = panDir > 0 ? 8 : (panDir < 0 ? 2 : 4);
+      if (activePrefetchCount < 2) {
+        var back = panDir < 0 ? 8 : 3;
+        var fwd = panDir > 0 ? 8 : 4;
         var pf0 = Math.max(0, k0 - back);
         var pf1 = Math.min(nEp - 1, k1 + fwd);
         var pfRuns = findMissingRuns(pf0, pf1, st.chs);
-        if (pfRuns.length) {
-          fetchEpochBatch(pfRuns[0][0], pfRuns[0][1], st.chs, true);
+        for (var pi = 0; pi < pfRuns.length && activePrefetchCount < 2; pi++) {
+          fetchEpochBatch(pfRuns[pi][0], pfRuns[pi][1], st.chs, true);
         }
       }
     }
@@ -379,27 +538,23 @@
       var chOrder = st.chs.map(function (c) { return c.name; }).join("\u0001");
       var key = [
         sessionGen,
-        st.winSec,
         layout.cols,
-        st.ampScale,
         themeMode,
         layout.dpr.toFixed(3),
-        layout.tileW_dev,
+        layout.plotW_dev,
         layout.H_dev,
         hasAnyEvents ? 1 : 0,
         chOrder
       ].join("|");
       if (key !== lastTileConfigKey) {
         tileCache.clear();
+        latestTileBySlot.clear();
+        clearCanvasPool();
         lastTileConfigKey = key;
       }
     }
 
-    function getOrBakeTile(epIdx, colIdx, layout) {
-      var tileKey = epIdx + "|" + colIdx;
-      var existing = tileCache.get(tileKey);
-      if (existing) return existing;
-
+    function gatherTileEntries(epIdx, colIdx, layout) {
       var nCh = st.chs.length;
       var colChIndices = [];
       for (var i = 0; i < nCh; i++) {
@@ -416,80 +571,137 @@
         if (!ent) return null;
         entries.push({ idx: colChIndices[ci], ch: chObj, data: ent });
       }
+      return entries;
+    }
 
-      var tCanvas = document.createElement("canvas");
-      tCanvas.width = layout.tileW_dev;
-      tCanvas.height = layout.H_dev;
+    function acquireTileCanvas(targetW_dev, H_dev, dpr) {
+      var tCanvas = null;
+      for (var cpi = canvasPool.length - 1; cpi >= 0; cpi--) {
+        var candCv = canvasPool[cpi];
+        if (candCv && candCv.width === targetW_dev && candCv.height === H_dev) {
+          canvasPool.splice(cpi, 1);
+          tCanvas = candCv;
+          break;
+        }
+      }
+      if (!tCanvas) {
+        tCanvas = document.createElement("canvas");
+        tCanvas.width = targetW_dev;
+        tCanvas.height = H_dev;
+      }
       var tctx = tCanvas.getContext("2d");
       if (!tctx) return null;
-      tctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+      tctx.setTransform(1, 0, 0, 1, 0, 0);
+      tctx.clearRect(0, 0, targetW_dev, H_dev);
+      tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { canvas: tCanvas, ctx: tctx };
+    }
 
-      var tileW = layout.tileW_dev / layout.dpr;
-      var wt = getWaveTheme();
+    function bakeChannelIntoTile(tctx, item, layout, winKey, tileW, targetW_dev, wt) {
+      var chIdx = item.idx;
+      var c = item.ch;
+      var entData = item.data;
+      var rowIdx = layout.cols === 2 ? Math.floor(chIdx / 2) : chIdx;
+      var yTop = layout.padT + rowIdx * (layout.chH + layout.gapY);
+      var yMid = yTop + layout.chH / 2;
+      var isAmpScaled = (c.type === "eeg" || c.type === "eog");
+      var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (entData.ylim || c.ylim || 100);
+      var encMax = Number(entData.encodeMax || c.encodeMax || yl);
+      var yScale = ((layout.chH / 2) / Math.max(1e-12, yl)) * (encMax / 32767.0);
+      var cCol = wt.traces[c.type] || c.color || wt.traces.misc;
+      var arr = entData.i16;
 
-      for (var ei = 0; ei < entries.length; ei++) {
-        var item = entries[ei];
-        var chIdx = item.idx;
-        var c = item.ch;
-        var entData = item.data;
-        var rowIdx = layout.cols === 2 ? Math.floor(chIdx / 2) : chIdx;
-        var yTop = layout.padT + rowIdx * (layout.chH + layout.gapY);
-        var yMid = yTop + layout.chH / 2;
-        var isAmpScaled = (c.type === "eeg" || c.type === "eog");
-        var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (entData.ylim || c.ylim || 100);
-        var encMax = Number(entData.encodeMax || c.encodeMax || yl);
-        var yScale = ((layout.chH / 2) / Math.max(1e-12, yl)) * (encMax / 32767.0);
-        var cCol = wt.traces[c.type] || c.color || wt.traces.misc;
-        var arr = entData.i16;
+      tctx.save();
+      tctx.beginPath();
+      tctx.rect(0, yTop + 0.5, tileW, Math.max(1, layout.chH - 1));
+      tctx.clip();
 
-        tctx.save();
+      if (arr && arr.length > 1) {
+        var devLwTrace = Math.max(0.85, Math.min(1.22, layout.dpr * (winKey >= 90 ? 0.48 : (winKey >= 60 ? 0.52 : 0.58))));
+        var devLwEmg = Math.max(0.65, Math.min(0.95, layout.dpr * 0.42));
+        tctx.strokeStyle = cCol;
+        tctx.lineJoin = "bevel";
+        tctx.lineCap = "butt";
         tctx.beginPath();
-        tctx.rect(0, yTop + 0.5, tileW, Math.max(1, layout.chH - 1));
-        tctx.clip();
-
-        if (arr && arr.length > 1) {
-          tctx.strokeStyle = cCol;
-          tctx.lineJoin = "bevel";
-          tctx.lineCap = "butt";
-          tctx.beginPath();
-          if (entData.isMinMax) {
-            tctx.lineWidth = 0.65;
-            var nPairs = Math.floor(arr.length / 2);
-            var nCols = Math.max(1, layout.tileW_dev);
-            var pPerCol = nPairs / nCols;
-            if (pPerCol > 1.0) {
-              var startedM = false;
-              for (var cm = 0; cm < nCols; cm++) {
-                var bA = Math.floor(cm * pPerCol);
-                var bB = (cm === nCols - 1) ? nPairs : Math.floor((cm + 1) * pPerCol);
-                if (bB <= bA) continue;
-                var mnM = arr[bA * 2], mxM = arr[bA * 2 + 1];
-                for (var b = bA + 1; b < bB; b++) {
-                  var loM = arr[b * 2], hiM = arr[b * 2 + 1];
-                  if (loM < mnM) mnM = loM;
-                  if (hiM > mxM) mxM = hiM;
-                }
-                var pxM = (cm + 0.5) / layout.dpr;
-                var y0M = yMid - mnM * yScale, y1M = yMid - mxM * yScale;
-                if (!startedM) { tctx.moveTo(pxM, y0M); startedM = true; }
-                else tctx.lineTo(pxM, y0M);
-                if (mxM !== mnM) tctx.lineTo(pxM, y1M);
+        if (entData.isMinMax) {
+          tctx.lineWidth = devLwEmg / layout.dpr;
+          var nPairs = Math.floor(arr.length / 2);
+          var nCols = Math.max(1, targetW_dev);
+          var pPerCol = nPairs / nCols;
+          if (pPerCol > 1.0) {
+            var startedM = false;
+            for (var cm = 0; cm < nCols; cm++) {
+              var bA = Math.floor(cm * pPerCol);
+              var bB = (cm === nCols - 1) ? nPairs : Math.floor((cm + 1) * pPerCol);
+              if (bB <= bA) continue;
+              var mnM = arr[bA * 2], mxM = arr[bA * 2 + 1];
+              for (var b = bA + 1; b < bB; b++) {
+                var loM = arr[b * 2], hiM = arr[b * 2 + 1];
+                if (loM < mnM) mnM = loM;
+                if (hiM > mxM) mxM = hiM;
               }
-              if (startedM) tctx.stroke();
-            } else {
-              var denomP = Math.max(1, nPairs - 1);
-              for (var b2 = 0; b2 < nPairs; b2++) {
-                var px = (b2 / denomP) * tileW;
-                var y0 = yMid - arr[b2 * 2] * yScale, y1 = yMid - arr[b2 * 2 + 1] * yScale;
-                if (b2 === 0) tctx.moveTo(px, y0);
-                else tctx.lineTo(px, y0);
-                if (y1 !== y0) tctx.lineTo(px, y1);
-              }
-              tctx.stroke();
+              var pxM = (cm + 0.5) / layout.dpr;
+              var y0M = yMid - mnM * yScale, y1M = yMid - mxM * yScale;
+              if (!startedM) { tctx.moveTo(pxM, y0M); startedM = true; }
+              else tctx.lineTo(pxM, y0M);
+              if (mxM !== mnM) tctx.lineTo(pxM, y1M);
             }
+            if (startedM) tctx.stroke();
           } else {
-            tctx.lineWidth = (c.type === "emg") ? 0.65 : 0.75;
-            var ns = arr.length, denomS = Math.max(1, ns - 1);
+            var denomP = Math.max(1, nPairs - 1);
+            for (var b2 = 0; b2 < nPairs; b2++) {
+              var px = (b2 / denomP) * tileW;
+              var y0 = yMid - arr[b2 * 2] * yScale, y1 = yMid - arr[b2 * 2 + 1] * yScale;
+              if (b2 === 0) tctx.moveTo(px, y0);
+              else tctx.lineTo(px, y0);
+              if (y1 !== y0) tctx.lineTo(px, y1);
+            }
+            tctx.stroke();
+          }
+        } else {
+          tctx.lineWidth = ((c.type === "emg") ? devLwEmg : devLwTrace) / layout.dpr;
+          var ns = arr.length;
+          var denomS = Math.max(1, ns - 1);
+          var nColsS = Math.max(1, targetW_dev);
+          if (ns > nColsS * 1.25) {
+            var ptsPerCol = ns / nColsS;
+            var pxFactor = yScale * layout.dpr;
+            tctx.moveTo(0, yMid - arr[0] * yScale);
+            for (var cmS = 0; cmS < nColsS; cmS++) {
+              var sA = Math.floor(cmS * ptsPerCol);
+              var sB = (cmS === nColsS - 1) ? ns : Math.floor((cmS + 1) * ptsPerCol);
+              if (sB <= sA) continue;
+              var mnS = arr[sA], mxS = mnS, mnIdx = sA, mxIdx = sA;
+              for (var sk = sA + 1; sk < sB; sk++) {
+                var sv = arr[sk];
+                if (sv < mnS) { mnS = sv; mnIdx = sk; }
+                if (sv > mxS) { mxS = sv; mxIdx = sk; }
+              }
+              var vStart = arr[sA];
+              var vEnd = arr[Math.min(ns - 1, sB)];
+              var hiOver = (mxS - Math.max(vStart, vEnd)) * pxFactor;
+              var loOver = (Math.min(vStart, vEnd) - mnS) * pxFactor;
+              if (hiOver > 0.65 && loOver > 0.65) {
+                var firstIdx = mnIdx <= mxIdx ? mnIdx : mxIdx;
+                var secondIdx = mnIdx <= mxIdx ? mxIdx : mnIdx;
+                var firstVal = mnIdx <= mxIdx ? mnS : mxS;
+                var secondVal = mnIdx <= mxIdx ? mxS : mnS;
+                tctx.lineTo((firstIdx / denomS) * tileW, yMid - firstVal * yScale);
+                if (secondIdx !== firstIdx) {
+                  tctx.lineTo((secondIdx / denomS) * tileW, yMid - secondVal * yScale);
+                }
+              } else if (hiOver > 0.30 || loOver > 0.30) {
+                var extIdx = hiOver >= loOver ? mxIdx : mnIdx;
+                var extVal = hiOver >= loOver ? mxS : mnS;
+                tctx.lineTo((extIdx / denomS) * tileW, yMid - extVal * yScale);
+              } else {
+                var midIdx = (sA + sB) >> 1;
+                tctx.lineTo((midIdx / denomS) * tileW, yMid - arr[midIdx] * yScale);
+              }
+            }
+            tctx.lineTo(tileW, yMid - arr[ns - 1] * yScale);
+            tctx.stroke();
+          } else {
             tctx.moveTo(0, yMid - arr[0] * yScale);
             for (var k = 1; k < ns; k++) {
               tctx.lineTo((k / denomS) * tileW, yMid - arr[k] * yScale);
@@ -497,11 +709,107 @@
             tctx.stroke();
           }
         }
-        tctx.restore();
+      }
+      tctx.restore();
+    }
+
+    function createIncrementalTileQueue(specs, layout, winKey) {
+      var pending = specs.slice();
+      var cur = null;
+
+      function step(budgetMs) {
+        var tStart = performance.now();
+        while (true) {
+          while (!cur) {
+            if (!pending.length) return true;
+            var spec = pending.shift();
+            var tileKey = spec.ep + "|" + spec.col + "|" + st.ampScale + "|" + winKey;
+            if (tileCache.has(tileKey)) continue;
+            var entries = gatherTileEntries(spec.ep, spec.col, layout);
+            if (!entries) continue;
+            var targetW_dev = Math.max(1, Math.round((30.0 / winKey) * layout.plotW_dev));
+            var acq = acquireTileCanvas(targetW_dev, layout.H_dev, layout.dpr);
+            if (!acq) continue;
+            cur = {
+              ep: spec.ep,
+              col: spec.col,
+              tileKey: tileKey,
+              targetW_dev: targetW_dev,
+              tileW: targetW_dev / layout.dpr,
+              tCanvas: acq.canvas,
+              tctx: acq.ctx,
+              entries: entries,
+              nextChIdx: 0,
+              wt: getWaveTheme()
+            };
+          }
+          while (cur && cur.nextChIdx < cur.entries.length) {
+            bakeChannelIntoTile(cur.tctx, cur.entries[cur.nextChIdx], layout, winKey, cur.tileW, cur.targetW_dev, cur.wt);
+            cur.nextChIdx++;
+            if (cur.nextChIdx >= cur.entries.length) {
+              tileCache.set(cur.tileKey, cur.tCanvas);
+              latestTileBySlot.set(cur.ep + "|" + cur.col + "|" + winKey, {
+                cv: cur.tCanvas,
+                ampScale: st.ampScale,
+                tileW_dev: cur.targetW_dev,
+                H_dev: layout.H_dev
+              });
+              cur = null;
+            }
+            if (performance.now() - tStart >= budgetMs) {
+              return !cur && pending.length === 0;
+            }
+          }
+        }
       }
 
-      tileCache.set(tileKey, tCanvas);
-      return tCanvas;
+      function abort() {
+        if (cur && cur.tCanvas) {
+          if (canvasPool.length < 16) {
+            canvasPool.push(cur.tCanvas);
+          } else {
+            cur.tCanvas.width = 0;
+            cur.tCanvas.height = 0;
+          }
+        }
+        cur = null;
+        pending.length = 0;
+      }
+
+      function isDone() {
+        return !cur && pending.length === 0;
+      }
+
+      return { step: step, abort: abort, isDone: isDone };
+    }
+
+    function getOrBakeTile(epIdx, colIdx, layout, winOverride) {
+      var winKey = winOverride || st.winSec;
+      var tileKey = epIdx + "|" + colIdx + "|" + st.ampScale + "|" + winKey;
+      var existing = tileCache.get(tileKey);
+      if (existing) return existing;
+
+      var entries = gatherTileEntries(epIdx, colIdx, layout);
+      if (!entries) return null;
+
+      var targetW_dev = Math.max(1, Math.round((30.0 / winKey) * layout.plotW_dev));
+      var acq = acquireTileCanvas(targetW_dev, layout.H_dev, layout.dpr);
+      if (!acq) return null;
+
+      var tileW = targetW_dev / layout.dpr;
+      var wt = getWaveTheme();
+      for (var ei = 0; ei < entries.length; ei++) {
+        bakeChannelIntoTile(acq.ctx, entries[ei], layout, winKey, tileW, targetW_dev, wt);
+      }
+
+      tileCache.set(tileKey, acq.canvas);
+      latestTileBySlot.set(epIdx + "|" + colIdx + "|" + winKey, {
+        cv: acq.canvas,
+        ampScale: st.ampScale,
+        tileW_dev: targetW_dev,
+        H_dev: layout.H_dev
+      });
+      return acq.canvas;
     }
 
     function scheduleDraw() {
@@ -512,32 +820,108 @@
       });
     }
 
+    function drawTrackChrome(j, tb, chObj, nCh, wt) {
+      var isAmp = (chObj.type === "eeg" || chObj.type === "eog");
+      var yl2 = (isAmp && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
+      var yMid2 = tb.yTop + tb.chH / 2;
+      var bx0 = snapHalf(tb.plot.x), by0 = snapHalf(tb.yTop);
+      var bwTrack = Math.max(1, Math.round(tb.plot.w)), bhTrack = Math.max(1, Math.round(tb.chH));
+
+      ctx.save();
+      ctx.strokeStyle = (st.dragMode === "reorder" && st.dragChIdx === j) ? wt.dragBorder : wt.border;
+      ctx.lineWidth = (st.dragMode === "reorder" && st.dragChIdx === j) ? 1.8 : 1.0;
+      ctx.strokeRect(bx0, by0, bwTrack, bhTrack);
+
+      if (nCh > 1) {
+        var isRmHot = (st.hoverRemove === j);
+        ctx.fillStyle = isRmHot ? wt.rmBgHot : wt.rmBg;
+        ctx.beginPath(); ctx.arc(tb.rm.x + 6, tb.rm.y + 6, 5.2, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = isRmHot ? wt.rmStrokeHot : wt.rmStroke; ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(tb.rm.x + 3.8, tb.rm.y + 3.8); ctx.lineTo(tb.rm.x + 8.2, tb.rm.y + 8.2);
+        ctx.moveTo(tb.rm.x + 8.2, tb.rm.y + 3.8); ctx.lineTo(tb.rm.x + 3.8, tb.rm.y + 8.2);
+        ctx.stroke();
+      }
+
+      var gHot = (st.hoverGrip === j || (st.dragMode === "reorder" && st.dragChIdx === j));
+      ctx.fillStyle = gHot ? wt.gripHot : wt.grip;
+      var gxCenter = tb.grip.x + 6, gyCenter = tb.grip.y + tb.grip.h / 2;
+      for (var dgRow = -1; dgRow <= 1; dgRow++) {
+        ctx.beginPath();
+        ctx.arc(gxCenter - 1.9, gyCenter + dgRow * 3.8, 1.05, 0, Math.PI * 2);
+        ctx.arc(gxCenter + 1.9, gyCenter + dgRow * 3.8, 1.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      var tkStr = fmtScaleTick(yl2, chObj.type);
+      var tkNum = (tkStr.slice(-1) === "k" ? parseFloat(tkStr) * 1000 : parseFloat(tkStr)) || yl2 * 0.5;
+      var dyTk = Math.min(tb.chH * 0.42, (tkNum / Math.max(1e-12, yl2)) * (tb.chH / 2));
+      var yPts = tb.chH < 36
+        ? [[yMid2 - dyTk, tkStr], [yMid2 + dyTk, "-" + tkStr]]
+        : [[yMid2 - dyTk, tkStr], [yMid2, "0"], [yMid2 + dyTk, "-" + tkStr]];
+      ctx.fillStyle = wt.text; ctx.font = "8.5px sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.strokeStyle = wt.axis; ctx.lineWidth = 1.0;
+      for (var ky = 0; ky < yPts.length; ky++) {
+        var yp = snapHalf(yPts[ky][0]);
+        ctx.beginPath(); ctx.moveTo(tb.plot.x - 3, yp); ctx.lineTo(tb.plot.x, yp); ctx.stroke();
+        ctx.fillText(yPts[ky][1], tb.plot.x - 4, yp);
+      }
+
+      if (tb.chH >= 52) {
+        ctx.save(); ctx.translate(tb.xBase + 21, yMid2); ctx.rotate(-Math.PI / 2);
+        ctx.fillStyle = wt.label; ctx.font = "700 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(chObj.name, 0, -4.5);
+        ctx.fillStyle = wt.axis; ctx.font = "7.5px sans-serif";
+        ctx.fillText(chObj.unit || "(\u00b5V)", 0, 5.5);
+        ctx.restore();
+      } else if (tb.chH >= 36) {
+        ctx.save(); ctx.translate(tb.xBase + 21, yMid2); ctx.rotate(-Math.PI / 2);
+        ctx.fillStyle = wt.label; ctx.font = "700 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(chObj.name, 0, 0);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = wt.label; ctx.font = "700 8.5px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillText(chObj.name, tb.xBase + 14, yMid2, 24);
+      }
+      ctx.restore();
+    }
+
     function drawCanvas() {
       if (!cv || !ctx || !sessionMeta) return false;
       var curChs = st.chs, nCh = curChs ? curChs.length : 0;
-      syncHeaderUI();
+      if (!winAnim) syncHeaderUI();
       var wt = getWaveTheme();
       var cols = (nCh > 1 && st.cols === 2) ? 2 : 1;
       var nRows = cols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
-      var isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
-
-      var trackH = cols === 2 ? (nRows <= 4 ? 92 : Math.max(68, Math.floor(420 / nRows))) : (nRows <= 6 ? 70 : Math.max(56, Math.floor(420 / nRows)));
-      var padT = hasAnyEvents ? 26 : 13, padB = 18, gapY = isFS ? 2 : 3;
-      var targetH = nCh > 0 ? Math.max(220, nRows * trackH + Math.max(0, nRows - 1) * gapY + padT + padB) : 220;
-      var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
-      if (isFS && availFS > 60) {
-        if (cv.style.height !== "") cv.style.height = "";
+      var padT = hasAnyEvents ? 26 : 13, padB = 18;
+      var isFS, gapY, W, H, dpr, tw, th;
+      if (winAnim && winAnim.W > 0 && winAnim.H > 0) {
+        isFS = Boolean(winAnim.isFS);
+        gapY = isFS ? 2 : 3;
+        W = winAnim.W;
+        H = winAnim.H;
+        dpr = winAnim.dpr;
+        tw = Math.round(W * dpr);
+        th = Math.round(H * dpr);
       } else {
-        var tgtStr = targetH + "px";
-        if (cv.style.height !== tgtStr) cv.style.height = tgtStr;
+        isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+        gapY = isFS ? 2 : 3;
+        var trackH = cols === 2 ? (nRows <= 4 ? 92 : Math.max(68, Math.floor(420 / nRows))) : (nRows <= 6 ? 70 : Math.max(56, Math.floor(420 / nRows)));
+        var targetH = nCh > 0 ? Math.max(220, nRows * trackH + Math.max(0, nRows - 1) * gapY + padT + padB) : 220;
+        var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
+        if (isFS && availFS > 60) {
+          if (cv.style.height !== "") cv.style.height = "";
+        } else {
+          var tgtStr = targetH + "px";
+          if (cv.style.height !== tgtStr) cv.style.height = tgtStr;
+        }
+        W = cv.clientWidth || (wrapEl && wrapEl.clientWidth) || (cv.parentElement && cv.parentElement.clientWidth) || 0;
+        H = (isFS && availFS > 60) ? availFS : (cv.clientHeight || targetH);
+        if (W <= 0 || H <= 0) return false;
+        dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+        tw = Math.round(W * dpr);
+        th = Math.round(H * dpr);
       }
-
-      var W = cv.clientWidth || (wrapEl && wrapEl.clientWidth) || (cv.parentElement && cv.parentElement.clientWidth) || 0;
-      var H = (isFS && availFS > 60) ? availFS : (cv.clientHeight || targetH);
-      if (W <= 0 || H <= 0) return false;
-
-      var dpr = Math.min(window.devicePixelRatio || 1, 2);
-      var tw = Math.round(W * dpr), th = Math.round(H * dpr);
       if (cv.width !== tw || cv.height !== th) { cv.width = tw; cv.height = th; }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = wt.bg;
@@ -551,28 +935,35 @@
         return true;
       }
 
-      var vs = st.viewStartSec, ws = st.winSec, ve = vs + ws;
-      var padL = 58, padR = 6, colGap = 8;
-      var colW = cols === 2 ? Math.max(150, (W - colGap) / 2) : Math.max(150, W - 2);
-      var colOrigins = cols === 2 ? [0, colW + colGap] : [0];
-      var plotW = Math.max(70, colW - padL - padR);
-      var chH = Math.max(isFS ? 18 : 36, (H - padT - padB - gapY * (nRows - 1)) / nRows);
+      var vs = winAnim ? winAnim.curVs : st.viewStartSec;
+      var ws = winAnim ? winAnim.curWin : st.winSec;
+      var ve = vs + ws;
+      var geom = computeTrackLayout(nCh, cols, W, H, isFS, padT, padB, gapY);
+      var padL = geom.padL, colW = geom.colW, colOrigins = geom.colOrigins, plotW = geom.plotW, chH = geom.chH;
       var tileW_dev = Math.max(1, Math.round((30.0 / ws) * plotW * dpr));
+      var plotW_dev = Math.max(1, Math.round(plotW * dpr));
 
       var layout = {
+        W: W,
+        H: H,
+        isFS: isFS,
         cols: cols,
         nRows: nRows,
         padT: padT,
         gapY: gapY,
         chH: chH,
         dpr: dpr,
+        plotW_dev: plotW_dev,
         tileW_dev: tileW_dev,
         H_dev: th
       };
       ensureTileConfig(layout);
+      lastLayout = layout;
 
-      // Ensure visible + prefetch epochs are requested
-      requestWindowEpochs(vs, lastPanDir);
+      // Ensure visible + prefetch epochs are requested (skip during winAnim/ampPreview frames)
+      if (!winAnim && !ampPreviewActive) {
+        requestWindowEpochs(vs, lastPanDir);
+      }
 
       var hlStart = st.hlEp * 30.0, hlEnd = hlStart + 30.0;
       var epLineBnds = [];
@@ -606,10 +997,11 @@
           ctx.fillRect(hx0, yTop, hx1 - hx0, chH);
         }
 
-        // 5s vertical sub-grid
+        // Vertical sub-grid (5s normal, 10s when dense e.g. 90s + 2-Col)
         ctx.strokeStyle = wt.grid5s; ctx.lineWidth = 0.8; ctx.setLineDash([2, 3]);
-        var g0 = Math.ceil(vs / 5.0) * 5.0;
-        for (var s = g0; s <= ve + 1e-6; s += 5.0) {
+        var gridStep = ((5.0 / ws) * plotW < 10) ? 10.0 : 5.0;
+        var g0 = Math.ceil(vs / gridStep) * gridStep;
+        for (var s = g0; s <= ve + 1e-6; s += gridStep) {
           if (s <= vs + 0.1 || s >= ve - 0.1) continue;
           if (Math.abs(s % 30.0) < 0.05 || Math.abs((s % 30.0) - 30.0) < 0.05) continue;
           var gx = snapHalf(xPlot + ((s - vs) / ws) * plotW);
@@ -652,6 +1044,7 @@
 
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.imageSmoothingEnabled = Boolean(winAnim);
         var clipX0 = Math.round((cPlotX + 0.5) * dpr);
         var clipW = Math.max(1, Math.round((plotW - 1) * dpr));
         var clipY0 = Math.round(padT * dpr);
@@ -660,11 +1053,88 @@
         ctx.rect(clipX0, clipY0, clipW, clipH);
         ctx.clip();
 
-        var baseTileXDev = Math.round((cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr);
-        for (var ek = k0; ek <= k1; ek++) {
-          var tileCv = getOrBakeTile(ek, colB, layout);
-          if (tileCv) {
-            ctx.drawImage(tileCv, baseTileXDev + (ek - k0) * tileW_dev, 0);
+        if (winAnim) {
+          var drawTileW_dev = (30.0 / ws) * plotW * dpr;
+          var baseTileXDevW = (cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr;
+          if (!winAnim.tileFadeStart) winAnim.tileFadeStart = {};
+          for (var ekW = k0; ekW <= k1; ekW++) {
+            var toTileW = tileCache.get(ekW + "|" + colB + "|" + st.ampScale + "|" + winAnim.toWin);
+            var srcTileW =
+              tileCache.get(ekW + "|" + colB + "|" + st.ampScale + "|" + winAnim.srcWin) ||
+              (latestTileBySlot.get(ekW + "|" + colB + "|" + winAnim.srcWin) || {}).cv;
+            var dxW = baseTileXDevW + (ekW - k0) * drawTileW_dev;
+            if (toTileW && srcTileW) {
+              var tfKey = ekW + "|" + colB;
+              if (winAnim.tileFadeStart[tfKey] === undefined) {
+                winAnim.tileFadeStart[tfKey] = Math.max(0.18, winAnim.pFrac || 0);
+              }
+              var fStartW = winAnim.tileFadeStart[tfKey];
+              var fSpanW = Math.max(0.16, 0.96 - fStartW);
+              var fadeW = easeInOutCubic(Math.max(0, Math.min(1, ((winAnim.pFrac || 0) - fStartW) / fSpanW)));
+              if (fadeW < 0.99) {
+                ctx.globalAlpha = 1.0 - fadeW;
+                ctx.drawImage(srcTileW, dxW, 0, drawTileW_dev, th);
+              }
+              if (fadeW > 0.01) {
+                ctx.globalAlpha = fadeW;
+                ctx.drawImage(toTileW, dxW, 0, drawTileW_dev, th);
+              }
+              ctx.globalAlpha = 1.0;
+            } else {
+              var onlyTileW = toTileW || srcTileW;
+              if (onlyTileW) {
+                ctx.globalAlpha = 1.0;
+                ctx.drawImage(onlyTileW, dxW, 0, drawTileW_dev, th);
+              }
+            }
+          }
+        } else {
+          var baseTileXDev = Math.round((cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr);
+          for (var ek = k0; ek <= k1; ek++) {
+            var dstX = baseTileXDev + (ek - k0) * tileW_dev;
+            var exactTile = tileCache.get(ek + "|" + colB + "|" + st.ampScale + "|" + st.winSec);
+            if (exactTile) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(exactTile, dstX, 0);
+              continue;
+            }
+            if (ampPreviewActive) {
+              var slotPrev = latestTileBySlot.get(ek + "|" + colB + "|" + st.winSec);
+              if (slotPrev && slotPrev.cv && slotPrev.tileW_dev === tileW_dev && slotPrev.H_dev === th) {
+                for (var pi = 0; pi < nCh; pi++) {
+                  var tbP = trackBoxes[pi];
+                  if (tbP.colIdx !== colB) continue;
+                  var chP = curChs[pi];
+                  var syDev = tbP.yTop * dpr;
+                  var shDev = tbP.chH * dpr;
+                  var isAmpCh = (chP.type === "eeg" || chP.type === "eog");
+                  if (!isAmpCh) {
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, syDev, tileW_dev, shDev);
+                  } else {
+                    var oldYl = (slotPrev.ampScale > 0) ? slotPrev.ampScale : (chP.ylim || 100);
+                    var newYl = (st.ampScale > 0) ? st.ampScale : (chP.ylim || 100);
+                    var scaleY = oldYl / Math.max(1e-6, newYl);
+                    var yMidDev = syDev + shDev * 0.5;
+                    var dstHDev = shDev * scaleY;
+                    var dstYDev = yMidDev - dstHDev * 0.5;
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.rect(clipX0, Math.round(syDev), clipW, Math.max(1, Math.round(shDev)));
+                    ctx.clip();
+                    ctx.imageSmoothingEnabled = true;
+                    ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, dstYDev, tileW_dev, dstHDev);
+                    ctx.restore();
+                  }
+                }
+                continue;
+              }
+            }
+            var tileCv = getOrBakeTile(ek, colB, layout);
+            if (tileCv) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(tileCv, dstX, 0);
+            }
           }
         }
         ctx.restore();
@@ -672,71 +1142,7 @@
 
       // Pass 3: Borders, remove buttons, grips, Y-axis ticks & channel labels
       for (var j = 0; j < nCh; j++) {
-        var tb = trackBoxes[j];
-        var chObj = curChs[j];
-        var isAmp = (chObj.type === "eeg" || chObj.type === "eog");
-        var yl2 = (isAmp && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
-        var yMid2 = tb.yTop + tb.chH / 2;
-        var bx0 = snapHalf(tb.plot.x), by0 = snapHalf(tb.yTop);
-        var bwTrack = Math.max(1, Math.round(plotW)), bhTrack = Math.max(1, Math.round(tb.chH));
-
-        ctx.save();
-        ctx.strokeStyle = (st.dragMode === "reorder" && st.dragChIdx === j) ? wt.dragBorder : wt.border;
-        ctx.lineWidth = (st.dragMode === "reorder" && st.dragChIdx === j) ? 1.8 : 1.0;
-        ctx.strokeRect(bx0, by0, bwTrack, bhTrack);
-
-        if (nCh > 1) {
-          var isRmHot = (st.hoverRemove === j);
-          ctx.fillStyle = isRmHot ? wt.rmBgHot : wt.rmBg;
-          ctx.beginPath(); ctx.arc(tb.rm.x + 6, tb.rm.y + 6, 5.2, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = isRmHot ? wt.rmStrokeHot : wt.rmStroke; ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(tb.rm.x + 3.8, tb.rm.y + 3.8); ctx.lineTo(tb.rm.x + 8.2, tb.rm.y + 8.2);
-          ctx.moveTo(tb.rm.x + 8.2, tb.rm.y + 3.8); ctx.lineTo(tb.rm.x + 3.8, tb.rm.y + 8.2);
-          ctx.stroke();
-        }
-
-        var gHot = (st.hoverGrip === j || (st.dragMode === "reorder" && st.dragChIdx === j));
-        ctx.fillStyle = gHot ? wt.gripHot : wt.grip;
-        var gxCenter = tb.grip.x + 6, gyCenter = tb.grip.y + tb.grip.h / 2;
-        for (var dgRow = -1; dgRow <= 1; dgRow++) {
-          ctx.beginPath();
-          ctx.arc(gxCenter - 1.9, gyCenter + dgRow * 3.8, 1.05, 0, Math.PI * 2);
-          ctx.arc(gxCenter + 1.9, gyCenter + dgRow * 3.8, 1.05, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        var tkStr = fmtScaleTick(yl2, chObj.type);
-        var tkNum = (tkStr.slice(-1) === "k" ? parseFloat(tkStr) * 1000 : parseFloat(tkStr)) || yl2 * 0.5;
-        var dyTk = Math.min(tb.chH * 0.42, (tkNum / Math.max(1e-12, yl2)) * (tb.chH / 2));
-        var yPts = tb.chH < 36
-          ? [[yMid2 - dyTk, tkStr], [yMid2 + dyTk, "-" + tkStr]]
-          : [[yMid2 - dyTk, tkStr], [yMid2, "0"], [yMid2 + dyTk, "-" + tkStr]];
-        ctx.fillStyle = wt.text; ctx.font = "8.5px sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
-        ctx.strokeStyle = wt.axis; ctx.lineWidth = 1.0;
-        for (var ky = 0; ky < yPts.length; ky++) {
-          var yp = snapHalf(yPts[ky][0]);
-          ctx.beginPath(); ctx.moveTo(tb.plot.x - 3, yp); ctx.lineTo(tb.plot.x, yp); ctx.stroke();
-          ctx.fillText(yPts[ky][1], tb.plot.x - 4, yp);
-        }
-
-        if (tb.chH >= 52) {
-          ctx.save(); ctx.translate(tb.xBase + 21, yMid2); ctx.rotate(-Math.PI / 2);
-          ctx.fillStyle = wt.label; ctx.font = "700 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillText(chObj.name, 0, -4.5);
-          ctx.fillStyle = wt.axis; ctx.font = "7.5px sans-serif";
-          ctx.fillText(chObj.unit || "(\u00b5V)", 0, 5.5);
-          ctx.restore();
-        } else if (tb.chH >= 36) {
-          ctx.save(); ctx.translate(tb.xBase + 21, yMid2); ctx.rotate(-Math.PI / 2);
-          ctx.fillStyle = wt.label; ctx.font = "700 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-          ctx.fillText(chObj.name, 0, 0);
-          ctx.restore();
-        } else {
-          ctx.fillStyle = wt.label; ctx.font = "700 8.5px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-          ctx.fillText(chObj.name, tb.xBase + 14, yMid2, 24);
-        }
-        ctx.restore();
+        drawTrackChrome(j, trackBoxes[j], curChs[j], nCh, wt);
       }
 
       // Reorder drop insertion bar
@@ -767,6 +1173,25 @@
         if (rowsInCol <= 0) continue;
         var yColBot = padT + rowsInCol * chH + (rowsInCol - 1) * gapY;
         var cPlot = colOrigins[colI] + padL;
+
+        if (wt.epBoundOverlay) {
+          ctx.save();
+          ctx.strokeStyle = wt.epBoundOverlay;
+          ctx.lineWidth = 1.0;
+          ctx.setLineDash([4, 3]);
+          var ebOv0 = Math.ceil(vs / 30.0) * 30.0;
+          for (var ebOv = ebOv0; ebOv <= ve; ebOv += 30.0) {
+            if (ebOv > vs + 0.05 && ebOv < ve - 0.05) {
+              var ebxOv = snapHalf(cPlot + ((ebOv - vs) / ws) * plotW);
+              ctx.beginPath();
+              ctx.moveTo(ebxOv, padT);
+              ctx.lineTo(ebxOv, yColBot);
+              ctx.stroke();
+            }
+          }
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
 
         ctx.font = "700 9px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "top";
         var epY = hasAnyEvents ? 14 : 1;
@@ -823,6 +1248,7 @@
           }
         }
       }
+      if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
       return true;
     }
 
@@ -889,7 +1315,7 @@
 
     function snapOrCommitPan(curVs) {
       if (!sessionMeta) return;
-      var off = st.winSec === 60 ? 15.0 : 0.0;
+      var off = (st.winSec - 30.0) * 0.5;
       var kBase = (curVs + off) / 30.0;
       var cands = [Math.floor(kBase), Math.round(kBase), Math.ceil(kBase)];
       var bestAlign = curVs, bestDist = 1e9, mxEp = Math.max(0, (sessionMeta.nEp || 1) - 1);
@@ -899,15 +1325,32 @@
         var d = Math.abs(curVs - a);
         if (d < bestDist) { bestDist = d; bestAlign = a; }
       }
-      if (bestDist <= 2.5 && bestDist > 0.01) {
-        var s0 = curVs, t0 = performance.now(), dur = 135;
+      var SNAP_THRESHOLD_SEC = 9.0;
+      if (bestDist <= SNAP_THRESHOLD_SEC && bestDist > 0.01) {
+        cancelPrebake();
+        if (lastLayout) {
+          ensureTileConfig(lastLayout);
+          var sk0 = Math.max(0, Math.floor(bestAlign / 30.0));
+          var sk1 = Math.min(mxEp, Math.floor(Math.max(bestAlign, bestAlign + st.winSec - 1e-4) / 30.0));
+          for (var sek = sk0; sek <= sk1; sek++) {
+            for (var scol = 0; scol < lastLayout.cols; scol++) {
+              getOrBakeTile(sek, scol, lastLayout);
+            }
+          }
+        }
+        var s0 = curVs, t0 = null, lastSnapEp = st.hlEp;
+        var dur = Math.round(115 + Math.min(SNAP_THRESHOLD_SEC, bestDist) * 7);
         function animSnap(now) {
           if (!sessionMeta) { snapAnimId = null; return; }
+          if (t0 === null) t0 = now;
           var pFrac = Math.min(1, (now - t0) / dur), ease = 1 - Math.pow(1 - pFrac, 3);
           st.viewStartSec = s0 + (bestAlign - s0) * ease;
           var cep = computeCenterEp(st.viewStartSec);
           st.hlEp = cep;
-          if (opts && opts.onPreviewEpoch) opts.onPreviewEpoch(cep);
+          if (cep !== lastSnapEp) {
+            lastSnapEp = cep;
+            if (opts && opts.onPreviewEpoch) opts.onPreviewEpoch(cep);
+          }
           drawCanvas();
           if (pFrac < 1) snapAnimId = requestAnimationFrame(animSnap);
           else { snapAnimId = null; commitPan(bestAlign); }
@@ -952,6 +1395,7 @@
         var p = getRelXY(e), h = hitTestPoint(p.x, p.y);
         if (!h.zone) { if (wasSnapping) scheduleDraw(); return; }
         e.preventDefault();
+        cancelPrebake();
         try { cv.setPointerCapture(e.pointerId); } catch (err) {}
         if (h.zone === "remove") { st.dragMode = "remove"; st.removeIdx = h.idx; return; }
         if (h.zone === "grip") {
@@ -1043,27 +1487,366 @@
       });
     }
 
-    if (b1) b1.onclick = function () { if (st.cols !== 1) { st.cols = 1; saveSessionView(); drawCanvas(); } };
-    if (b2) b2.onclick = function () { if (st.cols !== 2) { st.cols = 2; saveSessionView(); drawCanvas(); } };
+    function switchCols(newCols) {
+      if (!sessionMeta || st.cols === newCols) return;
+      var curChs = st.chs, nCh = curChs ? curChs.length : 0;
+      if (nCh <= 1 || !cv || !ctx || !trackBoxes.length || !lastLayout) {
+        st.cols = newCols;
+        saveSessionView();
+        drawCanvas();
+        return;
+      }
+      stopSnapAnim();
+      cancelAmpRebake();
+
+      var fromBoxes = trackBoxes.slice();
+      var fromDpr = lastLayout.dpr;
+      var fromW = cv.width / fromDpr;
+      var fromH = cv.height / fromDpr;
+      if (!colSnapCv) colSnapCv = document.createElement("canvas");
+      colSnapCv.width = cv.width;
+      colSnapCv.height = cv.height;
+      var sctx = colSnapCv.getContext("2d");
+      if (!sctx) {
+        st.cols = newCols;
+        saveSessionView();
+        drawCanvas();
+        return;
+      }
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.clearRect(0, 0, colSnapCv.width, colSnapCv.height);
+      sctx.drawImage(cv, 0, 0);
+
+      st.cols = newCols;
+      saveSessionView();
+      syncHeaderUI();
+
+      var isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+      var nRowsTo = newCols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
+      var trackHTo = newCols === 2 ? (nRowsTo <= 4 ? 92 : Math.max(68, Math.floor(420 / nRowsTo))) : (nRowsTo <= 6 ? 70 : Math.max(56, Math.floor(420 / nRowsTo)));
+      var padT = hasAnyEvents ? 26 : 13, padB = 18, gapY = isFS ? 2 : 3;
+      var targetHTo = Math.max(220, nRowsTo * trackHTo + Math.max(0, nRowsTo - 1) * gapY + padT + padB);
+      var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
+      var toH = (isFS && availFS > 60) ? availFS : targetHTo;
+      var toGeom = computeTrackLayout(nCh, newCols, fromW, toH, isFS, padT, padB, gapY);
+      var toBoxes = toGeom.boxes;
+
+      var animH = Math.max(fromH, toH);
+      if (!(isFS && availFS > 60)) {
+        cv.style.height = animH + "px";
+      }
+      var animWDev = Math.round(fromW * fromDpr), animHDev = Math.round(animH * fromDpr);
+      if (cv.width !== animWDev || cv.height !== animHDev) {
+        cv.width = animWDev;
+        cv.height = animHDev;
+      }
+
+      var toLayout = {
+        W: fromW,
+        H: toH,
+        isFS: isFS,
+        cols: toGeom.cols,
+        nRows: toGeom.nRows,
+        padT: padT,
+        gapY: gapY,
+        chH: toGeom.chH,
+        dpr: fromDpr,
+        plotW_dev: Math.max(1, Math.round(toGeom.plotW * fromDpr)),
+        tileW_dev: Math.max(1, Math.round((30.0 / st.winSec) * toGeom.plotW * fromDpr)),
+        H_dev: Math.round(toH * fromDpr)
+      };
+      ensureTileConfig(toLayout);
+      lastLayout = toLayout;
+
+      var vsNow = st.viewStartSec, wsNow = st.winSec, veNow = vsNow + wsNow;
+      var tk0 = Math.max(0, Math.floor(vsNow / 30.0));
+      var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vsNow, veNow - 1e-4) / 30.0));
+      var colBakeQueue = [];
+      for (var bek = tk0; bek <= tk1; bek++) {
+        for (var bcol = 0; bcol < toLayout.cols; bcol++) {
+          var bkey = bek + "|" + bcol + "|" + st.ampScale + "|" + wsNow;
+          if (!tileCache.has(bkey)) colBakeQueue.push({ ep: bek, col: bcol });
+        }
+      }
+      colBakeQueue.sort(function (a, b) {
+        return Math.abs(a.ep - st.hlEp) - Math.abs(b.ep - st.hlEp);
+      });
+      activeBakeQueue = colBakeQueue.length ? createIncrementalTileQueue(colBakeQueue, toLayout, wsNow) : null;
+
+      var wt = getWaveTheme();
+      var padL = toGeom.padL, padR = toGeom.padR;
+      var targetReady = false, fadeStartP = 0.0;
+
+      function composeTargetSnap(curP) {
+        if (!colTargetCv) colTargetCv = document.createElement("canvas");
+        colTargetCv.width = Math.round(fromW * fromDpr);
+        colTargetCv.height = toLayout.H_dev;
+        var tctx = colTargetCv.getContext("2d");
+        if (!tctx) return;
+        tctx.setTransform(fromDpr, 0, 0, fromDpr, 0, 0);
+        tctx.fillStyle = wt.bg;
+        tctx.fillRect(0, 0, fromW, toH);
+
+        var hlS = st.hlEp * 30.0, hlE = hlS + 30.0;
+        var bndList = [];
+        var bStart = Math.ceil(vsNow / 30.0) * 30.0;
+        for (var bCur = bStart; bCur <= veNow + 1e-6; bCur += 30.0) {
+          if (bCur >= vsNow - 1e-6 && bCur <= veNow + 1e-6) bndList.push(bCur);
+        }
+
+        for (var ti = 0; ti < nCh; ti++) {
+          var tbD = toBoxes[ti], chD = curChs[ti];
+          var isAmpD = (chD.type === "eeg" || chD.type === "eog");
+          var ylD = (isAmpD && st.ampScale > 0) ? st.ampScale : (chD.ylim || 100);
+          var xPlotD = tbD.xPlot, yTopD = tbD.yTop, yBotD = yTopD + tbD.chH, yMidD = yTopD + tbD.chH * 0.5;
+          var plotWD = tbD.plotW;
+
+          tctx.save();
+          var ov0D = Math.max(vsNow, hlS), ov1D = Math.min(veNow, hlE);
+          if (ov1D > ov0D) {
+            var hx0D = xPlotD + ((ov0D - vsNow) / wsNow) * plotWD;
+            var hx1D = xPlotD + ((ov1D - vsNow) / wsNow) * plotWD;
+            tctx.fillStyle = wt.hlBg;
+            tctx.fillRect(hx0D, yTopD, hx1D - hx0D, tbD.chH);
+          }
+
+          tctx.strokeStyle = wt.grid5s; tctx.lineWidth = 0.8; tctx.setLineDash([2, 3]);
+          var gStepD = ((5.0 / wsNow) * plotWD < 10) ? 10.0 : 5.0;
+          var g0D = Math.ceil(vsNow / gStepD) * gStepD;
+          for (var sd = g0D; sd <= veNow + 1e-6; sd += gStepD) {
+            if (sd <= vsNow + 0.1 || sd >= veNow - 0.1) continue;
+            if (Math.abs(sd % 30.0) < 0.05 || Math.abs((sd % 30.0) - 30.0) < 0.05) continue;
+            var gxD = snapHalf(xPlotD + ((sd - vsNow) / wsNow) * plotWD);
+            tctx.beginPath(); tctx.moveTo(gxD, yTopD); tctx.lineTo(gxD, yBotD); tctx.stroke();
+          }
+          tctx.setLineDash([]);
+
+          if (bndList.length) {
+            tctx.strokeStyle = wt.epBound; tctx.lineWidth = 1.2;
+            for (var ebiD = 0; ebiD < bndList.length; ebiD++) {
+              var ebxD = snapHalf(xPlotD + ((bndList[ebiD] - vsNow) / wsNow) * plotWD);
+              if (ebxD <= xPlotD + 0.8 || ebxD >= xPlotD + plotWD - 0.8) continue;
+              tctx.beginPath(); tctx.moveTo(ebxD, yTopD); tctx.lineTo(ebxD, yBotD); tctx.stroke();
+            }
+          }
+
+          var yMidSnapD = snapHalf(yMidD);
+          tctx.strokeStyle = wt.zero; tctx.lineWidth = 0.8;
+          tctx.beginPath(); tctx.moveTo(xPlotD, yMidSnapD); tctx.lineTo(xPlotD + plotWD, yMidSnapD); tctx.stroke();
+          if (chD.type === "eeg" && ylD > 37.5) {
+            var dy37D = (37.5 / ylD) * (tbD.chH / 2);
+            var yD1 = snapHalf(yMidD - dy37D), yD2 = snapHalf(yMidD + dy37D);
+            tctx.strokeStyle = wt.delta; tctx.lineWidth = 0.85; tctx.setLineDash([4, 4]);
+            tctx.beginPath(); tctx.moveTo(xPlotD, yD1); tctx.lineTo(xPlotD + plotWD, yD1);
+            tctx.moveTo(xPlotD, yD2); tctx.lineTo(xPlotD + plotWD, yD2); tctx.stroke(); tctx.setLineDash([]);
+          }
+          tctx.restore();
+        }
+
+        for (var colB = 0; colB < toLayout.cols; colB++) {
+          var rowsInC = toLayout.cols === 2 ? (colB === 0 ? Math.ceil(nCh / 2) : Math.floor(nCh / 2)) : toLayout.nRows;
+          if (rowsInC <= 0) continue;
+          var cPlotX = toGeom.colOrigins[colB] + padL;
+          var yBotC = padT + rowsInC * toGeom.chH + (rowsInC - 1) * gapY;
+
+          tctx.save();
+          tctx.setTransform(1, 0, 0, 1, 0, 0);
+          tctx.imageSmoothingEnabled = false;
+          var cX0 = Math.round((cPlotX + 0.5) * fromDpr);
+          var cW = Math.max(1, Math.round((toGeom.plotW - 1) * fromDpr));
+          var cY0 = Math.round(padT * fromDpr);
+          var cH = Math.max(1, Math.round((yBotC - padT) * fromDpr));
+          tctx.beginPath(); tctx.rect(cX0, cY0, cW, cH); tctx.clip();
+
+          var baseXDev = Math.round((cPlotX + ((tk0 * 30.0 - vsNow) / wsNow) * toGeom.plotW) * fromDpr);
+          for (var ekD = tk0; ekD <= tk1; ekD++) {
+            var tileCvD = tileCache.get(ekD + "|" + colB + "|" + st.ampScale + "|" + wsNow);
+            if (tileCvD) tctx.drawImage(tileCvD, baseXDev + (ekD - tk0) * toLayout.tileW_dev, 0);
+          }
+          tctx.restore();
+        }
+        targetReady = true;
+        fadeStartP = curP;
+      }
+
+      colAnim = true;
+      var t0 = null, dur = 220;
+      function animColLayout(now) {
+        if (!sessionMeta || !colAnim) { colAnim = null; snapAnimId = null; return; }
+        if (t0 === null) t0 = now;
+        var pFrac = Math.min(1, (now - t0) / dur);
+        if (pFrac >= 1) {
+          if (activeBakeQueue) { activeBakeQueue.abort(); activeBakeQueue = null; }
+          colAnim = null;
+          snapAnimId = null;
+          drawCanvas();
+          return;
+        }
+        if (!targetReady) {
+          if (activeBakeQueue && !activeBakeQueue.isDone()) {
+            activeBakeQueue.step(2.2);
+          } else {
+            composeTargetSnap(pFrac);
+          }
+        }
+
+        var ease = easeInOutCubic(pFrac);
+        var fade = 0;
+        if (targetReady) {
+          var fSpan = Math.max(0.18, 0.96 - fadeStartP);
+          fade = easeInOutCubic(Math.max(0, Math.min(1, (pFrac - fadeStartP) / fSpan)));
+        }
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = wt.bg;
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.imageSmoothingEnabled = true;
+
+        var interpTracks = [];
+        for (var ci = 0; ci < nCh; ci++) {
+          var fb = fromBoxes[ci], tb = toBoxes[ci];
+          if (!fb || !tb) continue;
+          var ix = fb.xBase + (tb.xBase - fb.xBase) * ease;
+          var iy = fb.yTop + (tb.yTop - fb.yTop) * ease;
+          var iw = fb.colW + (tb.colW - fb.colW) * ease;
+          var ih = fb.chH + (tb.chH - fb.chH) * ease;
+          var ixPlot = ix + padL;
+          var iwPlot = Math.max(1, iw - padL - padR);
+          var dxDev = (ixPlot + 1) * fromDpr;
+          var dyDev = (iy + 1) * fromDpr;
+          var dwDev = Math.max(1, (iwPlot - 2) * fromDpr);
+          var dhDev = Math.max(1, (ih - 2) * fromDpr);
+
+          if (!targetReady || fade < 0.99) {
+            ctx.globalAlpha = targetReady ? (1.0 - fade) : 1.0;
+            ctx.drawImage(
+              colSnapCv,
+              (fb.plot.x + 1) * fromDpr, (fb.yTop + 1) * fromDpr,
+              Math.max(1, (fb.plot.w - 2) * fromDpr), Math.max(1, (fb.chH - 2) * fromDpr),
+              dxDev, dyDev, dwDev, dhDev
+            );
+          }
+          if (targetReady && fade > 0.01 && colTargetCv) {
+            ctx.globalAlpha = fade;
+            ctx.drawImage(
+              colTargetCv,
+              (tb.xPlot + 1) * fromDpr, (tb.yTop + 1) * fromDpr,
+              Math.max(1, (tb.plotW - 2) * fromDpr), Math.max(1, (tb.chH - 2) * fromDpr),
+              dxDev, dyDev, dwDev, dhDev
+            );
+          }
+          ctx.globalAlpha = 1.0;
+          interpTracks.push({
+            idx: ci,
+            tb: {
+              xBase: ix,
+              yTop: iy,
+              chH: ih,
+              plot: { x: ixPlot, y: iy, w: iwPlot, h: ih },
+              rm: { x: ix + 1, y: iy + 1, w: 12, h: 12 },
+              grip: { x: ix + 1, y: iy + 14, w: 12, h: Math.max(12, ih - 15) }
+            }
+          });
+        }
+
+        ctx.setTransform(fromDpr, 0, 0, fromDpr, 0, 0);
+        for (var ki = 0; ki < interpTracks.length; ki++) {
+          var it = interpTracks[ki];
+          drawTrackChrome(it.idx, it.tb, curChs[it.idx], nCh, wt);
+        }
+        snapAnimId = requestAnimationFrame(animColLayout);
+      }
+      snapAnimId = requestAnimationFrame(animColLayout);
+    }
+
+    if (b1) b1.onclick = function () { switchCols(1); };
+    if (b2) b2.onclick = function () { switchCols(2); };
 
     function switchWin(nw) {
       if (!sessionMeta || st.winSec === nw) return;
       stopSnapAnim();
+      cancelAmpRebake();
       var oldWin = st.winSec, oldVs = st.viewStartSec, ep = st.hlEp;
       var oldAlign = alignedViewSec(ep, oldWin);
-      st.winSec = nw;
+      var targetVs;
       if (Math.abs(oldVs - oldAlign) < 0.05) {
-        st.viewStartSec = alignedViewSec(ep, nw);
+        targetVs = alignedViewSec(ep, nw);
       } else {
         var mid = oldVs + 0.5 * oldWin;
-        st.viewStartSec = clampViewSec(mid - 0.5 * nw);
+        st.winSec = nw;
+        targetVs = clampViewSec(mid - 0.5 * nw);
       }
+      st.winSec = nw;
+      st.viewStartSec = targetVs;
       saveSessionView();
-      drawCanvas();
+      syncHeaderUI();
+      requestWindowEpochs(targetVs, 0);
+
+      var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
+      var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + nw - 1e-4) / 30.0));
+      var colsNow = (st.chs.length > 1 && st.cols === 2) ? 2 : 1;
+      var bakeQueue = [];
+      for (var wk = tk0; wk <= tk1; wk++) {
+        for (var wc = 0; wc < colsNow; wc++) {
+          if (!tileCache.has(wk + "|" + wc + "|" + st.ampScale + "|" + nw)) {
+            bakeQueue.push({ ep: wk, col: wc });
+          }
+        }
+      }
+      bakeQueue.sort(function (a, b) {
+        return Math.abs(a.ep - ep) - Math.abs(b.ep - ep);
+      });
+
+      var animW = lastLayout ? lastLayout.W : (cv ? cv.clientWidth : 0);
+      var animH = lastLayout ? lastLayout.H : (cv ? cv.clientHeight : 0);
+      var animDpr = lastLayout ? lastLayout.dpr : Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+      var animIsFS = lastLayout ? Boolean(lastLayout.isFS) : Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+
+      winAnim = {
+        W: animW,
+        H: animH,
+        dpr: animDpr,
+        isFS: animIsFS,
+        fromWin: oldWin,
+        toWin: nw,
+        fromVs: oldVs,
+        toVs: targetVs,
+        srcWin: oldWin,
+        curWin: oldWin,
+        curVs: oldVs,
+        pFrac: 0,
+        bakeQueue: bakeQueue,
+        tileFadeStart: {}
+      };
+      activeBakeQueue = (bakeQueue.length && lastLayout) ? createIncrementalTileQueue(bakeQueue, lastLayout, nw) : null;
+      var t0 = null, dur = 210;
+      function animWinZoom(now) {
+        if (!sessionMeta || !winAnim) { winAnim = null; snapAnimId = null; return; }
+        if (t0 === null) t0 = now;
+        var pFrac = Math.min(1, (now - t0) / dur);
+        if (pFrac >= 1) {
+          if (activeBakeQueue) { activeBakeQueue.abort(); activeBakeQueue = null; }
+          winAnim = null;
+          snapAnimId = null;
+          drawCanvas();
+          return;
+        }
+        var ease = easeInOutCubic(pFrac);
+        winAnim.pFrac = pFrac;
+        winAnim.curWin = oldWin + (nw - oldWin) * ease;
+        winAnim.curVs = oldVs + (targetVs - oldVs) * ease;
+        if (activeBakeQueue && !activeBakeQueue.isDone()) {
+          activeBakeQueue.step(2.2);
+        }
+        drawCanvas();
+        snapAnimId = requestAnimationFrame(animWinZoom);
+      }
+      snapAnimId = requestAnimationFrame(animWinZoom);
     }
 
     if (w30) w30.onclick = function () { switchWin(30); };
     if (w60) w60.onclick = function () { switchWin(60); };
+    if (w90) w90.onclick = function () { switchWin(90); };
 
     if (ampSel) {
       ampSel.onchange = function () {
@@ -1071,9 +1854,7 @@
         if (isNaN(nv)) nv = 0;
         ampSel.blur();
         if (st.ampScale !== nv) {
-          st.ampScale = nv;
-          saveSessionView();
-          drawCanvas();
+          triggerAmpScaleChange(nv);
         }
       };
     }
@@ -1089,17 +1870,24 @@
 
     if (typeof ResizeObserver !== "undefined") {
       var ro = new ResizeObserver(function () { scheduleDraw(); });
-      if (cv) ro.observe(cv);
       if (wrapEl) ro.observe(wrapEl);
+      else if (cv) ro.observe(cv);
     }
     window.addEventListener("resize", function () { scheduleDraw(); });
 
     return {
       setSession: function (sessionData, activeEp) {
         stopSnapAnim();
+        cancelAmpRebake();
+        cancelPrebake();
+        lastLayout = null;
+        if (colSnapCv) { colSnapCv.width = 0; colSnapCv.height = 0; }
+        if (colTargetCv) { colTargetCv.width = 0; colTargetCv.height = 0; }
         sessionGen++;
         epochCache.clear();
         tileCache.clear();
+        latestTileBySlot.clear();
+        clearCanvasPool();
         inFlightEpochs.clear();
         activePrefetchCount = 0;
         lastTileConfigKey = "";
@@ -1134,7 +1922,7 @@
         if (saved && saved.chs && saved.chs.length) {
           st.chs = saved.chs.slice();
           st.cols = saved.cols === 2 ? 2 : 1;
-          st.winSec = saved.winSec === 60 ? 60 : 30;
+          st.winSec = (saved.winSec === 60 || saved.winSec === 90) ? saved.winSec : 30;
           st.ampScale = Number(saved.ampScale || 0);
         } else {
           var chList = [];
@@ -1155,13 +1943,50 @@
         drawCanvas();
       },
 
-      jumpToEpoch: function (epIdx) {
+      jumpToEpoch: function (epIdx, jumpOpts) {
         if (!sessionMeta) return;
-        stopSnapAnim();
         var ep = Math.max(0, Math.min(sessionMeta.nEp - 1, Math.round(Number(epIdx) || 0)));
-        lastPanDir = ep > st.hlEp ? 1 : (ep < st.hlEp ? -1 : 0);
+        var prevEp = st.hlEp;
+        var fromVs = st.viewStartSec;
+        stopSnapAnim();
+        lastPanDir = ep > prevEp ? 1 : (ep < prevEp ? -1 : 0);
         st.hlEp = ep;
-        st.viewStartSec = alignedViewSec(ep, st.winSec);
+        var targetVs = alignedViewSec(ep, st.winSec);
+        var shouldAnim = Boolean(jumpOpts && jumpOpts.animate) && Math.abs(ep - prevEp) === 1 && Math.abs(targetVs - fromVs) >= 0.05;
+        if (shouldAnim) {
+          cancelPrebake();
+          requestWindowEpochs(targetVs, lastPanDir);
+          if (lastLayout) {
+            ensureTileConfig(lastLayout);
+            var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
+            var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + st.winSec - 1e-4) / 30.0));
+            for (var tek = tk0; tek <= tk1; tek++) {
+              for (var tcol = 0; tcol < lastLayout.cols; tcol++) {
+                getOrBakeTile(tek, tcol, lastLayout);
+              }
+            }
+          }
+          var t0 = null, dur = 165;
+          function animGlide(now) {
+            if (!sessionMeta) { snapAnimId = null; return; }
+            if (t0 === null) t0 = now;
+            var pFrac = Math.min(1, (now - t0) / dur);
+            var ease = 1 - Math.pow(1 - pFrac, 3);
+            st.viewStartSec = fromVs + (targetVs - fromVs) * ease;
+            drawCanvas();
+            if (pFrac < 1) {
+              snapAnimId = requestAnimationFrame(animGlide);
+            } else {
+              snapAnimId = null;
+              st.viewStartSec = targetVs;
+              saveSessionView();
+              drawCanvas();
+            }
+          }
+          snapAnimId = requestAnimationFrame(animGlide);
+          return;
+        }
+        st.viewStartSec = targetVs;
         saveSessionView();
         drawCanvas();
       },
@@ -1195,9 +2020,7 @@
         var nextIdx = Math.max(0, Math.min(vals.length - 1, curIdx + (delta < 0 ? -1 : 1)));
         var nv = vals[nextIdx];
         if (nv !== st.ampScale) {
-          st.ampScale = nv;
-          saveSessionView();
-          drawCanvas();
+          triggerAmpScaleChange(nv);
         }
       },
 
