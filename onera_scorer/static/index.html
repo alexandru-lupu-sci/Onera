@@ -24,13 +24,51 @@
           <button type="button" id="theme_toggle_btn" class="btn" title="Switch Light / Night / Dark (OLED) theme">🌙 Night</button>
         </div>
       </div>
-      <ul id="header_features" class="feature-list hidden">
-        <li><strong>Universal EEG/PSG Support:</strong> Reads BrainVision (<code>.vhdr</code>), EDF/EDF+ (<code>.edf</code>), BioSemi (<code>.bdf</code>), MNE FIF (<code>.fif</code>), EEGLAB (<code>.set</code>), and GDF (<code>.gdf</code>) via chunked streaming with single-session caching, automatically extracting <code>.vmrk</code>, embedded MNE annotations, or BIDS <code>*_events.tsv</code> markers.</li>
-        <li><strong>Automated &amp; Manual Sleep Staging:</strong> Automated mode scores 30-second epochs at 100 Hz with YASA's pre-trained LightGBM classifiers while keeping all display waveforms at the recording's native sampling rate; Manual mode bypasses YASA directly.</li>
-        <li><strong>Two-Scorer Consensus Mode:</strong> Compares two scorers epoch-by-epoch, auto-validates union <code>+MA</code> tags, reports Agreement % &amp; Cohen's Kappa, and optionally adds YASA as a 3rd opinion or confidence tie-breaker.</li>
-        <li><strong>Wake Interval Overrides:</strong> Forces epochs before <code>LightsOff</code> and between matched Start/Stop ignore marker pairs to Wake (<code>W</code>).</li>
-        <li><strong>Interactive Canvas Triage &amp; Multi-Format Export:</strong> Zoom, pan, click, or box-select epochs directly on the hypnogram for crisp native-rate waveform inspection, stage / <code>+MA</code> edits, session resuming, and export to <code>.Markers</code>, <code>.txt</code>, BIDS <code>*_events.tsv</code>, MNE <code>*_annotations.csv</code>, Rich <code>*_hypnogram.csv</code>, or <code>.vmrk</code>.</li>
-      </ul>
+      <div id="header_features" class="about-panel hidden">
+        <p class="about-lead">
+          Local, native-rate polysomnography workstation combining YASA automated sleep staging, Two-Scorer Consensus adjudication, and 60 FPS HTML5 canvas review.
+        </p>
+        <div class="about-grid">
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-icon is-sky">📂</span>
+              <span class="about-card-title">Universal EEG/PSG Import</span>
+            </div>
+            <p>Reads <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, and <code>.gdf</code> via chunked streaming, auto-extracting <code>.vmrk</code>, MNE, and BIDS <code>*_events.tsv</code> markers.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-icon is-sage">🧠</span>
+              <span class="about-card-title">Four Scoring Workflows</span>
+            </div>
+            <ul class="about-workflow-list">
+              <li><span class="about-wf-tag is-sage">Automated</span> 100 Hz YASA + Multi-Electrode</li>
+              <li><span class="about-wf-tag is-sky">Manual</span> Score 30s epochs from scratch</li>
+              <li><span class="about-wf-tag is-amber">Resume</span> Reload saved edits &amp; <code>+MA</code></li>
+              <li><span class="about-wf-tag is-lavender">Consensus</span> Two-scorer κ &amp; YASA tie-break</li>
+            </ul>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-icon is-amber">📈</span>
+              <span class="about-card-title">Crisp Signal Review</span>
+            </div>
+            <p>Native-rate <code>30s / 60s / 90s</code> traces, <code>1 / 2 Col</code> grids, Wake interval overrides, confidence triage, and Full-Screen keyboard shortcuts.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-icon is-lavender">💾</span>
+              <span class="about-card-title">6-Format Export</span>
+            </div>
+            <p>Exports to <code>.Markers</code>, <code>.vmrk</code>, <code>.txt</code>, BIDS <code>*_events.tsv</code>, MNE <code>*_annotations.csv</code>, or Rich CSV alongside <code>.onera.json</code> session state.</p>
+          </div>
+        </div>
+        <div class="about-footer">
+          <span class="about-pill">🔒 100% Local &amp; Private</span>
+          <span class="about-pill">⚡ HiDPI 60 FPS Canvas</span>
+          <span class="about-pill">🎨 Light · Night · Dark OLED</span>
+        </div>
+      </div>
     </header>
 
     <!-- Section 1: Import -->
@@ -77,7 +115,10 @@
     <section id="config_section" class="onera-card section-card hidden">
       <div class="section-header">
         <h2>Configuration</h2>
-        <button type="button" id="toggle_config_btn" class="btn">▾ Collapse</button>
+        <div class="section-header-actions">
+          <button type="button" id="how_it_works_btn" class="btn btn-sky">? How It Works</button>
+          <button type="button" id="toggle_config_btn" class="btn">▾ Collapse</button>
+        </div>
       </div>
 
       <div id="config_body" class="config-body">
@@ -101,6 +142,7 @@
           <!-- Right Subcard: Channels, Referencing & Multi-Electrode Consensus -->
           <div class="config-subcard">
             <div class="section-sub">Channels &amp; Referencing</div>
+            <div class="channels-group-lbl">YASA Scoring Inputs</div>
             <div class="channels-top-grid">
               <div class="field">
                 <span class="field-label">EEG Reference Channels:</span>
@@ -121,29 +163,35 @@
             </div>
 
             <div class="field">
-              <span class="field-label">Additional Waveform Channels (Visual Only):</span>
+              <div class="field-label-row">
+                <span class="field-label">Waveform Display Montage (All Modes):</span>
+                <span class="field-hint">Shared across Automated, Manual, Resume &amp; Two-Scorer Consensus views · Does not alter YASA inputs</span>
+              </div>
               <div id="visual_channels_ms" class="onera-multiselect"></div>
             </div>
 
             <hr class="soft-hr-dashed" />
             <div class="section-sub">Multi-Electrode Consensus</div>
-            <div class="consensus-grid">
+            <div class="consensus-top-row">
               <label class="check-label">
                 <input type="checkbox" id="multi_electrode_chk" />
                 🧠 Enable Consensus
               </label>
-              <div class="field">
-                <label class="field-label" for="preset_select">Multi-Electrode Preset:</label>
-                <select id="preset_select" class="select-input">
-                  <option value="Preset 1: Frontal-Central Quad [F3, F4, C3, C4] (Recommended)">Preset 1: Frontal-Central Quad [F3, F4, C3, C4] (Recommended)</option>
-                  <option value="Preset 2: Contralateral Pair [F4, C3]">Preset 2: Contralateral Pair [F4, C3]</option>
-                  <option value="Custom EEG Channels">Custom EEG Channels</option>
-                </select>
+              <div id="consensus_controls_wrap" class="consensus-controls-wrap is-disabled">
+                <div class="field grow" style="min-width:260px;">
+                  <label class="field-label" for="preset_select">Multi-Electrode Preset:</label>
+                  <select id="preset_select" class="select-input" disabled>
+                    <option value="Frontal-Central Quad [F3, F4, C3, C4] (Recommended)">Frontal-Central Quad [F3, F4, C3, C4] (Recommended)</option>
+                    <option value="Central Pair [C3, C4] (Fast, YASA-Native)">Central Pair [C3, C4] (Fast, YASA-Native)</option>
+                    <option value="Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]">Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]</option>
+                    <option value="Custom EEG Channels">Custom EEG Channels</option>
+                  </select>
+                </div>
               </div>
-              <div class="field">
-                <span class="field-label">Custom EEG Channels:</span>
-                <div id="custom_eeg_ms" class="onera-multiselect"></div>
-              </div>
+            </div>
+            <div id="custom_eeg_wrap" class="field hidden">
+              <span class="field-label">Custom EEG Channels:</span>
+              <div id="custom_eeg_ms" class="onera-multiselect"></div>
             </div>
           </div>
         </div>
@@ -174,10 +222,9 @@
           <div class="mode-card">
             <div class="mode-card-body">
               <div class="section-sub">Manual Scoring</div>
-              <div class="field">
-                <span class="field-label">✍️ Manual Display Channels:</span>
-                <div id="manual_channels_ms" class="onera-multiselect"></div>
-              </div>
+              <p class="mode-card-desc">
+                Score 30s epochs from scratch using the Waveform Display Montage configured above, with full keyboard shortcuts and +MA tagging.
+              </p>
             </div>
             <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">✍️ Start Manual Sleep Scoring</button>
           </div>
@@ -282,6 +329,9 @@
     <section id="workspace_section" class="onera-card section-card workspace-section hidden">
       <div class="section-header workspace-section-header">
         <h2>Sleep Scoring</h2>
+        <div class="section-header-actions">
+          <button type="button" id="scoring_how_btn" class="btn btn-sky" title="How this scoring mode works &amp; tips">? How It Works</button>
+        </div>
       </div>
 
       <div id="workspace_toolbar" class="onera-card onera-tb-wrap">
@@ -313,15 +363,17 @@
             <input type="checkbox" id="chk_show_all" />
             Show All Epochs
           </label>
+          <span id="sep_show_all_auto" class="onera-tb-sep">|</span>
           <label class="check-label" style="min-height:auto;font-size:12px;">
             <input type="checkbox" id="chk_auto_advance" checked />
-            ⏭️ Auto-Advance
+            Auto-Advance
           </label>
 
           <span class="onera-tb-sep">|</span>
 
           <button type="button" id="onera_keys_btn" class="onera-ctrl-btn is-standalone onera-fs-only" title="Shortcuts: 0=W · 1=N1 · 2=N2 · 3=N3 · 5=REM · F=ART · G=+MA · X=Unselect · Backspace=Revert · ←/→=Epoch · ↑/↓=Amp · Multi-select: Hold Ctrl (Cmd on macOS) + Click · Shift + Drag">⌨ Keys</button>
           <button type="button" id="onera_fs_btn" class="onera-ctrl-btn is-standalone fs-toggle-btn" title="Toggle Full-Screen Scoring Workspace (Esc to exit)">⛶ Full Screen</button>
+          <button type="button" id="onera_fs_how_btn" class="onera-ctrl-btn is-standalone onera-fs-only onera-fs-how-btn" title="How this scoring mode works &amp; tips">? How It Works</button>
         </div>
         <div id="shortcuts_bar" class="shortcuts-bar">
           <b>Shortcuts:</b> <code>0</code>=W · <code>1</code>=N1 · <code>2</code>=N2 · <code>3</code>=N3 · <code>5</code>=REM · <code>F</code>=ART · <code>G</code>=+MA · <code>X</code>=Unselect · <code>Backspace</code>=Revert · <code>←</code>/<code>→</code>=Epoch · <code>↑</code>/<code>↓</code>=Amp · <b>Multi-Select:</b> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click · <code>Shift</code> + Drag
@@ -373,6 +425,7 @@
               <div class="onera-ctrl-grp">
                 <button type="button" id="onera_win_30" class="onera-ctrl-btn is-active">30s</button>
                 <button type="button" id="onera_win_60" class="onera-ctrl-btn">60s</button>
+                <button type="button" id="onera_win_90" class="onera-ctrl-btn">90s</button>
               </div>
               <div class="onera-ctrl-grp">
                 <button type="button" id="onera_cols_1" class="onera-ctrl-btn is-active">1 Col</button>
@@ -476,6 +529,55 @@
       <div id="export_status_callout" class="onera-callout hidden"></div>
       <pre id="export_preview_pre" class="export-preview hidden"></pre>
     </section>
+  </div>
+
+  <!-- Concise "How It Works" Modal -->
+  <div id="how_it_works_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_it_works_title">
+    <div class="onera-card onera-modal-card">
+      <div class="onera-modal-head">
+        <h3 id="how_it_works_title">How Onera SleepScorer Works</h3>
+        <button type="button" id="how_it_works_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div class="onera-modal-body">
+        <div class="how-item">
+          <div class="how-item-title">🤖 Automated Scoring (YASA)</div>
+          <p>Runs YASA's pretrained LightGBM classifier at 100 Hz on your selected EEG (+ optional EOG/EMG) channels re-referenced to mastoids, producing 30s sleep stages and per-stage probabilities while display waveforms stay at native rate.</p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">🎚️ Confidence Threshold (Default 60%)</div>
+          <p>Epochs whose top stage probability falls below the threshold are flagged for quick manual review (~8–12% of a typical night at 60%; raise to 70–75% for stricter triage).</p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">🧠 Multi-Electrode Consensus</div>
+          <p>Optionally runs YASA across multiple EEG leads and averages their stage probabilities to suppress single-channel artifacts and improve staging stability.</p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">☀️ Wake Overrides &amp; Ignore Intervals</div>
+          <p>Forces epochs before <code>LightsOff</code> and inside matched Start/Stop marker intervals (e.g. dream report awakenings) to Wake (<code>W</code>), optionally excluded from review flags.</p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">⚖️ Modes at a Glance</div>
+          <ul class="how-modes-list">
+            <li><strong>Automated:</strong> YASA scoring + confidence triage across your shared Waveform Display Montage.</li>
+            <li><strong>Manual:</strong> Score 30s epochs from scratch on the shared display montage with zero ML wait.</li>
+            <li><strong>Resume Saved Session:</strong> Reload <code>.Markers</code>, <code>.vmrk</code>, <code>.txt</code>, BIDS <code>.tsv</code>, MNE <code>.csv</code>, or <code>.onera.json</code> edits &amp; <code>+MA</code> tags.</li>
+            <li><strong>Two-Scorer Consensus:</strong> Compare two scorers epoch-by-epoch (agreement %, Cohen's κ, union <code>+MA</code>, Scorer 2 overlay, optional YASA 3rd opinion).</li>
+          </ul>
+        </div>
+        <div class="how-tip">💡 Use <strong>Prev / Next Flag</strong> to jump straight to uncertain or conflicting epochs, and click <strong>⌨ Keys</strong> in Full Screen for single-key stage shortcuts.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mode-Specific Sleep Scoring "How It Works" Modal -->
+  <div id="scoring_how_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scoring_how_title">
+    <div class="onera-card onera-modal-card">
+      <div class="onera-modal-head">
+        <h3 id="scoring_how_title">How Sleep Scoring Works</h3>
+        <button type="button" id="scoring_how_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div id="scoring_how_body" class="onera-modal-body"></div>
+    </div>
   </div>
 
   <script src="/static/hypnogram.js"></script>

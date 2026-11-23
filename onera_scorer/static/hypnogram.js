@@ -19,6 +19,7 @@
     var st = null;
     var payload = null;
     var isArt = new Uint8Array(0);
+    var kindByEp = {};
 
     var padL = 58, padR = 10, padT = 8, padB = 20;
     var yMin = -0.45, yMax = 4.35;
@@ -192,7 +193,7 @@
       var m = getMetrics();
       if (m.W <= 0 || m.H <= 0) return false;
       var th = getHypTheme();
-      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
       var bw = Math.round(m.W * dpr), bh = Math.round(m.H * dpr);
       if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -373,8 +374,7 @@
         }
         var vk = visKind[vi] || "norm";
         var col = th.dots[vk] || th.dots.norm;
-        var rad = st.selSet.has(origIdx) ? 5.4 : visR[vi];
-        if (payload.isManual && st.selSet.has(origIdx)) col = th.selDot;
+        var rad = st.selSet.has(origIdx) ? 5.0 : visR[vi];
         var grp = colGroups[col];
         if (!grp) { grp = []; colGroups[col] = grp; }
         grp.push(toX(ep1), toY(sY[origIdx]), rad, origIdx);
@@ -413,19 +413,31 @@
         ctx.stroke();
       }
 
-      // 7. Highlight dots + pastel amber rings on all selected epochs
+      // 7. Highlight dots (preserving flagged/edited colors) + pastel amber rings on all selected epochs
       if (st.selSet.size > 0) {
-        ctx.fillStyle = th.selDot;
-        ctx.beginPath();
+        var selGroups = {};
         st.selSet.forEach(function (selI) {
           if (isArt[selI]) return;
           var sx1 = selI + 1;
           if (sx1 < st.x0 - 2 || sx1 > st.x1 + 2) return;
-          var rx = toX(sx1), ry = toY(sY[selI]);
-          ctx.moveTo(rx + 5.0, ry);
-          ctx.arc(rx, ry, 5.0, 0, Math.PI * 2);
+          var sk = kindByEp[selI];
+          var sCol = (sk === "flag") ? th.dots.flag : ((sk === "edit") ? th.dots.edit : th.selDot);
+          var sg = selGroups[sCol];
+          if (!sg) { sg = []; selGroups[sCol] = sg; }
+          sg.push(toX(sx1), toY(sY[selI]));
         });
-        ctx.fill();
+        var sgKeys = Object.keys(selGroups);
+        for (var sgi = 0; sgi < sgKeys.length; sgi++) {
+          var sgk = sgKeys[sgi], sArr = selGroups[sgk];
+          ctx.fillStyle = sgk;
+          ctx.beginPath();
+          for (var si = 0; si < sArr.length; si += 2) {
+            var srx = sArr[si], sry = sArr[si + 1];
+            ctx.moveTo(srx + 5.0, sry);
+            ctx.arc(srx, sry, 5.0, 0, Math.PI * 2);
+          }
+          ctx.fill();
+        }
         ctx.strokeStyle = th.selRing;
         ctx.lineWidth = 2.5;
         ctx.beginPath();
@@ -852,6 +864,10 @@
       for (var i = 0; i < payload.artIdx.length; i++) {
         var idx = payload.artIdx[i];
         if (idx >= 0 && idx < payload.nEp) isArt[idx] = 1;
+      }
+      kindByEp = {};
+      for (var ki = 0; ki < payload.visIdx.length; ki++) {
+        kindByEp[payload.visIdx[ki]] = payload.visKind[ki];
       }
       if (payload.isManual) {
         payload.yTicks = [-0.65, 0, 1, 2, 3, 4];

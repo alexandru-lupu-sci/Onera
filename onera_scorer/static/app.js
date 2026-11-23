@@ -3,6 +3,7 @@
   "use strict";
 
   var STAGE_ORDER = ["W", "N1", "N2", "N3", "REM"];
+  var PROB_DISPLAY_INDICES = [0, 4, 1, 2, 3]; // Hypnogram order: W, REM, N1, N2, N3
   var STAGE_PASTEL = {
     W: ["rgba(242, 185, 116, 0.36)", "rgba(217, 130, 54, 0.55)"],
     N1: ["rgba(125, 191, 237, 0.34)", "rgba(91, 143, 217, 0.50)"],
@@ -188,7 +189,7 @@
   }
 
   /* ---- Chip Multi-Select ---- */
-  function createMultiSelect(containerEl) {
+  function createMultiSelect(containerEl, onChange) {
     var allOptions = [];
     var selected = [];
     var menuOpen = false;
@@ -227,6 +228,7 @@
           selected = selected.filter(function (v) { return v !== val; });
           renderBox();
           if (menuOpen) renderMenu();
+          if (onChange) onChange(selected.slice());
         };
         chip.appendChild(lbl);
         chip.appendChild(rm);
@@ -269,6 +271,7 @@
           if (selected.indexOf(opt) < 0) selected.push(opt);
           renderBox();
           renderMenu();
+          if (onChange) onChange(selected.slice());
         };
         listEl.appendChild(btn);
       });
@@ -322,7 +325,25 @@
   var refMs = null;
   var visualMs = null;
   var customEegMs = null;
-  var manualMs = null;
+  var customEegTouched = false;
+
+  function syncConsensusUI() {
+    var enabled = Boolean($("multi_electrode_chk") && $("multi_electrode_chk").checked);
+    var presetSel = $("preset_select");
+    var presetVal = presetSel ? presetSel.value : "";
+    var isCustom = presetVal === "Custom EEG Channels";
+
+    if ($("consensus_controls_wrap")) $("consensus_controls_wrap").classList.toggle("is-disabled", !enabled);
+    if (presetSel) presetSel.disabled = !enabled;
+    if ($("custom_eeg_wrap")) {
+      $("custom_eeg_wrap").classList.toggle("hidden", !isCustom);
+      $("custom_eeg_wrap").classList.toggle("is-disabled", !enabled);
+    }
+    if (isCustom && !customEegTouched && customEegMs && !customEegMs.getValues().length && state.recMeta && state.recMeta.defaults) {
+      var defs = state.recMeta.defaults;
+      customEegMs.setOptions(defs.eeg_candidates || (state.recMeta.ch_names || []), defs.custom_eegs || []);
+    }
+  }
 
   /* ---- Recording Config & Ignore Pairs ---- */
   function fillSelect(selEl, opts, selectedVal, noneLabel) {
@@ -428,8 +449,9 @@
     fillSelect($("eog_select"), allChs, defs.eog || "", "(None)");
     fillSelect($("emg_select"), allChs, defs.emg || "", "(None)");
     visualMs.setOptions(nonRef, defs.visual_chs || []);
+    customEegTouched = false;
     customEegMs.setOptions(eegCands, defs.custom_eegs || []);
-    manualMs.setOptions(nonRef, defs.manual_chs || []);
+    syncConsensusUI();
   }
 
   function selectRecording(recKey) {
@@ -526,6 +548,15 @@
     if (in2 && in2.dataset.userEdited !== "1") in2.value = (f1 && f2 && inferred[1] !== "Scorer 2") ? inferred[1] : "";
   }
 
+  function scrollToProgressBar() {
+    requestAnimationFrame(function () {
+      var el = $("progress_section");
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+  }
+
   /* ---- Scoring Start & SSE Progress ---- */
   function startScoring(mode) {
     if (!state.recMeta) return;
@@ -542,6 +573,7 @@
         $("progress_card").classList.add("hidden");
         $("scoring_error_callout").textContent = "❌ Please select both Scorer 1 and Scorer 2 scoring files before starting Consensus Mode.";
         $("scoring_error_callout").classList.remove("hidden");
+        scrollToProgressBar();
         return;
       }
     }
@@ -562,7 +594,7 @@
       custom_eegs: customEegMs.getValues(),
       confidence_thresh: Number($("confidence_slider").value) || 60,
       exclude_forced_wake: $("exclude_forced_wake_chk").checked,
-      manual_chs: manualMs.getValues(),
+      manual_chs: visualMs.getValues(),
       resume_with_yasa: $("resume_yasa_chk").checked,
       scorer1_label: ($("cons_s1_label_input").value || "").trim() || "Scorer 1",
       scorer2_label: ($("cons_s2_label_input").value || "").trim() || "Scorer 2",
@@ -583,6 +615,8 @@
       if (s2Files && s2Files[0]) fd.append("scorer2_file", s2Files[0]);
     }
 
+    $("workspace_section").classList.add("hidden");
+    $("export_section").classList.add("hidden");
     $("progress_section").classList.remove("hidden");
     $("progress_card").classList.remove("hidden");
     $("scoring_error_callout").classList.add("hidden");
@@ -590,6 +624,7 @@
     $("progress_pct").textContent = "0%";
     $("progress_fill").style.width = "0%";
     $("progress_subtitle").textContent = "Submitting request...";
+    scrollToProgressBar();
 
     fetch("/api/score/start", { method: "POST", body: fd })
       .then(function (res) {
@@ -733,10 +768,10 @@
       if (isManual) {
         if (isA) {
           visKind.push("art"); visR.push(isSel ? 5.0 : 4.2);
-        } else if (isSel) {
-          visKind.push("sel"); visR.push(5.4);
         } else if (isEd) {
-          visKind.push("edit"); visR.push(4.0);
+          visKind.push("edit"); visR.push(isSel ? 5.0 : 4.0);
+        } else if (isSel) {
+          visKind.push("sel"); visR.push(5.0);
         } else if (baseStats[j] === "Imported") {
           visKind.push("imp"); visR.push(3.8);
         } else if (ovSrcs[j]) {
@@ -749,10 +784,10 @@
           visKind.push("art"); visR.push(isSel ? 5.0 : 4.2);
         } else {
           if (isCons ? (isEd || (isFl && isRes)) : isEd) visKind.push("edit");
-          else if (isSel) visKind.push("sel");
           else if (isFl) visKind.push("flag");
+          else if (isSel) visKind.push("sel");
           else visKind.push("norm");
-          visR.push(isSel ? 5.4 : ((isFl || isEd) ? 4.0 : 3.2));
+          visR.push(isSel ? 5.0 : ((isFl || isEd) ? 4.0 : 3.2));
         }
         if (isEd || isFl || isA) {
           lblIdx.push(j);
@@ -923,12 +958,13 @@
       }
       var meanConf = nEp > 0 ? sumConf / nEp : 0;
       var meanAgr = nEp > 0 ? sumAgr / nEp : 0;
+      var isMultiEeg = (sess.active_eegs || []).length > 1;
       row1 =
         pillHtml("Recording:", sess.recording_label, null, null, null, false, "onera-fs-hide-pill") +
         pillHtml("Epochs:", nEp + " (" + formatHms(nEp * 30) + ")") +
         pillHtml("EEG:", (sess.active_eegs || []).join(", "), null, null, null, false, "onera-fs-hide-pill") +
         pillHtml("Mean Conf:", meanConf.toFixed(1) + "%") +
-        pillHtml("Agreement:", meanAgr.toFixed(1) + "%") +
+        (isMultiEeg ? pillHtml("Agreement:", meanAgr.toFixed(1) + "%") : "") +
         pillHtml("Flagged (<" + Math.round(sess.thresh) + "%):", String(nFlagged), nFlagged > 0 ? "var(--onera-coral-bg)" : "var(--onera-sage-bg)", nFlagged > 0 ? "var(--onera-coral-border)" : "var(--onera-sage-border)", nFlagged > 0 ? "var(--onera-coral-fg)" : "var(--onera-sage-fg)") +
         pillHtml("Manual Edits:", String(nEdited), nEdited > 0 ? "var(--onera-sage-bg)" : null, nEdited > 0 ? "var(--onera-sage-border)" : null, nEdited > 0 ? "var(--onera-sage-fg)" : null) +
         resumePills + timingPill;
@@ -1053,7 +1089,8 @@
         $("prob_thresh_lbl").textContent = "Thresh " + Math.round(thresh) + "%";
 
         var barsHtml = "";
-        for (var si = 0; si < STAGE_ORDER.length; si++) {
+        for (var di = 0; di < PROB_DISPLAY_INDICES.length; di++) {
+          var si = PROB_DISPLAY_INDICES[di];
           var sname = STAGE_ORDER[si];
           var pv = Number(probs[si] || 0);
           var cols = STAGE_PASTEL[sname];
@@ -1165,6 +1202,7 @@
     $("inspector_card").setAttribute("data-onera-mode", modeAttr);
     $("summary_bar").setAttribute("data-onera-mode", modeAttr);
     $("lbl_show_all_wrap").classList.toggle("hidden", isManual);
+    if ($("sep_show_all_auto")) $("sep_show_all_auto").classList.toggle("hidden", isManual);
     $("prob_panel").classList.toggle("hidden", isManual);
     $("consensus_sidebar_block").classList.toggle("hidden", !isCons);
     $("yasa_sidebar_block").classList.toggle("hidden", !hasYasa);
@@ -1216,14 +1254,14 @@
   }
 
   /* ---- Navigation & Stage Mutations ---- */
-  function jumpSingle(newIdx) {
+  function jumpSingle(newIdx, jumpOpts) {
     if (!state.session) return;
     var mx = Math.max(0, state.session.n_ep - 1);
     var clamped = Math.max(0, Math.min(mx, Math.round(Number(newIdx) || 0)));
     state.activeEp = clamped;
     state.selectedEps = [clamped];
     hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, true);
-    waveView.jumpToEpoch(clamped);
+    waveView.jumpToEpoch(clamped, { animate: Boolean(jumpOpts && jumpOpts.animateAdjacent) });
     updateSummaryAndSidebar();
     updateToolbarState();
   }
@@ -1240,7 +1278,7 @@
         state.activeEp = nextEp;
         state.selectedEps = [nextEp];
         ensureVis = true;
-        waveView.jumpToEpoch(nextEp);
+        waveView.jumpToEpoch(nextEp, { animate: true });
       } else if (isCons) {
         var unres = (state.session.consensus.counts && state.session.consensus.counts.unresolved_indices) || [];
         var nxtC = unres.find(function (i) { return i > curEp; });
@@ -1249,7 +1287,7 @@
           state.activeEp = nxtC;
           state.selectedEps = [nxtC];
           ensureVis = true;
-          waveView.jumpToEpoch(nxtC);
+          waveView.jumpToEpoch(nxtC, { animate: true });
         } else {
           state.selectedEps = [];
         }
@@ -1263,7 +1301,7 @@
           state.activeEp = nxt;
           state.selectedEps = [nxt];
           ensureVis = true;
-          waveView.jumpToEpoch(nxt);
+          waveView.jumpToEpoch(nxt, { animate: true });
         } else {
           state.selectedEps = [];
         }
@@ -1500,6 +1538,9 @@
       theme: currentTheme,
       onPreviewEpoch: function (epIdx) {
         if (!state.session) return;
+        if (state.activeEp === epIdx && state.selectedEps.length === 1 && state.selectedEps[0] === epIdx) {
+          return;
+        }
         state.activeEp = epIdx;
         state.selectedEps = [epIdx];
         hypnoView.previewEpoch(epIdx);
@@ -1533,10 +1574,120 @@
     });
 
     recCombo = createComboBox($("rec_combobox"), selectRecording);
-    refMs = createMultiSelect($("ref_channels_ms"));
+    refMs = createMultiSelect($("ref_channels_ms"), syncConsensusUI);
     visualMs = createMultiSelect($("visual_channels_ms"));
-    customEegMs = createMultiSelect($("custom_eeg_ms"));
-    manualMs = createMultiSelect($("manual_channels_ms"));
+    customEegMs = createMultiSelect($("custom_eeg_ms"), function () {
+      customEegTouched = true;
+      syncConsensusUI();
+    });
+
+    $("multi_electrode_chk").onchange = syncConsensusUI;
+    $("preset_select").onchange = syncConsensusUI;
+    $("primary_eeg_select").onchange = syncConsensusUI;
+    syncConsensusUI();
+
+    function closeHowItWorks() {
+      if ($("how_it_works_modal")) $("how_it_works_modal").classList.add("hidden");
+    }
+    if ($("how_it_works_btn")) {
+      $("how_it_works_btn").onclick = function () {
+        if ($("how_it_works_modal")) $("how_it_works_modal").classList.remove("hidden");
+      };
+    }
+    if ($("how_it_works_close_btn")) $("how_it_works_close_btn").onclick = closeHowItWorks;
+    if ($("how_it_works_modal")) {
+      $("how_it_works_modal").addEventListener("click", function (e) {
+        if (e.target === $("how_it_works_modal")) closeHowItWorks();
+      });
+    }
+
+    function renderScoringHowModal() {
+      var titleEl = $("scoring_how_title");
+      var bodyEl = $("scoring_how_body");
+      if (!titleEl || !bodyEl) return;
+      var sess = state.session;
+      if (sess && sess.is_manual_mode) {
+        var resumeNameStr = sess.resumed_from ? (sess.resumed_from.filename || sess.resumed_from) : "";
+        var resumeNote = resumeNameStr ? (" Resumed from <code>" + escHtml(resumeNameStr) + "</code> (blue dots show imported stages; green dots show edits).") : "";
+        titleEl.textContent = "How Manual Sleep Scoring Works";
+        bodyEl.innerHTML =
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>✍🏽 Manual Epoch-by-Epoch Staging</div>" +
+            "<p>Select an epoch on the hypnogram or step sequentially through the night to assign <code>W</code> (<code>0</code>), <code>N1</code> (<code>1</code>), <code>N2</code> (<code>2</code>), <code>N3</code> (<code>3</code>), <code>S4</code>, <code>REM</code> (<code>5</code>), <code>ART</code> (<code>F</code>), or toggle micro-arousal <code>+MA</code> (<code>G</code>)." + resumeNote + "</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>🧭 Navigating Unscored Epochs &amp; Auto-Advance</div>" +
+            "<p>Use <strong>Prev / Next Unscored</strong> (or <code>←</code> / <code>→</code>) to jump between unscored epochs. With <strong>Auto-Advance</strong> enabled, assigning a stage automatically steps to the next 30s epoch.</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>📈 Waveform Controls &amp; Multi-Select</div>" +
+            "<p>Switch between <code>30s</code>, <code>60s</code>, or <code>90s</code> flanking context and <code>1 Col</code> / <code>2 Col</code> layouts, drag traces horizontally to pan, drag the left grip dots to reorder leads, add leads with <strong>+ Channel</strong>, or multi-select epochs via <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click and <code>Shift</code> + Drag.</p>" +
+          "</div>" +
+          "<div class='how-tip'>💡 <strong>Tips:</strong> Press <code>↑</code> / <code>↓</code> to adjust EEG/EOG amplitude scale quickly, <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo, <code>X</code> to unselect, and <strong>⛶ Full Screen</strong> for maximum trace height.</div>";
+      } else if (sess && sess.is_consensus_mode) {
+        var cons = sess.consensus || {};
+        var s1Lbl = escHtml(cons.scorer1_label || "Scorer 1");
+        var s2Lbl = escHtml(cons.scorer2_label || "Scorer 2");
+        var yasaBlock = sess.has_yasa
+          ? "<p><strong>YASA 3rd Opinion is active:</strong> the right sidebar displays YASA's 5-stage probabilities alongside " + s1Lbl + " and " + s2Lbl + " calls. Epochs resolved automatically by YASA turn sage green; remaining ties stay flagged in coral rose.</p>"
+          : "<p>Both scorers' stages appear in the sidebar and epoch tooltip. Epochs where stages agree keep union <code>+MA</code> automatically when either scorer marked a micro-arousal.</p>";
+        titleEl.textContent = "How Two-Scorer Consensus Works";
+        bodyEl.innerHTML =
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>🤝 Side-by-Side Comparison &amp; Overlay</div>" +
+            "<p>The hypnogram plots the active consensus stage as a solid line (defaulting to <strong>" + s1Lbl + "</strong> on unresolved conflicts) with a dashed lavender ghost line wherever <strong>" + s2Lbl + "</strong> differs, alongside live Agreement % and Cohen's κ.</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>⚖️ Resolving Disagreements</div>" +
+            "<p>Click <strong>Prev / Next Flag</strong> to step through unresolved conflicts, then click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong> in the right sidebar—or press any stage key (<code>0–3</code>, <code>5</code>, <code>F</code>, <code>G</code>) to override directly with Auto-Advance.</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>🧠 Context &amp; Micro-Arousals (+MA)</div>" +
+            yasaBlock +
+          "</div>" +
+          "<div class='how-tip'>💡 <strong>Tips:</strong> On export, any remaining unresolved conflicts default to <strong>" + s1Lbl + "</strong> (with a warning count). Use <code>60s</code>/<code>90s</code> view for transition context, <code>↑</code>/<code>↓</code> for amplitude, and <code>Backspace</code> to undo.</div>";
+      } else {
+        var hasConsensusYasa = Boolean(sess && sess.consensus_mode && sess.consensus_mode.enabled);
+        var yasaVotesNote = hasConsensusYasa
+          ? " In Multi-Electrode Consensus mode, the sidebar also shows how many EEG leads voted for the predicted stage."
+          : "";
+        var resumedAutoName = (sess && sess.resumed_from) ? (sess.resumed_from.filename || sess.resumed_from) : "";
+        var resumedAuto = resumedAutoName ? (" Imported annotations from <code>" + escHtml(resumedAutoName) + "</code> are overlaid onto YASA's probabilities.") : "";
+        titleEl.textContent = "How Automated Sleep Scoring Works";
+        bodyEl.innerHTML =
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>🎯 Confidence-Guided Triage</div>" +
+            "<p>Epochs below your Confidence Threshold (plus Wake overrides and <code>ART</code>) are flagged with coral rose dots. Click <strong>Prev / Next Flag</strong> to inspect only uncertain epochs, or enable <strong>Show All Epochs</strong> to edit any epoch in the night." + resumedAuto + "</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>📊 Reading YASA Probabilities</div>" +
+            "<p>The right sidebar plots YASA's 5-stage probability distribution against the dashed confidence threshold line, with delta (<code>±37.5 µV</code>) dashed reference lines on EEG waveform tracks." + yasaVotesNote + "</p>" +
+          "</div>" +
+          "<div class='how-item'>" +
+            "<div class='how-item-title'>⚡ Rapid Stage Correction</div>" +
+            "<p>Press <code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, or <code>G</code>=+MA. With <strong>Auto-Advance</strong> active, editing jumps straight to the next unreviewed flagged epoch; use <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click or <code>Shift</code> + Drag for batch edits.</p>" +
+          "</div>" +
+          "<div class='how-tip'>💡 <strong>Tips:</strong> Switch to <code>60s</code> or <code>90s</code> waveforms to check flanking N1/N2/REM transitions, drag traces to pan continuously, press <code>↑</code>/<code>↓</code> for amplitude scaling, and <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo.</div>";
+      }
+    }
+
+    function openScoringHowModal() {
+      renderScoringHowModal();
+      if ($("scoring_how_modal")) $("scoring_how_modal").classList.remove("hidden");
+    }
+
+    function closeScoringHowModal() {
+      if ($("scoring_how_modal")) $("scoring_how_modal").classList.add("hidden");
+    }
+
+    if ($("scoring_how_btn")) $("scoring_how_btn").onclick = openScoringHowModal;
+    if ($("onera_fs_how_btn")) $("onera_fs_how_btn").onclick = openScoringHowModal;
+    if ($("scoring_how_close_btn")) $("scoring_how_close_btn").onclick = closeScoringHowModal;
+    if ($("scoring_how_modal")) {
+      $("scoring_how_modal").addEventListener("click", function (e) {
+        if (e.target === $("scoring_how_modal")) closeScoringHowModal();
+      });
+    }
 
     $("theme_toggle_btn").onclick = cycleTheme;
     $("toggle_about_btn").onclick = function () {
@@ -1560,9 +1711,18 @@
         renderIgnorePairs();
       }
     };
+    function syncConfidenceSliderTrack() {
+      var sl = $("confidence_slider");
+      if (!sl) return;
+      var min = Number(sl.min || 0), max = Number(sl.max || 100), val = Number(sl.value || 60);
+      var pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+      sl.style.setProperty("--slider-pct", pct.toFixed(1) + "%");
+    }
     $("confidence_slider").oninput = function () {
       $("confidence_val").textContent = $("confidence_slider").value + "%";
+      syncConfidenceSliderTrack();
     };
+    syncConfidenceSliderTrack();
     $("resume_file_input").onchange = function () {
       var f = $("resume_file_input").files && $("resume_file_input").files[0];
       var nameEl = $("resume_file_name");
@@ -1620,8 +1780,8 @@
       for (var i = 0; i < fl.length; i++) { if (fl[i] > cur) { tgt = fl[i]; break; } }
       jumpSingle(tgt);
     };
-    $("btn_prev_ep").onclick = function () { jumpSingle(state.activeEp - 1); };
-    $("btn_next_ep").onclick = function () { jumpSingle(state.activeEp + 1); };
+    $("btn_prev_ep").onclick = function () { jumpSingle(state.activeEp - 1, { animateAdjacent: true }); };
+    $("btn_next_ep").onclick = function () { jumpSingle(state.activeEp + 1, { animateAdjacent: true }); };
     $("btn_unselect").onclick = unselectEpochs;
 
     $("btn_stage_w").onclick = function () { applyStage("W"); };
@@ -1668,6 +1828,18 @@
     document.addEventListener("webkitfullscreenchange", onFsChange);
 
     window.addEventListener("keydown", function (e) {
+      var modalEl = $("how_it_works_modal");
+      if (e.key === "Escape" && modalEl && !modalEl.classList.contains("hidden")) {
+        e.preventDefault();
+        closeHowItWorks();
+        return;
+      }
+      var scoringModalEl = $("scoring_how_modal");
+      if (e.key === "Escape" && scoringModalEl && !scoringModalEl.classList.contains("hidden")) {
+        e.preventDefault();
+        closeScoringHowModal();
+        return;
+      }
       if (e.key === "Escape" && state.isFS && !getFsEl()) {
         state.isFS = false;
         syncFSUI();
@@ -1707,8 +1879,8 @@
       if (e.repeat && act !== "PREV" && act !== "NEXT" && act !== "AMP_UP" && act !== "AMP_DOWN") return;
 
       e.preventDefault();
-      if (act === "PREV") jumpSingle(state.activeEp - 1);
-      else if (act === "NEXT") jumpSingle(state.activeEp + 1);
+      if (act === "PREV") jumpSingle(state.activeEp - 1, { animateAdjacent: true });
+      else if (act === "NEXT") jumpSingle(state.activeEp + 1, { animateAdjacent: true });
       else if (act === "AMP_UP") { if (waveView) waveView.stepAmpScale(-1); }
       else if (act === "AMP_DOWN") { if (waveView) waveView.stepAmpScale(1); }
       else if (act === "REVERT") { if (state.session.can_undo) revertLast(); }
