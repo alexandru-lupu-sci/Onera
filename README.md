@@ -149,6 +149,12 @@ If you use Onera in your research, please cite this software along with the core
 
 ---
 
+## Support
+
+Onera is free and open-source software (BSD-3-Clause). If it saves you hours of sleep scoring or EEG analysis, you can [support its development on Ko-fi](https://ko-fi.com/alexandrulupusci).
+
+---
+
 ## Author
 
 **Alexandru Lupu**  
