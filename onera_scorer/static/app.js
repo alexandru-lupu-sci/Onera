@@ -1689,6 +1689,21 @@
       });
     }
 
+    function closeUpdateModal() {
+      if ($("update_modal")) $("update_modal").classList.add("hidden");
+    }
+    if ($("update_available_pill")) {
+      $("update_available_pill").onclick = function () {
+        if ($("update_modal")) $("update_modal").classList.remove("hidden");
+      };
+    }
+    if ($("update_modal_close_btn")) $("update_modal_close_btn").onclick = closeUpdateModal;
+    if ($("update_modal")) {
+      $("update_modal").addEventListener("click", function (e) {
+        if (e.target === $("update_modal")) closeUpdateModal();
+      });
+    }
+
     $("theme_toggle_btn").onclick = cycleTheme;
     $("toggle_about_btn").onclick = function () {
       $("header_features").classList.toggle("hidden");
@@ -1840,6 +1855,12 @@
         closeScoringHowModal();
         return;
       }
+      var updateModalEl = $("update_modal");
+      if (e.key === "Escape" && updateModalEl && !updateModalEl.classList.contains("hidden")) {
+        e.preventDefault();
+        closeUpdateModal();
+        return;
+      }
       if (e.key === "Escape" && state.isFS && !getFsEl()) {
         state.isFS = false;
         syncFSUI();
@@ -1970,6 +1991,10 @@
 
     // Hydrate initial server state on load/refresh
     apiJson("/api/state").then(function (initSt) {
+      if (initSt.version && $("about_version_pill")) {
+        $("about_version_pill").textContent = "v" + initSt.version;
+        $("about_version_pill").classList.remove("hidden");
+      }
       if (initSt.data_dir) $("data_dir_input").value = initSt.data_dir;
       if (initSt.output_dir) $("output_dir_input").value = initSt.output_dir;
       if (initSt.scanned && initSt.recordings && initSt.recordings.length) {
@@ -1982,6 +2007,26 @@
       }
       if (initSt.has_session) {
         apiJson("/api/session").then(applySession).catch(function () {});
+      }
+    }).catch(function () {});
+
+    // Non-blocking background check for a newer GitHub Release
+    apiJson("/api/update-check").then(function (info) {
+      if (!info || !info.available || !info.latest_version) return;
+      if ($("update_pill_label")) {
+        $("update_pill_label").textContent = "Update v" + info.latest_version + " available";
+      }
+      if ($("update_cur_ver")) {
+        $("update_cur_ver").textContent = "v" + (info.current_version || "0.0.0");
+      }
+      if ($("update_lat_ver")) {
+        $("update_lat_ver").textContent = "v" + info.latest_version;
+      }
+      if ($("update_release_link") && info.release_url) {
+        $("update_release_link").href = info.release_url;
+      }
+      if ($("update_available_pill")) {
+        $("update_available_pill").classList.remove("hidden");
       }
     }).catch(function () {});
   }
