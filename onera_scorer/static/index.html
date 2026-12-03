@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Onera SleepScorer</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -11,7 +12,10 @@
     <!-- Top Centered Hero Header -->
     <header id="app_header" class="onera-card app-header">
       <div class="header-top-grid">
-        <div class="header-spacer" aria-hidden="true"></div>
+        <button type="button" id="update_available_pill" class="update-pill hidden" title="A newer release of Onera is available">
+          <span class="update-pill-dot" aria-hidden="true"></span>
+          <span id="update_pill_label">Update available</span>
+        </button>
         <div class="header-brand">
           <h1 class="app-title">Onera SleepScorer</h1>
           <div class="app-byline">
@@ -64,6 +68,7 @@
           </div>
         </div>
         <div class="about-footer">
+          <span id="about_version_pill" class="about-pill hidden"></span>
           <span class="about-pill">100% Local &amp; Private</span>
 
           <span class="about-pill">Light · Night · Dark OLED themes</span>
@@ -576,6 +581,40 @@
         <button type="button" id="scoring_how_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
       </div>
       <div id="scoring_how_body" class="onera-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Compact "Update Available" Modal -->
+  <div id="update_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="update_modal_title">
+    <div class="onera-card onera-modal-card is-compact">
+      <div class="onera-modal-head">
+        <h3 id="update_modal_title">Onera Update Available</h3>
+        <button type="button" id="update_modal_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div class="onera-modal-body">
+        <div class="update-version-row">
+          <div class="update-version-box">
+            <span class="update-version-lbl">Current Version</span>
+            <span id="update_cur_ver" class="update-version-val">—</span>
+          </div>
+          <span class="update-version-arrow" aria-hidden="true">→</span>
+          <div class="update-version-box is-latest">
+            <span class="update-version-lbl">Latest Version</span>
+            <span id="update_lat_ver" class="update-version-val">—</span>
+          </div>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">How to Update</div>
+          <ol class="update-steps-list">
+            <li>Close Onera (close this browser tab and Onera's terminal window).</li>
+            <li>Double-click <code>Windows/Update_Onera.bat</code> (Windows) or <code>macOS/Update_Onera.command</code> (macOS) in your Onera folder.</li>
+          </ol>
+        </div>
+        <div class="update-modal-footer">
+          <a id="update_release_link" class="btn btn-sky" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
+          <span class="update-preserve-note">Keeps your <code>.venv</code>, sessions, and EEG folders intact.</span>
+        </div>
+      </div>
     </div>
   </div>
 

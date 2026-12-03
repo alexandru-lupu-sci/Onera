@@ -802,28 +802,6 @@ def _(detect_marker_fs, detect_vhdr_fs, mo, recording_catalog, recording_dropdow
     )
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo, window_size_input):
-    mo.md(rf"""
-    # Pre-Awakening Sleep Stages
-
-    Extracts the chronological progression and dominant sleep stage for the **{window_size_input.value} minutes** prior to each targeted awakening.
-
-    - **Epoch Inclusion Rule (30s Resolution):** A scored 30-second sleep epoch is included in the pre-awakening window if its 15-second midpoint falls within $[t_{{\text{{awakening}}}} - \text{{window}},\, t_{{\text{{awakening}}}}]$.
-    - **Boundary Protection:** If the final 30-second epoch straddles the awakening trigger and is scored as Wake (`W`), Movement/Artifact (`ART`), or Unscored (`UNS`)—which commonly occurs under AASM rules when the participant spends $>15\text{{ s}}$ of that epoch giving a dream report—that straddling epoch is excluded so **Last Stage at Awakening** reflects the true physiological sleep stage preceding the awakening.
-    - **Stimulus Latency:** Dynamically calculates elapsed time (`MM:SS`) from the most recent experimental stimulus trigger within the pre-awakening lookback window to the awakening marker.
-    """)
-    return
-
-
 @app.cell
 def _(
     awake_marker_select,
@@ -1010,30 +988,23 @@ def _(
         df_markers, df_stages, awakenings, summary_df = pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
         _stage_ui = mo.callout(mo.md(f"⚠️ **File Not Found:** `{_e}`"), kind="warn")
 
-    _stage_ui
+    _pre_awake_hr = mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>")
+    _pre_awake_md = mo.md(rf"""
+    # Pre-Awakening Sleep Stages
+
+    Extracts the chronological progression and dominant sleep stage for the **{window_size_input.value} minutes** prior to each targeted awakening.
+
+    - **Epoch Inclusion Rule (30s Resolution):** A scored 30-second sleep epoch is included in the pre-awakening window if its 15-second midpoint falls within $[t_{{\text{{awakening}}}} - \text{{window}},\, t_{{\text{{awakening}}}}]$.
+    - **Boundary Protection:** If the final 30-second epoch straddles the awakening trigger and is scored as Wake (`W`), Movement/Artifact (`ART`), or Unscored (`UNS`)—which commonly occurs under AASM rules when the participant spends $>15\text{{ s}}$ of that epoch giving a dream report—that straddling epoch is excluded so **Last Stage at Awakening** reflects the true physiological sleep stage preceding the awakening.
+    - **Stimulus Latency:** Dynamically calculates elapsed time (`MM:SS`) from the most recent experimental stimulus trigger within the pre-awakening lookback window to the awakening marker.
+    """)
+    mo.vstack([_pre_awake_hr, _pre_awake_md, _stage_ui])
     return (
         awakenings,
         df_markers,
         df_stages,
         summary_df,
     )
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # Whole-Night Architecture (Hypnogram)
-    Visualizes the participant's progression through Wake, N1, N2, N3, and REM sleep. You can overlay custom physiological or experimental markers.
-    """)
-    return
 
 
 @app.cell
@@ -1061,8 +1032,13 @@ def _(awake_marker_select, df_markers, event_markers_select, mo):
         label="📍 Select Markers to Display on Hypnogram:"
     )
 
-    # Display the hypnogram marker selector
+    # Display the section header and hypnogram marker selector
     mo.vstack([
+        mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>"),
+        mo.md(r"""
+        # Whole-Night Architecture (Hypnogram)
+        Visualizes the participant's progression through Wake, N1, N2, N3, and REM sleep. You can overlay custom physiological or experimental markers.
+        """),
         mo.md("### Hypnogram Configuration"),
         hypno_markers_select
     ])
@@ -1303,28 +1279,6 @@ def _(
     return
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo, window_size_input):
-    mo.md(rf"""
-    # Signal Pre-Processing
-
-    To optimize memory and computation speed, signal processing is applied specifically to the **{window_size_input.value}-minute** segments preceding each targeted awakening, with buffered raw segments cached in RAM so re-adjusting filter settings skips disk reads.
-
-    1. **Timeline Synchronization & Buffer Padding:** Automatically aligns cropped `.Markers` timelines (starting at `LightsOff`) with uncropped raw `.eeg` recordings. Each segment is extracted with an extra $\pm 20\text{{ s}}$ buffer of continuous raw data on both ends prior to filtering, then cropped back after filtering so FIR filter edge ringing never contaminates the analysis window.
-    2. **Channel Typing & Re-Referencing:** Channels are automatically classified into cortical EEG, EOG, EMG (chin/facial), ECG, and Misc (respiration, SCR/EDA). Bad/detached electrodes are dropped prior to linking cortical EEG channels to the selected reference electrodes (e.g., mastoids `M1`, `M2`).
-    3. **Composite Bandpass & Notch Filtering (Zero-Phase FIR):** Each channel group's `firwin` bandpass and harmonic powerline notch (`scipy.signal.oaconvolve`) kernels are precomputed once per session, convolved into a single zero-phase linear-phase FIR kernel, and applied across channels via multi-threaded overlap-add FFT convolution (defaults: $0.3\text{{–}}45.0\text{{ Hz}}$ EEG/EOG, $10\text{{–}}90\text{{ Hz}}$ EMG, $50\text{{ Hz}}$ harmonics).
-    """)
-    return
-
-
 @app.cell
 def _(current_vhdr_path, mne, mo):
     # Read the EEG header metadata lazily (without loading the signal) to get available channel names
@@ -1358,8 +1312,18 @@ def _(current_vhdr_path, mne, mo):
     h_freq_input = mo.ui.number(value=45.0, step=1.0, label="EEG Low-pass filter (Hz):")
     notch_freq_input = mo.ui.number(value=50.0, step=10.0, label="Notch filter (Hz) [set to 0 to disable]:")
 
-    # Display all pre-processing configuration widgets
+    # Display section header and all pre-processing configuration widgets
     mo.vstack([
+        mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>"),
+        mo.md(r"""
+        # Signal Pre-Processing
+
+        To optimize memory and computation speed, signal processing is applied specifically to the configured pre-awakening segments preceding each targeted awakening, with buffered raw segments cached in RAM so re-adjusting filter settings skips disk reads.
+
+        1. **Timeline Synchronization & Buffer Padding:** Automatically aligns cropped `.Markers` timelines (starting at `LightsOff`) with uncropped raw `.eeg` recordings. Each segment is extracted with an extra $\pm 20\text{ s}$ buffer of continuous raw data on both ends prior to filtering, then cropped back after filtering so FIR filter edge ringing never contaminates the analysis window.
+        2. **Channel Typing & Re-Referencing:** Channels are automatically classified into cortical EEG, EOG, EMG (chin/facial), ECG, and Misc (respiration, SCR/EDA). Bad/detached electrodes are dropped prior to linking cortical EEG channels to the selected reference electrodes (e.g., mastoids `M1`, `M2`).
+        3. **Composite Bandpass & Notch Filtering (Zero-Phase FIR):** Each channel group's `firwin` bandpass and harmonic powerline notch (`scipy.signal.oaconvolve`) kernels are precomputed once per session, convolved into a single zero-phase linear-phase FIR kernel, and applied across channels via multi-threaded overlap-add FFT convolution (defaults: $0.3\text{–}45.0\text{ Hz}$ EEG/EOG, $10\text{–}90\text{ Hz}$ EMG, $50\text{ Hz}$ harmonics).
+        """),
         mo.md("### 🎛️ Pre-Processing Filter & Channel Settings"),
         ref_channels_input,
         bad_channels_input,
@@ -1618,58 +1582,8 @@ def _(
     return (preprocessed_segments,)
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <div id='artifacts-section'></div>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo, window_size_input):
-    mo.md(rf"""
-    # Automated Artifact Rejection
-
-    Segments the continuous {window_size_input.value}-minute pre-awakening signal into **non-overlapping fixed-length epochs** and applies conservative, global threshold-based rejection. If *any* active EEG channel (or chin EMG channel) violates a threshold during an epoch, the entire epoch is rejected across all channels to preserve spatial covariance for topomaps.
-
-    - **Flatline (Min PTP Amplitude):** Detects amplifier saturation, bridging, or detached electrodes ($\mu\text{{V}}$).
-    - **Peak-to-Peak Excursion (Max PTP Amplitude):** Rejects high-amplitude movement, sweat, or slow-wave artifacts exceeding physiological limits ($\mu\text{{V}}$).
-    - **Fast Voltage Step:** Identifies abrupt sample-to-sample jumps ($\mu\text{{V/ms}}$) caused by cable pops or electrode impedance spikes.
-    - **High-Frequency EMG Burst:** Rejects epochs where filtered chin EMG ($10\text{{–}}90\text{{ Hz}}$) exceeds the muscle-tension threshold ($\mu\text{{V}}$).
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    <div style='display: flex; gap: 15px;'>
-        <a href='#spectral-power-section'>
-            <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
-                Jump to Spectral Power
-            </button>
-        </a>
-        <a href='#spectrogram-section'>
-            <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
-                Jump to Spectrogram
-            </button>
-        </a>
-    </div>
-    """)
-    return
-
-
 @app.cell
-def _(mo, preprocessed_segments):
+def _(mo, preprocessed_segments, window_size_input):
     # Slider to set the duration (in seconds) of each epoch
     epoch_length_slider = mo.ui.slider(start=2, stop=30, step=1, value=4, label="Epoch Length (Seconds)", show_value=True, debounce=True)
 
@@ -1687,8 +1601,34 @@ def _(mo, preprocessed_segments):
         label="Select Awakening to Analyze:"
     )
 
-    # Display the awakening selector and artifact rejection sliders
+    # Display section header, quick navigation buttons, awakening selector, and artifact rejection sliders
     mo.vstack([
+        mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>"),
+        mo.md("<div id='artifacts-section'></div>"),
+        mo.md(rf"""
+        # Automated Artifact Rejection
+
+        Segments the continuous {window_size_input.value}-minute pre-awakening signal into **non-overlapping fixed-length epochs** and applies conservative, global threshold-based rejection. If *any* active EEG channel (or chin EMG channel) violates a threshold during an epoch, the entire epoch is rejected across all channels to preserve spatial covariance for topomaps.
+
+        - **Flatline (Min PTP Amplitude):** Detects amplifier saturation, bridging, or detached electrodes ($\mu\text{{V}}$).
+        - **Peak-to-Peak Excursion (Max PTP Amplitude):** Rejects high-amplitude movement, sweat, or slow-wave artifacts exceeding physiological limits ($\mu\text{{V}}$).
+        - **Fast Voltage Step:** Identifies abrupt sample-to-sample jumps ($\mu\text{{V/ms}}$) caused by cable pops or electrode impedance spikes.
+        - **High-Frequency EMG Burst:** Rejects epochs where filtered chin EMG ($10\text{{–}}90\text{{ Hz}}$) exceeds the muscle-tension threshold ($\mu\text{{V}}$).
+        """),
+        mo.md(r"""
+        <div style='display: flex; gap: 15px;'>
+            <a href='#spectral-power-section'>
+                <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
+                    Jump to Spectral Power
+                </button>
+            </a>
+            <a href='#spectrogram-section'>
+                <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
+                    Jump to Spectrogram
+                </button>
+            </a>
+        </div>
+        """),
         mo.md("### Artifact Rejection Criteria"),
         awake_dropdown,
         epoch_length_slider,
@@ -1897,50 +1837,10 @@ def _(
     return clean_psd_bundle, rejected_intervals
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    <div id='spectral-power-section'></div>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # Spectral Power (PSD) Analysis
-
-    Computes the power spectral density of clean, artifact-free EEG epochs using **Welch's Method** ($4\text{ s}$ Hamming windows, $0.25\text{ Hz}$ frequency resolution, with $50\%$ sub-window overlap when epoch length $>4\text{ s}$). Power spectra are calculated per epoch and aggregated across clean epochs via the **Mean** or **Median** (robust to residual outliers) before integrating bandpower via Simpson's rule (`YASA`).
-
-    - **Clinical Sleep Preset:** SWA ($0.5\text{–}4\text{ Hz}$), Theta ($4\text{–}8\text{ Hz}$), Alpha ($8\text{–}12\text{ Hz}$), Slow Spindles ($11\text{–}13\text{ Hz}$), Fast Spindles ($13\text{–}15\text{ Hz}$), and Beta ($15\text{–}25\text{ Hz}$).
-    - **Standard EEG Preset:** Delta ($1\text{–}4\text{ Hz}$), Theta ($4\text{–}8\text{ Hz}$), Alpha ($8\text{–}12\text{ Hz}$), Beta ($12\text{–}30\text{ Hz}$), and Gamma ($30\text{–}45\text{ Hz}$).
-    - **Note on Relative Power (%):** Relative bandpower divides each band's absolute power by the total broadband power between the lowest and highest frequencies of the active preset. Because *Alpha* ($8\text{–}12\text{ Hz}$) and *Slow Spindles* ($11\text{–}13\text{ Hz}$) overlap in the $11\text{–}12\text{ Hz}$ bin, row-wise relative percentages in the Clinical Sleep preset can sum to slightly more than $100\%$.
-    """)
-    return
-
-
 @app.cell
-def _(mo):
-    mo.md("""
-    <a href='#artifacts-section'>
-        <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
-            ⬆️ Change Awakening number
-        </button>
-    </a>
-    """)
-    return
+def _(mo, recording_catalog):
+    mo.stop(not recording_catalog)
 
-
-@app.cell
-def _(mo):
     # Dropdown to choose between Clinical Sleep frequency bands or Standard EEG frequency bands
     band_preset_select = mo.ui.dropdown(
         options=[
@@ -1967,8 +1867,26 @@ def _(mo):
         label="Epoch Aggregation:"
     )
 
-    # Display the spectral power configuration controls
+    # Display section header, jump link, and spectral power configuration controls
     mo.vstack([
+        mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>"),
+        mo.md("<div id='spectral-power-section'></div>"),
+        mo.md(r"""
+        # Spectral Power (PSD) Analysis
+
+        Computes the power spectral density of clean, artifact-free EEG epochs using **Welch's Method** ($4\text{ s}$ Hamming windows, $0.25\text{ Hz}$ frequency resolution, with $50\%$ sub-window overlap when epoch length $>4\text{ s}$). Power spectra are calculated per epoch and aggregated across clean epochs via the **Mean** or **Median** (robust to residual outliers) before integrating bandpower via Simpson's rule (`YASA`).
+
+        - **Clinical Sleep Preset:** SWA ($0.5\text{–}4\text{ Hz}$), Theta ($4\text{–}8\text{ Hz}$), Alpha ($8\text{–}12\text{ Hz}$), Slow Spindles ($11\text{–}13\text{ Hz}$), Fast Spindles ($13\text{–}15\text{ Hz}$), and Beta ($15\text{–}25\text{ Hz}$).
+        - **Standard EEG Preset:** Delta ($1\text{–}4\text{ Hz}$), Theta ($4\text{–}8\text{ Hz}$), Alpha ($8\text{–}12\text{ Hz}$), Beta ($12\text{–}30\text{ Hz}$), and Gamma ($30\text{–}45\text{ Hz}$).
+        - **Note on Relative Power (%):** Relative bandpower divides each band's absolute power by the total broadband power between the lowest and highest frequencies of the active preset. Because *Alpha* ($8\text{–}12\text{ Hz}$) and *Slow Spindles* ($11\text{–}13\text{ Hz}$) overlap in the $11\text{–}12\text{ Hz}$ bin, row-wise relative percentages in the Clinical Sleep preset can sum to slightly more than $100\%$.
+        """),
+        mo.md("""
+        <a href='#artifacts-section'>
+            <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
+                ⬆️ Change Awakening number
+            </button>
+        </a>
+        """),
         mo.md("### Spectral Power Configuration"),
         band_preset_select,
         power_norm_select,
@@ -2120,24 +2038,6 @@ def _(
 
 
 @app.cell
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 1.5px; width: 95%; background-color: #2c3e50; margin: 34px auto;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo, window_size_input):
-    mo.md(rf"""
-    # Whole-Window Scalp Topography ({window_size_input.value}-Minute Average)
-
-    Displays the 2D spherical-spline interpolated scalp distribution (`standard_1020` montage) of each frequency band averaged across all clean epochs in the {window_size_input.value}-minute pre-awakening window.
-    """)
-    return
-
-
-@app.cell
 def _(
     bp_df,
     clean_psd_bundle,
@@ -2197,39 +2097,26 @@ def _(
                 fontsize=13, fontweight='bold', y=1.02
             )
             _fig_topo.tight_layout()
-            _topo_out = _fig_topo
+            _topo_body = _fig_topo
         else:
             # Inform the user if fewer than 3 channels have valid 10-20 coordinates
-            _topo_out = mo.callout(
+            _topo_body = mo.callout(
                 mo.md("ℹ️ **Topomap skipped:** Fewer than 3 EEG channels matched standard 10–20 coordinates."),
                 kind="info"
             )
+        _topo_out = mo.vstack([
+            mo.md("<hr style='border: none; height: 1.5px; width: 95%; background-color: #2c3e50; margin: 34px auto;'>"),
+            mo.md(rf"""
+            # Whole-Window Scalp Topography ({window_size_input.value}-Minute Average)
+
+            Displays the 2D spherical-spline interpolated scalp distribution (`standard_1020` montage) of each frequency band averaged across all clean epochs in the {window_size_input.value}-minute pre-awakening window.
+            """),
+            _topo_body,
+        ])
     else:
         _topo_out = mo.md("")
 
     _topo_out
-    return
-
-
-@app.cell
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 1.5px; width: 95%; background-color: #2c3e50; margin: 34px auto;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # Interactive Time-Resolved Scalp Topography
-
-    Allows you to scrub through the pre-awakening period using a configurable moving integration sub-window ($15\text{ s}$ to $240\text{ s}$) synchronized with scored sleep stages, experimental triggers, and rejected artifact windows.
-
-    - **Sub-Window Epoch Selection:** Aggregates all clean epochs whose temporal midpoint falls inside $[\text{Start Time},\, \text{Start Time} + \text{Width}]$.
-    - **Fixed vs. Dynamic Colorbar Scaling:** *Fixed Scale* locks each band's colorbar to the $2\text{nd}\text{–}98\text{th}$ percentile across the entire pre-awakening window so color changes reflect true temporal amplitude shifts. *Dynamic Scale* rescales the colorbar at each time step to highlight local spatial topography (increases contrast locally).
-    - **Split-Screen Pre- vs. Post-Stimulus Mode:** Automatically locks onto the most recent experimental trigger in the window to compare Baseline ($[\text{Onset} - \text{Width},\, \text{Onset}]$) vs. Stimulation ($[\text{Onset},\, \text{Onset} + \text{Width}]$) topographies side-by-side, strictly excluding any epoch that straddles the exact stimulus onset. When *Dynamic Scale* is active in Split-Screen mode, colorbars are pair-locked across the Baseline and Stimulation rows for valid visual comparison.
-    """)
     return
 
 
@@ -2323,8 +2210,18 @@ def _(
         else "No experimental markers detected in this pre-awakening window"
     )
 
-    # Display the detected markers summary and sub-window controls
+    # Display section header, detected markers summary, and sub-window controls
     mo.vstack([
+        mo.md("<hr style='border: none; height: 1.5px; width: 95%; background-color: #2c3e50; margin: 34px auto;'>"),
+        mo.md(r"""
+        # Interactive Time-Resolved Scalp Topography
+
+        Allows you to scrub through the pre-awakening period using a configurable moving integration sub-window ($15\text{ s}$ to $240\text{ s}$) synchronized with scored sleep stages, experimental triggers, and rejected artifact windows.
+
+        - **Sub-Window Epoch Selection:** Aggregates all clean epochs whose temporal midpoint falls inside $[\text{Start Time},\, \text{Start Time} + \text{Width}]$.
+        - **Fixed vs. Dynamic Colorbar Scaling:** *Fixed Scale* locks each band's colorbar to the $2\text{nd}\text{–}98\text{th}$ percentile across the entire pre-awakening window so color changes reflect true temporal amplitude shifts. *Dynamic Scale* rescales the colorbar at each time step to highlight local spatial topography (increases contrast locally).
+        - **Split-Screen Pre- vs. Post-Stimulus Mode:** Automatically locks onto the most recent experimental trigger in the window to compare Baseline ($[\text{Onset} - \text{Width},\, \text{Onset}]$) vs. Stimulation ($[\text{Onset},\, \text{Onset} + \text{Width}]$) topographies side-by-side, strictly excluding any epoch that straddles the exact stimulus onset. When *Dynamic Scale* is active in Split-Screen mode, colorbars are pair-locked across the Baseline and Stimulation rows for valid visual comparison.
+        """),
         mo.md(f"**Markers in Awakening #{segment_idx + 1 if segment_idx is not None else 1} Window:** {_marker_summary_str}"),
         mo.hstack([topo_win_select, topo_scale_select, compare_stim_checkbox], justify="start", gap=2)
     ])
@@ -2737,49 +2634,8 @@ def _(
     return
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md("""
-    <hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    <div id='spectrogram-section'></div>
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo, window_size_input):
-    mo.md(rf"""
-    # Time-Frequency Spectrogram
-
-    Visualizes continuous time-frequency power dynamics across the {window_size_input.value} minutes preceding awakening using a Short-Time Fourier Transform (STFT; Hamming window with $87.5\%$ temporal overlap).
-
-    - **Power-Domain Channel Averaging:** When multiple channels are selected, the STFT power density ($\mu\text{{V}}^2/\text{{Hz}}$) is computed for each channel independently and averaged in the linear power domain before log-transformation ($10\log_{{10}}$) into decibels ($\text{{dB}}$). This prevents phase cancellation across electrodes.
-    - **Visual Contrast:** Colorbar limits are clipped at the $5\text{{th}}$ and $95\text{{th}}$ percentiles of the displayed time-frequency matrix, with rejected artifact epochs marked in red along the top border.
-    """)
-    return
-
-
 @app.cell
-def _(mo):
-    mo.md("""
-    <a href='#artifacts-section'>
-        <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
-            ⬆️ Change Awakening number
-        </button>
-    </a>
-    """)
-    return
-
-
-@app.cell
-def _(mne, mo, selected_segment):
+def _(mne, mo, selected_segment, window_size_input):
     # Get the list of available EEG channels from the selected segment and choose default frontal/central channels
     if selected_segment is None:
         options = []
@@ -2804,8 +2660,25 @@ def _(mne, mo, selected_segment):
         label="Colormap (RdBu_r = YASA Default):"
     )
 
-    # Display the spectrogram configuration controls
+    # Display section header, jump link, and spectrogram configuration controls
     mo.vstack([
+        mo.md("<hr style='border: none; height: 5px; background-color: #2c3e50; margin: 100px 0;'>"),
+        mo.md("<div id='spectrogram-section'></div>"),
+        mo.md(rf"""
+        # Time-Frequency Spectrogram
+
+        Visualizes continuous time-frequency power dynamics across the {window_size_input.value} minutes preceding awakening using a Short-Time Fourier Transform (STFT; Hamming window with $87.5\%$ temporal overlap).
+
+        - **Power-Domain Channel Averaging:** When multiple channels are selected, the STFT power density ($\mu\text{{V}}^2/\text{{Hz}}$) is computed for each channel independently and averaged in the linear power domain before log-transformation ($10\log_{{10}}$) into decibels ($\text{{dB}}$). This prevents phase cancellation across electrodes.
+        - **Visual Contrast:** Colorbar limits are clipped at the $5\text{{th}}$ and $95\text{{th}}$ percentiles of the displayed time-frequency matrix, with rejected artifact epochs marked in red along the top border.
+        """),
+        mo.md("""
+        <a href='#artifacts-section'>
+            <button style='background-color: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; font-weight: bold; cursor: pointer;'>
+                ⬆️ Change Awakening number
+            </button>
+        </a>
+        """),
         mo.md("### ⚙️ Spectrogram Settings"),
         tfr_chan_select,
         tfr_window_slider,
@@ -2995,7 +2868,9 @@ def _(
 
 
 @app.cell
-def _(mo):
+def _(mo, recording_catalog):
+    mo.stop(not recording_catalog)
+
     # Create a button to trigger the batch export table on demand so adjusting sliders above stays fast
     batch_run_button = mo.ui.run_button(
         label="🔄 Generate / Refresh Session Summary Table (All Awakenings)"

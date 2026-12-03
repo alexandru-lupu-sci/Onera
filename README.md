@@ -5,7 +5,83 @@
 - **`Onera_SleepScorer.py`** — Standalone whole-night automated (YASA), manual, and two-scorer consensus sleep staging across major EEG/PSG formats (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.set`, `.gdf`), featuring persistent zero-flash canvases, native Full-Screen mode, Light / Night / Dark (OLED) themes, tile-cached native-rate waveforms, session resuming, and multi-format export.
 - **`Onera_PreAwakening.py`** — Whole-night sleep macro-architecture and targeted pre-awakening EEG analysis with recursive recording discovery and a searchable **Recording** selector, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, power-domain STFT spectrograms, and master `.csv` export.
 
-> **Looking for signal-processing parameters, scoring consensus math, or file-format schemas?** See [`METHODOLOGY.md`](METHODOLOGY.md) for the complete technical reference.
+> **Looking for signal-processing parameters, scoring consensus math, or file-format schemas?** See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the complete technical reference.
+
+---
+
+## Quick Start
+
+Onera runs locally on **Windows** and **macOS** via organized double-click launchers:
+
+1. **Download & Extract:** Click **Releases** (right sidebar on GitHub), download the latest **`Onera-vX.Y.Z.zip`**, and extract it anywhere you like (e.g., `Documents/Onera`).
+2. **Double-Click to Launch:** Open the **`Windows/`** or **`macOS/`** folder inside `Onera` and double-click **`Start_SleepScorer`** or **`Start_PreAwakening`** (opens directly in clean dashboard mode).
+   - On the first launch, Onera automatically installs [`uv`](https://docs.astral.sh/uv/) and sets up its isolated Python environment (~1–2 minutes); subsequent launches open in seconds.
+   - **macOS first launch:** If macOS Gatekeeper prompts on first run, **right-click → Open** on the `.command` file (or go to **System Settings → Privacy & Security → Open Anyway**).
+   - **Desktop Shortcuts (optional):** Double-click **`Windows/Create_Desktop_Shortcuts.bat`** (Windows) or **`macOS/Create_Desktop_Shortcuts.command`** (macOS) to place *Onera SleepScorer*, *Onera PreAwakening*, *Onera Demo Data*, and *Update Onera* shortcuts with the Onera icon on your Desktop.
+   - **Want sample recordings first?** Double-click **`Generate_Demo_Data`** (inside `Windows/` or `macOS/`) to interactively create customizable synthetic BrainVision + `.Markers` recordings in `demo_data/` without VS Code.
+3. **Update Anytime:** To update later (SleepScorer also shows a subtle update indicator in the header when a new release is published), close Onera and double-click **`Update_Onera`** inside `Windows/` or `macOS/`. Your `.venv` environment, saved sessions, and EEG data folders are preserved automatically.
+
+### Project Structure
+
+```text
+Onera/
+├── Windows/       # Double-click .bat launchers, Desktop shortcut creator, & updater
+├── macOS/         # Double-click .command launchers & updater
+├── apps/          # Onera_SleepScorer.py & Onera_PreAwakening.py
+├── scripts/       # generate_demo_data.py & update_onera.py
+├── onera_scorer/  # SleepScorer FastAPI backend & canvas UI
+├── assets/        # Onera application & shortcut icon (onera_icon.ico)
+└── docs/          # METHODOLOGY.md
+```
+
+<details>
+<summary><strong>For Developers &amp; Command-Line Users</strong></summary>
+
+Onera uses [`uv`](https://docs.astral.sh/uv/) to manage Python (`>=3.13`) and dependencies automatically.
+
+#### 1. Install `uv`
+- **Windows (PowerShell):**
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+- **macOS / Linux:**
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+
+#### 2. Clone & Sync Dependencies
+```bash
+git clone https://github.com/alexandru-lupu-sci/Onera.git
+cd Onera
+uv sync
+```
+
+#### 3. Launch from the Terminal
+```bash
+# Sleep Scorer (Standalone Web App)
+uv run python apps/Onera_SleepScorer.py
+
+# Pre-Awakening Analysis (Clean Dashboard Mode)
+uv run marimo run apps/Onera_PreAwakening.py
+
+# Pre-Awakening Analysis (Interactive Code Edit Mode — press Ctrl + . to toggle App View)
+uv run marimo edit apps/Onera_PreAwakening.py
+```
+
+#### 4. Update via Git
+```bash
+git pull
+uv sync
+```
+If you modified tracked files locally or want a clean reset to `origin/main`:
+```bash
+git fetch origin
+git reset --hard origin/main
+uv sync
+```
+*(You can also run the standalone Git-free updater from the CLI with `uv run python scripts/update_onera.py` or `uv run python scripts/update_onera.py --branch main`.)*
+
+</details>
 
 ---
 
@@ -19,7 +95,7 @@
 - **Two-Scorer Consensus Mode:** Compares two scoring files epoch-by-epoch (even with identical filenames from separate folders), auto-validates union `+MA` tags with optional `+MA` difference flagging, displays Agreement % & Cohen's $\kappa$, overlays Scorer 2's differing segments on the hypnogram, offers one-click Scorer 1 / Scorer 2 adjudication plus optional YASA 3rd opinion & confidence tie-breaking, and warns on export when unresolved conflicts default to Scorer 1.
 - **Wake Overrides & Event Markers:** Automatically marks pre-`LightsOff` segments and custom start/stop intervals (e.g., dream report windows) as Wake, while displaying recording events on both the hypnogram and waveforms.
 - **Fast Interactive Hypnogram & Shortcuts:** Smooth zoom, trackpad/wheel pan, click, and box-selection across the night, paired with stage buttons (`W`, `N1`, `N2`, `N3`, `S4`, `REM`, `ART`), toggleable micro-arousals (`+MA`), undo (`Backspace` / `Ctrl`/`Cmd`+`Z`), auto-advance, `Ctrl`/`Cmd`+Click multi-select, and single-key shortcuts (`0`–`3`, `5`, `F`, `G`, `X`, `←`/`→`, `↑`/`↓`).
-- **Tile-Cached Binary Waveform Viewer:** Streams compact Int16 waveforms on demand with offscreen epoch tile caching for smooth 60 FPS scrolling/panning (`30s`/`60s`, 1- or 2-column, amplitude scaling, dynamic channel add/reorder), alongside YASA stage probabilities and scorer consensus controls.
+- **Tile-Cached Binary Waveform Viewer:** Streams compact Int16 waveforms on demand with offscreen epoch tile caching for smooth 60 FPS scrolling/panning (`30s`/`60s`/`90s`, 1- or 2-column, amplitude scaling, dynamic channel add/reorder), alongside YASA stage probabilities and scorer consensus controls.
 - **Session Resuming & 6 Export Formats:** Resumes unfinished sessions with saved edits and `+MA` tags restored, and exports scored hypnograms in **AASM** or **R&K** notation to `.Markers`, `.txt`, BIDS `*_events.tsv`, MNE `*_annotations.csv`, Rich `*_hypnogram.csv`, or `.vmrk`.
 
 ---
@@ -48,106 +124,16 @@ Both applications work with **any filename or folder layout** (flat directories,
 
 ---
 
-## Quick Start
+## Synthetic Demo Data
 
-Onera uses [`uv`](https://docs.astral.sh/uv/), a modern Python package and project manager. It automatically handles Python versions, virtual environments, and dependencies so you don't have to.
-
-### 1. Install `uv`
-If you don't have `uv` installed, open your terminal (PowerShell on Windows, or Terminal on macOS/Linux) and run:
-
-**Windows:**
-```
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-**MacOS / Linux:**
-```
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-- **Important:** After installing `uv`, **restart PowerShell** (close the window and open a new PowerShell window) so that `uv` is recognized in your system `PATH`.
-
-### 2. Download Onera & Sync Dependencies
-Open your new terminal window and navigate to where you want to save the project (e.g., your Documents folder).
-```
-cd Documents
-```
-Choose one of the methods below:
-
-**Option A: Using [Git](https://git-scm.com/downloads) (Recommended)**
-You can download it by clicking Git.
-```
-git clone https://github.com/alexandru-lupu-sci/Onera.git
-```
-```
-cd Onera
-```
-
-**Option B: Direct Download (If you don't have Git)**
-1. On the right side of this GitHub page, click on the **Releases** section.
-2. Download the latest **Source code (zip)**.
-3. Extract the `.zip` folder, open your terminal, and navigate into it (e.g. Documents folder. Replace "/Onera" with the actual name after unzip):
-
-```
-cd Documents/Onera
-```
-
-Next, create the project's virtual environment and install all required dependencies by running:
-```
-uv sync
-```
-
-- **Switch to VS Code:** Once `uv sync` finishes, **stop using the external PowerShell console** and close it. Open **VS Code** (`File → Open Folder...`) and select the `Onera` folder for all remaining steps.
-
-### 3. Set Up VS Code (One-Time Setup)
-1. **Install the Python extension in VS Code:** Open the Extensions sidebar (`Ctrl + Shift + X`), search for **Python** (by Microsoft), and click **Install**.
-2. **Restart VS Code:** Close and reopen VS Code so the Python extension and the `.venv` environment created by `uv sync` are fully loaded.
-3. **Select the Python interpreter in VS Code:** Open the Command Palette (`Ctrl + Shift + P`), type and select **`Python: Select Interpreter`**, and choose the project's virtual environment interpreter (`.\.venv\Scripts\python.exe` on Windows or `./.venv/bin/python` on macOS/Linux, typically listed as `('.venv': venv)`).
-4. Open the integrated terminal inside VS Code (`` Ctrl + ` `` or **Terminal → New Terminal**).
-
-Note: You might be in Restricted Mode (bottom left corner). If you are, click it and select Trust.
-
-### 4. Launch the program
-From the VS Code integrated terminal, run either application:
-
-**Sleep Scorer (Standalone Web App):**
+To test either app immediately without your own EEG recordings, double-click **`Windows/Generate_Demo_Data.bat`** (Windows) or **`macOS/Generate_Demo_Data.command`** (macOS) for an interactive setup wizard, or run from the CLI:
 ```bash
-uv run python Onera_SleepScorer.py
+uv run python scripts/generate_demo_data.py
 ```
+- Saves by default to `demo_data/` inside your Onera folder (or any custom folder you choose) and lets you personalize the number of recordings (`1–3`), duration (`30`, `60`, or `90` min), folder layout (`mixed`, `flat`, or `bids`), sampling rate (`>= 100 Hz`), line noise (`50 Hz`, `60 Hz`, or none), artifacts, and experimental events/`+MA` tags.
+- By default (Quick preset), generates a 60-minute flat recording (`Demo01_Baseline_Night`) and a 30-minute nested BIDS recording (`sub-02/ses-01/...`, paired with a `LightsOff`-cropped `.Markers` file) covering `W`, `N1`, `N2`, `N3`, `REM`, `+MA` tags, `50 Hz` line noise, mastoid drift, and awakening/stimulus triggers.
+- In **`Onera_SleepScorer.py`**, set **Raw EEG/PSG Data Path** to `demo_data`; in **`Onera_PreAwakening.py`**, set both **Raw Data Path** and **Markers Path** to `demo_data`.
 
-**Pre-Awakening Analysis (Marimo App):**
-```bash
-uv run marimo edit Onera_PreAwakening.py
-```
-
-### 5. Optional: Generate Synthetic Demo Data
-To test either app immediately without your own EEG recordings, generate a synthetic 12-channel BrainVision dataset locally (`demo_data/`, ~26 MB):
-```bash
-uv run python generate_demo_data.py
-```
-- Generates a 60-minute flat recording (`Demo01_Baseline_Night`) and a 30-minute nested BIDS recording (`sub-02/ses-01/...`, paired with a `LightsOff`-cropped `.Markers` file) covering `W`, `N1`, `N2`, `N3`, `REM`, `+MA` tags, `50 Hz` line noise, mastoid drift, and awakening/stimulus triggers (use `--recordings 1`, `--sfreq`, `--seed`, or `--out <folder>` to customize).
-- In **`Onera_SleepScorer.py`**, set **Raw EEG / PSG Folder** to `demo_data`; in **`Onera_PreAwakening.py`**, set both **Raw Data Path** and **Markers Path** to `demo_data`.
-
----
-## Usage Tips
-
-- **Toggle App View:** When using `marimo edit`, press `Ctrl + .` (or click the preview icon in the bottom-right corner) to switch between code view and the clean UI dashboard.
-
----
-
-## Update to latest version
-
-If you wish to update your local files to the latest GitHub release, run this command in your console:
-```
-git pull
-uv sync
-```
-
-If you modified the files locally, or if the previous command gives an error, run this command:
-```
-git fetch origin
-git reset --hard origin/main
-uv sync
-```
 ---
 
 ## Citation

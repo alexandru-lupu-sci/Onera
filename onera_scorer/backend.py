@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import threading
+import tomllib
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +19,115 @@ from pydantic import BaseModel
 from .session import SessionManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FAVICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
+GITHUB_REPO = "alexandru-lupu-sci/Onera"
+GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 
-app = FastAPI(title="Onera SleepScorer", version="2.0.0")
+
+def _normalize_version(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if cleaned.lower().startswith("v"):
+        cleaned = cleaned[1:]
+    return cleaned
+
+
+def _parse_version_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
+    cleaned = _normalize_version(raw)
+    base, _, _build = cleaned.partition("+")
+    core_str, has_pre, pre_str = base.partition("-")
+    nums: list[int] = []
+    for part in core_str.split("."):
+        match = re.match(r"^(\d+)", part.strip())
+        if match:
+            nums.append(int(match.group(1)))
+    while len(nums) < 3:
+        nums.append(0)
+    is_final = 0 if (has_pre and pre_str.strip()) else 1
+    pre_parts: list[tuple[int, int | str]] = []
+    if not is_final:
+        for token in re.split(r"[.\-_]+", pre_str.strip().lower()):
+            if not token:
+                continue
+            pre_parts.append((0, int(token)) if token.isdigit() else (1, token))
+    return (tuple(nums), is_final, tuple(pre_parts))
+
+
+def _is_newer_version(candidate: str, current: str) -> bool:
+    return _parse_version_key(candidate) > _parse_version_key(current)
+
+
+def get_local_version() -> str:
+    pyproject = REPO_ROOT / "pyproject.toml"
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        version = data.get("project", {}).get("version")
+        if isinstance(version, str) and version.strip():
+            return _normalize_version(version)
+    except Exception:
+        pass
+    return "0.0.0"
+
+
+APP_VERSION = get_local_version()
+_update_cache_lock = threading.Lock()
+_update_cache: dict[str, Any] | None = None
+
+
+def _check_github_latest_release(timeout: float = 3.0) -> dict[str, Any]:
+    base_result: dict[str, Any] = {
+        "available": False,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "release_url": GITHUB_RELEASES_URL,
+        "release_name": None,
+    }
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"Onera-SleepScorer/{APP_VERSION}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return base_result
+
+    if not isinstance(payload, dict):
+        return base_result
+    tag = _normalize_version(str(payload.get("tag_name") or ""))
+    if not tag:
+        return base_result
+
+    html_url = str(payload.get("html_url") or "")
+    if not html_url.startswith("https://github.com/"):
+        html_url = GITHUB_RELEASES_URL
+    release_name = payload.get("name")
+    return {
+        "available": _is_newer_version(tag, APP_VERSION),
+        "current_version": APP_VERSION,
+        "latest_version": tag,
+        "release_url": html_url,
+        "release_name": str(release_name) if isinstance(release_name, str) and release_name.strip() else None,
+    }
+
+
+def _get_cached_update_check() -> dict[str, Any]:
+    global _update_cache
+    with _update_cache_lock:
+        if _update_cache is not None:
+            return dict(_update_cache)
+    result = _check_github_latest_release(timeout=3.0)
+    with _update_cache_lock:
+        if _update_cache is None:
+            _update_cache = result
+        return dict(_update_cache)
+
+
+app = FastAPI(title="Onera SleepScorer", version=APP_VERSION)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = SessionManager()
@@ -65,9 +176,27 @@ def index() -> FileResponse:
     )
 
 
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    if not FAVICON_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Favicon not found")
+    return FileResponse(
+        FAVICON_PATH,
+        media_type="image/x-icon",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/api/state")
 def get_state() -> dict[str, Any]:
-    return manager.get_initial_state()
+    state = manager.get_initial_state()
+    state["version"] = APP_VERSION
+    return state
+
+
+@app.get("/api/update-check")
+async def get_update_check() -> dict[str, Any]:
+    return await asyncio.to_thread(_get_cached_update_check)
 
 
 @app.post("/api/scan")

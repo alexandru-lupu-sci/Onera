@@ -1,0 +1,108 @@
+name: Build & Attach Release ZIP
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build clean release archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          ZIP_NAME="Onera-${TAG}.zip"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='.gitignore' \
+            --exclude='.gitattributes' \
+            --exclude='.venv/' \
+            --exclude='__pycache__/' \
+            --exclude='*.py[cod]' \
+            --exclude='.pytest_cache/' \
+            --exclude='.onera_sessions/' \
+            --exclude='demo_data/' \
+            --exclude='GEMINI.md' \
+            --exclude='.DS_Store' \
+            --exclude='Thumbs.db' \
+            --exclude='desktop.ini' \
+            --exclude='.vscode/' \
+            --exclude='Onera-*.zip' \
+            ./ "${STAGE_DIR}/"
+
+          # Enforce required line endings and +x bits on launchers inside the ZIP
+          python3 - "${STAGE_DIR}" <<'PY'
+          import os
+          import stat
+          import sys
+          from pathlib import Path
+
+          stage = Path(sys.argv[1])
+          for bat in stage.rglob("*.bat"):
+              raw = bat.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+              bat.write_bytes(raw)
+          for cmd in list(stage.rglob("*.command")) + list(stage.rglob("*.sh")):
+              raw = cmd.read_bytes().replace(b"\r\n", b"\n")
+              cmd.write_bytes(raw)
+              cmd.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+          PY
+
+          # Verify essential release files are present
+          for req in \
+            apps/Onera_SleepScorer.py \
+            apps/Onera_PreAwakening.py \
+            onera_scorer/backend.py \
+            Windows/Start_SleepScorer.bat \
+            Windows/Start_PreAwakening.bat \
+            Windows/Generate_Demo_Data.bat \
+            Windows/Update_Onera.bat \
+            Windows/Create_Desktop_Shortcuts.bat \
+            macOS/Start_SleepScorer.command \
+            macOS/Start_PreAwakening.command \
+            macOS/Generate_Demo_Data.command \
+            macOS/Update_Onera.command \
+            macOS/Create_Desktop_Shortcuts.command \
+            assets/onera_icon.ico \
+            scripts/update_onera.py \
+            scripts/generate_demo_data.py \
+            pyproject.toml \
+            uv.lock \
+            .python-version \
+            README.md \
+            docs/METHODOLOGY.md \
+            LICENSE \
+            CITATION.cff
+          do
+            test -f "${STAGE_DIR}/${req}" || { echo "Missing required release file: ${req}" >&2; exit 1; }
+          done
+
+          (
+            cd "${STAGE_DIR}"
+            zip -r -9 "${GITHUB_WORKSPACE}/${ZIP_NAME}" .
+          )
+
+          echo "Built ${ZIP_NAME}:"
+          unzip -Z1 "${ZIP_NAME}"
+          echo "--- Launcher permissions in ZIP ---"
+          unzip -Z "${ZIP_NAME}" 'macOS/*.command' 'Windows/*.bat'
+
+      - name: Upload release ZIP to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" "Onera-${TAG}.zip" --clobber
