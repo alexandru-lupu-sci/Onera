@@ -1155,8 +1155,8 @@
     if (!state.session) return;
     var isManual = state.session.is_manual_mode;
     var jumpList = state.session.jump_indices || [];
-    $("btn_prev_flag").textContent = isManual ? "⏮️ Prev Unscored" : "⏮️ Prev Flag";
-    $("btn_next_flag").textContent = isManual ? "⏭️ Next Unscored" : "⏭️ Next Flag";
+    $("btn_prev_flag").textContent = isManual ? "◀ Prev Unscored" : "◀ Prev Flag";
+    $("btn_next_flag").textContent = isManual ? "▶ Next Unscored" : "▶ Next Flag";
     $("btn_prev_flag").disabled = !isManual && jumpList.length === 0;
     $("btn_next_flag").disabled = !isManual && jumpList.length === 0;
     $("btn_revert").disabled = !state.session.can_undo;
@@ -1447,12 +1447,12 @@
     var stem = state.session.stem || "scored";
     var bidsBase = stem.replace(/_(eeg|ieeg|meg|psg)$/i, "");
     var nameMap = {
-      txt: [stem + ".txt", "📄 Output Filename (.txt):", false],
-      bids_tsv: [bidsBase + "_events.tsv", "📄 Output Filename (*_events.tsv):", true],
-      mne_csv: [stem + "_annotations.csv", "📄 Output Filename (*_annotations.csv):", true],
-      rich_csv: [stem + "_hypnogram.csv", "📄 Output Filename (*_hypnogram.csv):", false],
-      vmrk: [stem + ".vmrk", "📄 Output Filename (.vmrk):", true],
-      markers: [stem + ".Markers", "📄 Output Filename (.Markers):", true]
+      txt: [stem + ".txt", " Output Filename (.txt):", false],
+      bids_tsv: [bidsBase + "_events.tsv", " Output Filename (*_events.tsv):", true],
+      mne_csv: [stem + "_annotations.csv", " Output Filename (*_annotations.csv):", true],
+      rich_csv: [stem + "_hypnogram.csv", " Output Filename (*_hypnogram.csv):", false],
+      vmrk: [stem + ".vmrk", " Output Filename (.vmrk):", true],
+      markers: [stem + ".Markers", " Output Filename (.Markers):", true]
     };
     var spec = nameMap[fmt] || nameMap.markers;
     $("export_filename_input").value = spec[0];
@@ -1612,18 +1612,18 @@
         titleEl.textContent = "How Manual Sleep Scoring Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>✍🏽 Manual Epoch-by-Epoch Staging</div>" +
+            "<div class='how-item-title'>Manual Epoch-by-Epoch Staging</div>" +
             "<p>Select an epoch on the hypnogram or step sequentially through the night to assign <code>W</code> (<code>0</code>), <code>N1</code> (<code>1</code>), <code>N2</code> (<code>2</code>), <code>N3</code> (<code>3</code>), <code>S4</code>, <code>REM</code> (<code>5</code>), <code>ART</code> (<code>F</code>), or toggle micro-arousal <code>+MA</code> (<code>G</code>)." + resumeNote + "</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>🧭 Navigating Unscored Epochs &amp; Auto-Advance</div>" +
+            "<div class='how-item-title'>Navigating Unscored Epochs &amp; Auto-Advance</div>" +
             "<p>Use <strong>Prev / Next Unscored</strong> (or <code>←</code> / <code>→</code>) to jump between unscored epochs. With <strong>Auto-Advance</strong> enabled, assigning a stage automatically steps to the next 30s epoch.</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>📈 Waveform Controls &amp; Multi-Select</div>" +
+            "<div class='how-item-title'>Waveform Controls &amp; Multi-Select</div>" +
             "<p>Switch between <code>30s</code>, <code>60s</code>, or <code>90s</code> flanking context and <code>1 Col</code> / <code>2 Col</code> layouts, drag traces horizontally to pan, drag the left grip dots to reorder leads, add leads with <strong>+ Channel</strong>, or multi-select epochs via <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click and <code>Shift</code> + Drag.</p>" +
           "</div>" +
-          "<div class='how-tip'>💡 <strong>Tips:</strong> Press <code>↑</code> / <code>↓</code> to adjust EEG/EOG amplitude scale quickly, <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo, <code>X</code> to unselect, and <strong>⛶ Full Screen</strong> for maximum trace height.</div>";
+          "<div class='how-tip'><strong>Tips:</strong> Press <code>↑</code> / <code>↓</code> to adjust EEG/EOG amplitude scale quickly, <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo, <code>X</code> to unselect, and <strong>Full Screen</strong> for maximum trace height.</div>";
       } else if (sess && sess.is_consensus_mode) {
         var cons = sess.consensus || {};
         var s1Lbl = escHtml(cons.scorer1_label || "Scorer 1");
@@ -1634,18 +1634,18 @@
         titleEl.textContent = "How Two-Scorer Consensus Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>🤝 Side-by-Side Comparison &amp; Overlay</div>" +
+            "<div class='how-item-title'>Side-by-Side Comparison &amp; Overlay</div>" +
             "<p>The hypnogram plots the active consensus stage as a solid line (defaulting to <strong>" + s1Lbl + "</strong> on unresolved conflicts) with a dashed lavender ghost line wherever <strong>" + s2Lbl + "</strong> differs, alongside live Agreement % and Cohen's κ.</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>⚖️ Resolving Disagreements</div>" +
+            "<div class='how-item-title'>Resolving Disagreements</div>" +
             "<p>Click <strong>Prev / Next Flag</strong> to step through unresolved conflicts, then click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong> in the right sidebar—or press any stage key (<code>0–3</code>, <code>5</code>, <code>F</code>, <code>G</code>) to override directly with Auto-Advance.</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>🧠 Context &amp; Micro-Arousals (+MA)</div>" +
+            "<div class='how-item-title'>Context &amp; Micro-Arousals (+MA)</div>" +
             yasaBlock +
           "</div>" +
-          "<div class='how-tip'>💡 <strong>Tips:</strong> On export, any remaining unresolved conflicts default to <strong>" + s1Lbl + "</strong> (with a warning count). Use <code>60s</code>/<code>90s</code> view for transition context, <code>↑</code>/<code>↓</code> for amplitude, and <code>Backspace</code> to undo.</div>";
+          "<div class='how-tip'><strong>Tips:</strong> On export, any remaining unresolved conflicts default to <strong>" + s1Lbl + "</strong> (with a warning count). Use <code>60s</code>/<code>90s</code> view for transition context, <code>↑</code>/<code>↓</code> for amplitude, and <code>Backspace</code> to undo.</div>";
       } else {
         var hasConsensusYasa = Boolean(sess && sess.consensus_mode && sess.consensus_mode.enabled);
         var yasaVotesNote = hasConsensusYasa
@@ -1656,18 +1656,18 @@
         titleEl.textContent = "How Automated Sleep Scoring Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>🎯 Confidence-Guided Triage</div>" +
+            "<div class='how-item-title'>Confidence-Guided Triage</div>" +
             "<p>Epochs below your Confidence Threshold (plus Wake overrides and <code>ART</code>) are flagged with coral rose dots. Click <strong>Prev / Next Flag</strong> to inspect only uncertain epochs, or enable <strong>Show All Epochs</strong> to edit any epoch in the night." + resumedAuto + "</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>📊 Reading YASA Probabilities</div>" +
+            "<div class='how-item-title'>Reading YASA Probabilities</div>" +
             "<p>The right sidebar plots YASA's 5-stage probability distribution against the dashed confidence threshold line, with delta (<code>±37.5 µV</code>) dashed reference lines on EEG waveform tracks." + yasaVotesNote + "</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>⚡ Rapid Stage Correction</div>" +
+            "<div class='how-item-title'>Rapid Stage Correction</div>" +
             "<p>Press <code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, or <code>G</code>=+MA. With <strong>Auto-Advance</strong> active, editing jumps straight to the next unreviewed flagged epoch; use <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click or <code>Shift</code> + Drag for batch edits.</p>" +
           "</div>" +
-          "<div class='how-tip'>💡 <strong>Tips:</strong> Switch to <code>60s</code> or <code>90s</code> waveforms to check flanking N1/N2/REM transitions, drag traces to pan continuously, press <code>↑</code>/<code>↓</code> for amplitude scaling, and <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo.</div>";
+          "<div class='how-tip'><strong>Tips:</strong> Switch to <code>60s</code> or <code>90s</code> waveforms to check flanking N1/N2/REM transitions, drag traces to pan continuously, press <code>↑</code>/<code>↓</code> for amplitude scaling, and <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo.</div>";
       }
     }
 
