@@ -55,7 +55,7 @@
       var saved = localStorage.getItem("onera-theme");
       if (THEME_ORDER.indexOf(saved) >= 0) return saved;
     } catch (e) {}
-    return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "night" : "light";
+    return "dark";
   }
 
   var currentTheme = detectInitialTheme();
@@ -63,7 +63,7 @@
   var waveView = null;
 
   function applyTheme(theme) {
-    currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
+    currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "dark";
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.classList.toggle("dark", currentTheme === "dark");
     document.documentElement.classList.toggle("night", currentTheme === "night");
