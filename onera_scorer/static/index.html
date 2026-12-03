@@ -31,14 +31,14 @@
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-icon is-sky">📂</span>
+
               <span class="about-card-title">Universal EEG/PSG Import</span>
             </div>
             <p>Reads <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, and <code>.gdf</code> via chunked streaming, auto-extracting <code>.vmrk</code>, MNE, and BIDS <code>*_events.tsv</code> markers.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-icon is-sage">🧠</span>
+
               <span class="about-card-title">Four Scoring Workflows</span>
             </div>
             <ul class="about-workflow-list">
@@ -50,23 +50,23 @@
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-icon is-amber">📈</span>
+
               <span class="about-card-title">Crisp Signal Review</span>
             </div>
             <p>Native-rate <code>30s / 60s / 90s</code> traces, <code>1 / 2 Col</code> grids, Wake interval overrides, confidence triage, and Full-Screen keyboard shortcuts.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-icon is-lavender">💾</span>
+
               <span class="about-card-title">6-Format Export</span>
             </div>
             <p>Exports to <code>.Markers</code>, <code>.vmrk</code>, <code>.txt</code>, BIDS <code>*_events.tsv</code>, MNE <code>*_annotations.csv</code>, or Rich CSV alongside <code>.onera.json</code> session state.</p>
           </div>
         </div>
         <div class="about-footer">
-          <span class="about-pill">🔒 100% Local &amp; Private</span>
-          <span class="about-pill">⚡ HiDPI 60 FPS Canvas</span>
-          <span class="about-pill">🎨 Light · Night · Dark OLED</span>
+          <span class="about-pill">100% Local &amp; Private</span>
+
+          <span class="about-pill">Light · Night · Dark OLED themes</span>
         </div>
       </div>
     </header>
@@ -90,7 +90,7 @@
       </div>
 
       <div id="scan_callout" class="onera-callout is-info">
-        👆 Verify your paths above and click <strong>Scan &amp; Load Directories</strong> to begin.
+        Verify your paths above and click <strong>Scan &amp; Load Directories</strong> to begin.
       </div>
 
       <div id="recording_selector_row" class="recording-selector-grid hidden">
@@ -175,7 +175,7 @@
             <div class="consensus-top-row">
               <label class="check-label">
                 <input type="checkbox" id="multi_electrode_chk" />
-                🧠 Enable Consensus
+                Enable Consensus
               </label>
               <div id="consensus_controls_wrap" class="consensus-controls-wrap is-disabled">
                 <div class="field grow" style="min-width:260px;">
@@ -204,7 +204,7 @@
             <div class="mode-card-body">
               <div class="section-sub">Automated Scoring (YASA)</div>
               <div class="field">
-                <label class="field-label" for="confidence_slider">🎚️ Confidence Threshold (%):</label>
+                <label class="field-label" for="confidence_slider">Confidence Threshold (%):</label>
                 <div class="slider-wrap">
                   <input id="confidence_slider" type="range" min="30" max="99" step="1" value="60" />
                   <span id="confidence_val" class="slider-val">60%</span>
@@ -226,7 +226,7 @@
                 Score 30s epochs from scratch using the Waveform Display Montage configured above, with full keyboard shortcuts and +MA tagging.
               </p>
             </div>
-            <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">✍️ Start Manual Sleep Scoring</button>
+            <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">▶ Start Manual Sleep Scoring</button>
           </div>
 
           <!-- Mode Card 3: Resume Saved Session -->
@@ -245,7 +245,7 @@
                 Overlay onto YASA probabilities (Automated mode)
               </label>
             </div>
-            <button type="button" id="resume_btn" class="btn btn-sage mode-action-btn">📂 Resume Saved Scoring</button>
+            <button type="button" id="resume_btn" class="btn btn-sage mode-action-btn">▶ Resume Saved Scoring</button>
           </div>
         </div>
 
@@ -254,16 +254,15 @@
           <div class="consensus-mode-header">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="section-sub" style="margin:0;">Two-Scorer Consensus Mode</div>
-              <span class="consensus-badge">Inter-Rater Adjudication</span>
+
             </div>
-            <span class="muted-note">Union <code>+MA</code> auto-kept · Identical filenames in separate folders supported</span>
           </div>
 
           <div class="consensus-mode-grid">
             <div class="consensus-scorer-slot">
               <div class="consensus-slot-head">
                 <label class="btn btn-sky" style="margin:0;">
-                  📄 Scorer 1 File
+                  Scorer 1 File
                   <input id="cons_s1_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
                 </label>
                 <span id="cons_s1_file_name" class="resume-file-name">No file selected</span>
@@ -277,7 +276,7 @@
             <div class="consensus-scorer-slot">
               <div class="consensus-slot-head">
                 <label class="btn btn-sky" style="margin:0;">
-                  📄 Scorer 2 File
+                  Scorer 2 File
                   <input id="cons_s2_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
                 </label>
                 <span id="cons_s2_file_name" class="resume-file-name">No file selected</span>
@@ -303,7 +302,7 @@
                   Auto-resolve ties with YASA (≥ Confidence Threshold)
                 </label>
               </div>
-              <button type="button" id="run_consensus_btn" class="btn btn-sage mode-action-btn">⚖️ Run Consensus Comparison</button>
+              <button type="button" id="run_consensus_btn" class="btn btn-sage mode-action-btn">▶ Run Consensus Comparison</button>
             </div>
           </div>
         </div>
@@ -336,8 +335,8 @@
 
       <div id="workspace_toolbar" class="onera-card onera-tb-wrap">
         <div class="toolbar-row">
-          <button type="button" id="btn_prev_flag" class="btn btn-sky">⏮️ Prev Flag</button>
-          <button type="button" id="btn_next_flag" class="btn btn-sky">⏭️ Next Flag</button>
+          <button type="button" id="btn_prev_flag" class="btn btn-sky">◀ Prev Flag</button>
+          <button type="button" id="btn_next_flag" class="btn btn-sky">▶ Next Flag</button>
           <button type="button" id="btn_prev_ep" class="btn">◀ Prev Ep</button>
           <button type="button" id="btn_next_ep" class="btn">▶ Next Ep</button>
           <button type="button" id="btn_unselect" class="btn" title="Unselect selected epochs (Key: X)">✖ Unselect</button>
@@ -483,7 +482,7 @@
       </div>
       <div class="form-row">
         <div class="field" style="min-width:260px;">
-          <label class="field-label" for="export_format_select">📄 Export Format:</label>
+          <label class="field-label" for="export_format_select">Export Format:</label>
           <select id="export_format_select" class="select-input">
             <option value="markers">BrainVision .Markers (Analyzer CSV)</option>
             <option value="txt">2-Column Numeric .txt (Stage + MA)</option>
@@ -494,18 +493,18 @@
           </select>
         </div>
         <div class="field grow">
-          <label class="field-label" for="export_dir_input">📂 Output Directory:</label>
+          <label class="field-label" for="export_dir_input">Output Directory (folder):</label>
           <input id="export_dir_input" type="text" class="text-input" />
         </div>
         <div class="field grow">
-          <label id="export_filename_lbl" class="field-label" for="export_filename_input">📄 Output Filename (.Markers):</label>
+          <label id="export_filename_lbl" class="field-label" for="export_filename_input">Output Filename (.Markers):</label>
           <input id="export_filename_input" type="text" class="text-input" />
         </div>
       </div>
 
       <div class="form-row" style="align-items:center;">
         <div style="display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <span class="field-label">🏷️ Stage Notation:</span>
+          <span class="field-label">Stage Notation:</span>
           <label class="check-label">
             <input type="radio" name="notation_radio" value="AASM" checked />
             AASM (W, N1, N2, N3, REM)
@@ -519,9 +518,9 @@
           <input type="checkbox" id="include_events_chk" checked />
           Include original recording events
         </label>
-        <button type="button" id="export_save_btn" class="btn btn-sage">💾 Save to Folder</button>
-        <button type="button" id="export_preview_btn" class="btn">👁️ Preview</button>
-        <button type="button" id="export_download_btn" class="btn btn-sky hidden">⬇️ Browser Download</button>
+        <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
+        <button type="button" id="export_preview_btn" class="btn">Preview</button>
+        <button type="button" id="export_download_btn" class="btn btn-sky hidden">⬇Browser Download</button>
       </div>
 
       <div id="export_conflict_callout" class="onera-callout is-warn hidden"></div>
@@ -540,23 +539,23 @@
       </div>
       <div class="onera-modal-body">
         <div class="how-item">
-          <div class="how-item-title">🤖 Automated Scoring (YASA)</div>
+          <div class="how-item-title">Automated Scoring (YASA)</div>
           <p>Runs YASA's pretrained LightGBM classifier at 100 Hz on your selected EEG (+ optional EOG/EMG) channels re-referenced to mastoids, producing 30s sleep stages and per-stage probabilities while display waveforms stay at native rate.</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">🎚️ Confidence Threshold (Default 60%)</div>
+          <div class="how-item-title">Confidence Threshold (Default 60%)</div>
           <p>Epochs whose top stage probability falls below the threshold are flagged for quick manual review (~8–12% of a typical night at 60%; raise to 70–75% for stricter triage).</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">🧠 Multi-Electrode Consensus</div>
+          <div class="how-item-title">Multi-Electrode Consensus</div>
           <p>Optionally runs YASA across multiple EEG leads and averages their stage probabilities to suppress single-channel artifacts and improve staging stability.</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">☀️ Wake Overrides &amp; Ignore Intervals</div>
+          <div class="how-item-title">Wake Overrides &amp; Ignore Intervals</div>
           <p>Forces epochs before <code>LightsOff</code> and inside matched Start/Stop marker intervals (e.g. dream report awakenings) to Wake (<code>W</code>), optionally excluded from review flags.</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">⚖️ Modes at a Glance</div>
+          <div class="how-item-title">Modes at a Glance</div>
           <ul class="how-modes-list">
             <li><strong>Automated:</strong> YASA scoring + confidence triage across your shared Waveform Display Montage.</li>
             <li><strong>Manual:</strong> Score 30s epochs from scratch on the shared display montage with zero ML wait.</li>
@@ -564,7 +563,7 @@
             <li><strong>Two-Scorer Consensus:</strong> Compare two scorers epoch-by-epoch (agreement %, Cohen's κ, union <code>+MA</code>, Scorer 2 overlay, optional YASA 3rd opinion).</li>
           </ul>
         </div>
-        <div class="how-tip">💡 Use <strong>Prev / Next Flag</strong> to jump straight to uncertain or conflicting epochs, and click <strong>⌨ Keys</strong> in Full Screen for single-key stage shortcuts.</div>
+        <div class="how-tip">Use <strong>Prev / Next Flag</strong> to jump straight to uncertain or conflicting epochs, and click <strong>Keys</strong> in Full Screen for single-key stage shortcuts.</div>
       </div>
     </div>
   </div>
