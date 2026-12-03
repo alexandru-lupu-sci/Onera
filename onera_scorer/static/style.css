@@ -1512,6 +1512,25 @@ body {
   font-size: 12.2px;
 }
 
+.how-support-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--onera-border);
+  font-size: 11.4px;
+  color: var(--onera-muted);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.how-support-footer a {
+  color: var(--onera-sky-solid);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.how-support-footer a:hover {
+  text-decoration: underline;
+}
+
 /* Workspace Section (Sleep Scoring) */
 .workspace-section {
   display: flex;
