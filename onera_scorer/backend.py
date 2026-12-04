@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 import re
 import threading
@@ -11,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -133,6 +134,101 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 manager = SessionManager()
 
 
+class LifecycleManager:
+    """Track connected browser clients and trigger clean auto-exit after a grace period."""
+
+    def __init__(self) -> None:
+        self.auto_exit_enabled: bool = False
+        self.active_clients: int = 0
+        self.ever_connected: bool = False
+        self.grace_seconds: float = 5.0
+        self.is_shutting_down: bool = False
+        self._shutdown_callback: Callable[[], None] | None = None
+        self._shutdown_task: asyncio.Task[None] | None = None
+        self._shutdown_triggered: bool = False
+
+    def configure(
+        self,
+        shutdown_callback: Callable[[], None] | None,
+        grace_seconds: float = 5.0,
+        enabled: bool = True,
+    ) -> None:
+        self._shutdown_callback = shutdown_callback
+        self.grace_seconds = float(grace_seconds)
+        self.auto_exit_enabled = bool(enabled)
+        self.is_shutting_down = False
+        self._shutdown_triggered = False
+
+    def mark_shutting_down(self) -> None:
+        self.is_shutting_down = True
+        if self._shutdown_task is not None and not self._shutdown_task.done():
+            try:
+                self._shutdown_task.cancel()
+            except Exception:
+                pass
+        self._shutdown_task = None
+
+    def reset(self) -> None:
+        self.mark_shutting_down()
+        self.auto_exit_enabled = False
+        self.active_clients = 0
+        self.ever_connected = False
+        self.grace_seconds = 5.0
+        self.is_shutting_down = False
+        self._shutdown_callback = None
+        self._shutdown_triggered = False
+
+    def on_connect(self) -> None:
+        self.active_clients += 1
+        self.ever_connected = True
+        if self._shutdown_task is not None and not self._shutdown_task.done():
+            self._shutdown_task.cancel()
+        self._shutdown_task = None
+
+    def on_disconnect(self) -> None:
+        self.active_clients = max(0, self.active_clients - 1)
+        if (
+            self.auto_exit_enabled
+            and self.ever_connected
+            and self.active_clients == 0
+            and not self._shutdown_triggered
+            and not self.is_shutting_down
+        ):
+            if self._shutdown_task is not None and not self._shutdown_task.done():
+                self._shutdown_task.cancel()
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
+
+    async def _grace_shutdown_loop(self) -> None:
+        try:
+            await asyncio.sleep(self.grace_seconds)
+            if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
+                return
+            while manager.has_active_jobs():
+                await asyncio.sleep(1.0)
+                if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
+                    return
+            if (
+                self.active_clients == 0
+                and self.auto_exit_enabled
+                and not self._shutdown_triggered
+                and not self.is_shutting_down
+            ):
+                self._shutdown_triggered = True
+                self.is_shutting_down = True
+                if self._shutdown_callback is not None:
+                    self._shutdown_callback()
+        except asyncio.CancelledError:
+            return
+
+
+lifecycle = LifecycleManager()
+
+
 class ScanRequest(BaseModel):
     data_dir: str
     output_dir: str = ""
@@ -197,6 +293,33 @@ def get_state() -> dict[str, Any]:
 @app.get("/api/update-check")
 async def get_update_check() -> dict[str, Any]:
     return await asyncio.to_thread(_get_cached_update_check)
+
+
+@app.get("/api/lifecycle")
+async def stream_lifecycle(request: Request) -> StreamingResponse:
+    lifecycle.on_connect()
+
+    async def _event_stream():
+        tick = 0
+        try:
+            yield "event: connected\ndata: ok\n\n"
+            while not lifecycle.is_shutting_down:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(0.25)
+                tick += 1
+                if tick % 20 == 0:
+                    yield ": ping\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            lifecycle.on_disconnect()
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/scan")

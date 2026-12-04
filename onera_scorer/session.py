@@ -465,6 +465,13 @@ class SessionManager:
             job = self.jobs.get(job_id)
             return dict(job) if job is not None else None
 
+    def has_active_jobs(self) -> bool:
+        with self._jobs_lock:
+            return any(
+                job.get("status") not in ("done", "error")
+                for job in self.jobs.values()
+            )
+
     def _update_job(self, job_id: str, **fields: object) -> None:
         with self._jobs_lock:
             job = self.jobs.get(job_id)

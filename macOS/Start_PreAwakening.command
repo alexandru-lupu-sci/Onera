@@ -71,12 +71,12 @@ main() {
   fi
 
   echo ""
-  echo "Starting Onera PreAwakening dashboard..."
-  echo "Your browser will open automatically. Keep this window open while using Onera."
-  echo "Close this window (or press Ctrl+C) when you are finished."
+  echo "Starting Onera PreAwakening..."
+  echo "Please wait - the first launch can take 20-30 seconds while libraries initialize."
+  echo "Your browser will open automatically. Please keep this window open while loading."
   echo ""
 
-  "$UV_BIN" run marimo run apps/Onera_PreAwakening.py "$@"
+  "$UV_BIN" run python scripts/run_preawakening.py "$@"
   STATUS=$?
   if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 130 ]; then
     echo ""

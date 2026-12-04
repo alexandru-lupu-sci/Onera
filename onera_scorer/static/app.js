@@ -1486,6 +1486,45 @@
 
   /* ---- Boot & Wiring ---- */
   function init() {
+    var lifecycleSource = null;
+    var lifecycleUnloading = false;
+    var lifecycleRetryTimer = null;
+
+    function closeLifecycle() {
+      lifecycleUnloading = true;
+      if (lifecycleRetryTimer) {
+        clearTimeout(lifecycleRetryTimer);
+        lifecycleRetryTimer = null;
+      }
+      if (lifecycleSource) {
+        try { lifecycleSource.close(); } catch (e) {}
+        lifecycleSource = null;
+      }
+    }
+
+    function connectLifecycle() {
+      if (lifecycleUnloading || typeof EventSource === "undefined") return;
+      if (lifecycleSource) {
+        try { lifecycleSource.close(); } catch (e) {}
+      }
+      try {
+        lifecycleSource = new EventSource("/api/lifecycle");
+        lifecycleSource.onerror = function () {
+          if (lifecycleUnloading) return;
+          if (lifecycleSource && lifecycleSource.readyState === EventSource.CLOSED && !lifecycleRetryTimer) {
+            lifecycleRetryTimer = setTimeout(function () {
+              lifecycleRetryTimer = null;
+              connectLifecycle();
+            }, 1500);
+          }
+        };
+      } catch (e) {}
+    }
+
+    connectLifecycle();
+    window.addEventListener("pagehide", closeLifecycle);
+    window.addEventListener("beforeunload", closeLifecycle);
+
     applyTheme(currentTheme);
 
     hypnoView = window.OneraHypnogram.create({

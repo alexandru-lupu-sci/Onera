@@ -72,8 +72,8 @@ main() {
 
   echo ""
   echo "Starting Onera SleepScorer..."
-  echo "Your browser will open automatically. Keep this window open while using Onera."
-  echo "Close this window (or press Ctrl+C) when you are finished."
+  echo "Please wait - the first launch can take 20-30 seconds while libraries initialize."
+  echo "Your browser will open automatically. Please keep this window open while loading."
   echo ""
 
   "$UV_BIN" run python apps/Onera_SleepScorer.py "$@"

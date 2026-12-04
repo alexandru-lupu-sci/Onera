@@ -78,6 +78,7 @@ jobs:
             assets/onera_icon.ico \
             scripts/update_onera.py \
             scripts/generate_demo_data.py \
+            scripts/run_preawakening.py \
             pyproject.toml \
             uv.lock \
             .python-version \

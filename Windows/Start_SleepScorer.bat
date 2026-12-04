@@ -1,4 +1,5 @@
 @echo off
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -Recurse -ErrorAction SilentlyContinue | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
@@ -63,8 +64,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo.
 echo Starting Onera SleepScorer...
-echo Your browser will open automatically. Keep this window open while using Onera.
-echo Close this window (or press Ctrl+C) when you are finished.
+echo Please wait - the first launch can take 20-30 seconds while libraries initialize.
+echo Your browser will open automatically. Please keep this window open while loading.
 echo.
 "%UV_BIN%" run python apps\Onera_SleepScorer.py %*
 if errorlevel 1 (
