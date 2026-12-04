@@ -1,6 +1,6 @@
 # Onera — Technical & Methodological Reference
 
-This document provides the complete signal-processing, scoring consensus, event-handling, artifact-rejection, spectral-analysis, UI interaction, and file-format specifications implemented in **Onera** (`Onera_SleepScorer.py` and `Onera_PreAwakening.py`). For a high-level overview and setup instructions, see [`README.md`](README.md).
+This document provides the complete signal-processing, scoring consensus, event-handling, artifact-rejection, spectral-analysis, UI interaction, and file-format specifications implemented in **Onera** (`Onera_SleepScorer.py`, `Onera_PreAwakening.py`, and `generate_demo_data.py`, all launched from `Onera_Hub.py`). For a high-level overview and setup instructions, see [`README.md`](../README.md).
 
 ---
 
@@ -21,7 +21,7 @@ This document provides the complete signal-processing, scoring consensus, event-
   - [2.4 Welch Spectral Power (PSD) & Frequency Band Presets](#24-welch-spectral-power-psd--frequency-band-presets)
   - [2.5 Scalp Topographies & Split-Screen Event Comparison](#25-scalp-topographies--split-screen-event-comparison)
   - [2.6 Power-Domain STFT Spectrograms & Master Export](#26-power-domain-stft-spectrograms--master-export)
-- [Part 3 — Synthetic Demo Data Generator (`generate_demo_data.py`)](#part-3--synthetic-demo-data-generator-generate_demo_datapy)
+- [Part 3 — EEG Data Generator (`generate_demo_data.py`)](#part-3--eeg-data-generator-generate_demo_datapy)
 
 ---
 
@@ -247,7 +247,7 @@ When $\ge 3$ EEG channels possess valid 3D `standard_1020` coordinates (read dir
 
 ---
 
-## Part 3 — Synthetic Demo Data Generator (`generate_demo_data.py`)
+## Part 3 — EEG Data Generator (`generate_demo_data.py`)
 
 `generate_demo_data.py` synthesizes self-contained 12-channel BrainVision polysomnography fixtures (`F3`, `F4`, `C3`, `C4`, `P3`, `P4`, `O1`, `O2`, `EOG1`, `EMG1`, `M1`, `M2` at `200 Hz` default) using only `numpy`, `scipy`, and the Python standard library so anyone can test both Onera pipelines locally without committing binary EEG files to Git.
 

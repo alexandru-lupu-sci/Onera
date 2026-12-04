@@ -1,9 +1,10 @@
 # Onera: Interactive Sleep EEG Analysis Suite
 
-**Onera** is an interactive Python suite for sleep EEG and polysomnography (PSG) staging and analysis. It provides two standalone local web applications (`FastAPI` + HTML5 Canvas) for sleep scoring and targeted pre-awakening brain-state analysis:
+**Onera** is an interactive Python desktop and HTML5 suite for sleep EEG and polysomnography (PSG) staging and analysis. A single native desktop **Onera Hub** (`apps/Onera_Hub.py`, built with `pywebview`) centralizes launching, updates, and shortcuts for three standalone local web applications (`FastAPI` + HTML5 Canvas):
 
-- **`Onera_SleepScorer.py`** — Standalone whole-night automated (YASA), manual, and two-scorer consensus sleep staging across major EEG/PSG formats (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.set`, `.gdf`), featuring persistent zero-flash canvases, native Full-Screen mode, Light / Night / Dark (OLED) themes, tile-cached native-rate waveforms, session resuming, and multi-format export.
-- **`Onera_PreAwakening.py`** — Standalone whole-night sleep macro-architecture and targeted pre-awakening EEG analysis workspace with Light / Night / Dark (OLED) themes, recursive recording discovery and a searchable **Recording** selector, interactive HTML5 `<canvas>` hypnogram, PSD, timeline scrubber, and power-domain STFT spectrograms, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, and master `.csv` export.
+- **`Onera SleepScorer` (`apps/Onera_SleepScorer.py`)** — Standalone whole-night automated (YASA), manual, and two-scorer consensus sleep staging across major EEG/PSG formats (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.set`, `.gdf`), featuring persistent zero-flash canvases, native Full-Screen mode, Light / Night / Dark (OLED) themes, tile-cached native-rate waveforms, session resuming, and multi-format export.
+- **`Onera Pre-Awakening` (`apps/Onera_PreAwakening.py`)** — Standalone whole-night sleep macro-architecture and targeted pre-awakening EEG analysis workspace with Light / Night / Dark (OLED) themes, recursive recording discovery and a searchable **Recording** selector, interactive HTML5 `<canvas>` hypnogram, PSD, timeline scrubber, and power-domain STFT spectrograms, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, and master `.csv` export.
+- **`EEG Data Generator` (`scripts/generate_demo_data.py`)** — Interactive HTML5 synthetic PSG/EEG dataset generator creating customizable 12-channel BrainVision (`.vhdr`/`.eeg`/`.vmrk`) and `.Markers` recordings for testing workflows and demos.
 
 > **Looking for signal-processing parameters, scoring consensus math, or file-format schemas?** See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the complete technical reference.
 
@@ -11,26 +12,24 @@
 
 ## Quick Start
 
-Onera runs locally on **Windows** and **macOS** via organized double-click launchers:
+Onera runs locally on **Windows** and **macOS** from a single unified **Onera Hub** desktop app:
 
 1. **Download & Extract:** Click **Releases** (right sidebar on GitHub), download the latest **`Onera-vX.Y.Z.zip`**, and extract it anywhere you like (e.g., `Documents/Onera`).
-2. **Double-Click to Launch:** Open the **`Windows/`** or **`macOS/`** folder inside `Onera` and double-click **`Start_SleepScorer`** or **`Start_PreAwakening`** (opens directly in your browser).
-   - On the first launch, Onera automatically installs [`uv`](https://docs.astral.sh/uv/) and sets up its isolated Python environment (~1–2 minutes); subsequent launches open in seconds.
-   - **Windows first launch:** Windows may show an "Unknown publisher / Unrecognized app" prompt for downloaded scripts — either right-click the downloaded `.zip` → **Properties** → check **Unblock** before extracting, or simply click **Run** once on the first launcher.
-   - **macOS first launch:** If macOS Gatekeeper prompts on first run, **right-click → Open** on the `.command` file (or go to **System Settings → Privacy & Security → Open Anyway**).
-   - **Desktop Shortcuts (optional):** Double-click **`Windows/Create_Desktop_Shortcuts.bat`** (Windows) or **`macOS/Create_Desktop_Shortcuts.command`** (macOS) to place *Onera SleepScorer*, *Onera PreAwakening*, *Onera Demo Data*, and *Update Onera* shortcuts with the Onera icon on your Desktop.
-   - **Want sample recordings first?** Double-click **`Generate_Demo_Data`** (inside `Windows/` or `macOS/`) to launch the interactive HTML5 Demo Data Generator in your browser and create customizable synthetic BrainVision + `.Markers` recordings without VS Code.
-3. **Update Anytime:** To update later (SleepScorer also shows a subtle update indicator in the header when a new release is published), close Onera and double-click **`Update_Onera`** inside `Windows/` or `macOS/`. Your `.venv` environment, saved sessions, and EEG data folders are preserved automatically.
+   - *Windows:* Right-click the `.zip` → **Properties** → check **Unblock** before extracting, or click **Run** once when launching.
+   - *macOS:* If Gatekeeper prompts on first run, **right-click → Open** on `macOS/Onera.command` (or allow in **System Settings → Privacy & Security**).
+2. **Launch Onera Hub:** Double-click **`Windows/Onera.bat`** (Windows) or **`macOS/Onera.command`** (macOS). First launch sets up [`uv`](https://docs.astral.sh/uv/) and Python libraries automatically (~1–2 min); after that, Onera opens directly as a desktop app (and you can click **Create Desktop Shortcut** inside the Hub for a single moon-icon Desktop shortcut).
+3. **Run & Update:** Launch **Onera SleepScorer**, **Onera Pre-Awakening**, or **EEG Data Generator** in its own app window or browser—and click **Update Now** inside the Hub whenever a new version appears (your `.venv`, saved sessions, and EEG folders are preserved automatically).
 
 ### Project Structure
 
 ```text
 Onera/
-├── Windows/             # Double-click .bat launchers, Desktop shortcut creator, & updater
-├── macOS/               # Double-click .command launchers & updater
-├── apps/                # Onera_SleepScorer.py & Onera_PreAwakening.py
+├── Windows/             # Single double-click Onera.bat launcher
+├── macOS/               # Single double-click Onera.command launcher
+├── apps/                # Onera_Hub.py, Onera_SleepScorer.py & Onera_PreAwakening.py
 ├── scripts/             # generate_demo_data.py & update_onera.py
-├── onera_demo/          # Demo Data Generator FastAPI backend & HTML5/Canvas UI
+├── onera_hub/           # Native Onera Hub FastAPI backend & HTML5 UI
+├── onera_demo/          # EEG Data Generator FastAPI backend & HTML5/Canvas UI
 ├── onera_scorer/        # SleepScorer FastAPI backend & canvas UI
 ├── onera_preawakening/  # PreAwakening FastAPI backend & HTML5 canvas UI
 ├── assets/              # Onera application & shortcut icon (onera_icon.ico)
@@ -61,11 +60,13 @@ uv sync
 
 #### 3. Launch from the Terminal
 ```bash
-# Sleep Scorer (Standalone Web App)
-uv run python apps/Onera_SleepScorer.py
+# Unified Native Desktop Hub
+uv run python apps/Onera_Hub.py
 
-# Pre-Awakening Analysis (Standalone Web App)
+# Or launch individual HTML5 apps directly
+uv run python apps/Onera_SleepScorer.py
 uv run python apps/Onera_PreAwakening.py
+uv run python scripts/generate_demo_data.py
 ```
 
 #### 4. Update via Git
@@ -125,14 +126,14 @@ Both applications work with **any filename or folder layout** (flat directories,
 
 ---
 
-## Synthetic Demo Data
+## EEG Data Generator (Synthetic Demo Data)
 
-To test either app immediately without your own EEG recordings, double-click **`Windows/Generate_Demo_Data.bat`** (Windows) or **`macOS/Generate_Demo_Data.command`** (macOS) to open the interactive HTML5 Demo Data Generator in your browser, or run from the CLI:
+To test either analysis app immediately without your own EEG recordings, launch **EEG Data Generator** from the **Onera Hub** (in its own app window or browser), or run from the CLI:
 ```bash
 uv run python scripts/generate_demo_data.py          # opens the interactive HTML5 web app
 uv run python scripts/generate_demo_data.py --out demo_data --recordings 2 --sfreq 200  # headless CLI
 ```
-- Saves by default to `demo_data/` inside your Onera folder (or any custom `C:\` folder you enter or browse to) with step-by-step presets (*Quick Onera Demo*, *Short Test (15m)*, *Full Cycle (90m)*, *BIDS 3-Night Study*, *From Scratch*).
+- Saves by default to `demo_data/` inside your Onera folder (or any custom folder you enter or browse to) with step-by-step presets (*Quick Onera Demo*, *Short Test (15m)*, *Full Cycle (90m)*, *BIDS 3-Night Study*, *From Scratch*).
 - Includes an interactive hypnogram painter (`1–240 min` length, `W`/`N1`/`N2`/`N3`/`REM`/`+MA`), signal/noise/artifact/event controls, channel & band gain customization, and a live multi-channel EEG/EOG/EMG + Welch PSD preview before exporting.
 - By default (Quick preset), generates a 60-minute flat recording (`Demo01_Baseline_Night`) and a 30-minute nested BIDS recording (`sub-02/ses-01/...`, paired with a `LightsOff`-cropped `.Markers` file) covering `W`, `N1`, `N2`, `N3`, `REM`, `+MA` tags, `50 Hz` line noise, mastoid drift, and awakening/stimulus triggers.
 - In **`Onera_SleepScorer.py`**, set **Raw EEG/PSG Data Path** to `demo_data`; in **`Onera_PreAwakening.py`**, set both **Raw Data Path** and **Markers Path** to `demo_data`.

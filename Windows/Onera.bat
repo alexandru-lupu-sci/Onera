@@ -1,17 +1,28 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -Recurse -ErrorAction SilentlyContinue | Unblock-File" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions','demo_data' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
-title Onera Demo Data Generator
+title Onera — Sleep EEG Suite
 
 for %%I in ("%~dp0..") do set "ONERA_ROOT=%%~fI"
 cd /d "%ONERA_ROOT%"
 if errorlevel 1 (
     echo [ERROR] Could not switch to the Onera folder.
-    pause
-    exit /b 1
+    goto :fail
 )
+
+if exist "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" (
+    start "" /D "%ONERA_ROOT%" /B "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" "%ONERA_ROOT%\apps\Onera_Hub.py" %*
+    exit /b 0
+)
+
+echo ============================================================
+echo   Welcome to Onera!
+echo ============================================================
+echo First-time setup is preparing your environment (this takes
+echo 1-2 minutes and only happens once).
+echo.
 
 if exist "%USERPROFILE%\.local\bin" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
@@ -24,16 +35,13 @@ if not defined UV_BIN if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV_BIN=%US
 if not defined UV_BIN if exist "%USERPROFILE%\.cargo\bin\uv.exe" set "UV_BIN=%USERPROFILE%\.cargo\bin\uv.exe"
 
 if not defined UV_BIN (
-    echo First-time setup: installing uv and Python environment... this takes 1-2 minutes and only happens once.
-    echo.
+    echo [1/2] Installing uv package manager...
     powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
     if errorlevel 1 (
         echo.
         echo [ERROR] Automatic installation of uv failed.
         echo Please check your internet connection and try again, or install uv from https://docs.astral.sh/uv/
-        echo.
-        pause
-        exit /b 1
+        goto :fail
     )
     if exist "%USERPROFILE%\.local\bin" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
     if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
@@ -47,39 +55,36 @@ if not defined UV_BIN (
     if not defined UV_BIN (
         echo.
         echo [ERROR] uv was installed, but uv.exe could not be found yet.
-        echo Please close this window and double-click Windows\Generate_Demo_Data.bat again.
-        echo.
-        pause
-        exit /b 1
+        echo Please close this window and double-click Windows\Onera.bat again.
+        goto :fail
     )
-)
-
-if not exist ".venv\Scripts\python.exe" (
-    echo.
-    echo First-time setup: installing Python environment and Onera dependencies...
-    echo This takes 1-2 minutes and only happens once.
-    echo.
-    "%UV_BIN%" sync
-    if errorlevel 1 (
-        echo.
-        echo [ERROR] Failed to set up the Python environment with uv sync.
-        echo.
-        pause
-        exit /b 1
-    )
+) else (
+    echo [1/2] uv package manager found.
 )
 
 echo.
-echo Starting Onera Demo Data Generator...
-echo Your browser will open automatically. Please keep this window open while running.
-echo.
-"%UV_BIN%" run --no-sync python scripts\generate_demo_data.py %*
+echo [2/2] Downloading Python ^& scientific libraries...
+"%UV_BIN%" sync
 if errorlevel 1 (
     echo.
-    echo [ERROR] Onera Demo Data Generator exited with an error.
-    echo Please read or screenshot the message above if you need help.
-    pause
-    exit /b 1
+    echo [ERROR] Failed to set up the Python environment with uv sync.
+    goto :fail
 )
 
+if not exist "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" (
+    echo.
+    echo [ERROR] Python environment setup finished, but pythonw.exe was not found in .venv.
+    goto :fail
+)
+
+echo.
+echo Setup complete! Opening Onera...
+start "" /D "%ONERA_ROOT%" /B "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" "%ONERA_ROOT%\apps\Onera_Hub.py" %*
+timeout /t 2 /nobreak >nul
 exit /b 0
+
+:fail
+echo.
+echo Please read or screenshot the message above if you need help.
+pause
+exit /b 1

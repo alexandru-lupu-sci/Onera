@@ -39,6 +39,12 @@
   var THEME_ORDER = ["light", "night", "dark"];
   function detectInitialTheme() {
     try {
+      var params = new URLSearchParams(window.location.search || "");
+      var qTheme = params.get("theme");
+      if (THEME_ORDER.indexOf(qTheme) >= 0) {
+        try { localStorage.setItem("onera-theme-v2", qTheme); } catch (e) {}
+        return qTheme;
+      }
       var saved = localStorage.getItem("onera-theme-v2");
       if (THEME_ORDER.indexOf(saved) >= 0) return saved;
     } catch (e) {}
@@ -47,6 +53,7 @@
 
   var currentTheme = detectInitialTheme();
   var charts = {};
+  var isWindowFS = false;
 
   var state = {
     overview: null,
@@ -82,13 +89,16 @@
     activeBatchES: null
   };
 
-  function applyTheme(theme, persist) {
+  function applyTheme(theme, persist, fromHub) {
     currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.classList.toggle("dark", currentTheme === "dark");
     document.documentElement.classList.toggle("night", currentTheme === "night");
     if (persist) {
       try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+      if (!fromHub && window.pywebview && window.pywebview.api && typeof window.pywebview.api.notify_theme === "function") {
+        try { window.pywebview.api.notify_theme(currentTheme); } catch (e) {}
+      }
     }
     var tBtn = $("theme_toggle_btn");
     if (tBtn) {
@@ -106,6 +116,54 @@
     Object.keys(charts).forEach(function (k) {
       if (charts[k] && charts[k].setTheme) charts[k].setTheme(currentTheme);
     });
+  }
+
+  window.__oneraApplyTheme = function (theme) {
+    applyTheme(theme, true, true);
+  };
+
+  function hasNativeFs() {
+    return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function");
+  }
+
+  function getDocFsEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function syncFsBtn() {
+    var fsBtn = $("fs_toggle_btn");
+    if (fsBtn) {
+      fsBtn.textContent = isWindowFS ? "✕" : "⛶";
+      fsBtn.title = isWindowFS ? "Exit Full Screen (Esc)" : "Toggle Full Screen";
+      fsBtn.classList.toggle("is-active", isWindowFS);
+    }
+  }
+
+  function toggleWindowFS() {
+    isWindowFS = !isWindowFS;
+    syncFsBtn();
+    if (hasNativeFs()) {
+      try { window.pywebview.api.set_fullscreen(isWindowFS); } catch (e) {}
+      return;
+    }
+    var docEl = document.documentElement;
+    if (isWindowFS) {
+      var reqFn = docEl && (docEl.requestFullscreen || docEl.webkitRequestFullscreen);
+      if (!getDocFsEl() && reqFn) {
+        try {
+          var p = reqFn.call(docEl);
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {}
+      }
+    } else {
+      var exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (getDocFsEl() && exitFn) {
+        try {
+          var pe = exitFn.call(document);
+          if (pe && typeof pe.catch === "function") pe.catch(function () {});
+        } catch (e) {}
+      }
+    }
   }
 
   function cycleTheme() {
@@ -1641,6 +1699,15 @@
 
     // Header & Modals
     $("theme_toggle_btn").onclick = cycleTheme;
+    if ($("fs_toggle_btn")) $("fs_toggle_btn").onclick = toggleWindowFS;
+    var onDocFsChange = function () {
+      if (!hasNativeFs()) {
+        isWindowFS = Boolean(getDocFsEl());
+        syncFsBtn();
+      }
+    };
+    document.addEventListener("fullscreenchange", onDocFsChange);
+    document.addEventListener("webkitfullscreenchange", onDocFsChange);
     $("toggle_about_btn").onclick = function () {
       $("header_features").classList.toggle("hidden");
     };
@@ -1671,6 +1738,11 @@
         if (!$("how_modal").classList.contains("hidden")) closeHowModal();
         if (!$("update_modal").classList.contains("hidden")) $("update_modal").classList.add("hidden");
         if (!$("hypno_rename_popover").classList.contains("hidden")) $("hypno_rename_popover").classList.add("hidden");
+        if (isWindowFS && hasNativeFs()) {
+          isWindowFS = false;
+          syncFsBtn();
+          try { window.pywebview.api.set_fullscreen(false); } catch (err) {}
+        }
       }
     });
 
