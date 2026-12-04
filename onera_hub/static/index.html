@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Onera — Sleep EEG Suite</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="hub-shell">
+    <!-- Hero Header -->
+    <header class="onera-card hub-header">
+      <div class="header-top-grid">
+        <div class="header-left-slot">
+          <span id="hub_version_pill" class="version-badge">v1.0.0</span>
+        </div>
+        <div class="header-brand">
+          <div class="brand-title-row">
+            <svg class="brand-moon-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20.4 14.8A8.5 8.5 0 0 1 9.2 3.6a8.5 8.5 0 1 0 11.2 11.2Z" fill="currentColor" opacity="0.22" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+            </svg>
+            <h1 class="app-title">Onera</h1>
+          </div>
+          <div class="app-subtitle">Sleep EEG Analysis Suite</div>
+          <div class="app-byline">
+            Alexandru Lupu ·
+            <a href="https://github.com/alexandru-lupu-sci/Onera" data-external="1" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="guide_btn" class="btn">? Quick Guide</button>
+          <button type="button" id="theme_toggle_btn" class="btn" title="Theme: Light · Click for Night">🌑 Night</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Three App Cards -->
+    <main class="hub-apps-grid" id="apps_grid" aria-label="Onera Applications">
+      <!-- SleepScorer -->
+      <article class="onera-card app-card" data-app-id="scorer">
+        <div class="app-card-head">
+          <div class="app-card-icon is-sage" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12h3l2.2-5.5L10.5 18l3.2-10 2.6 6 1.7-2H22" />
+            </svg>
+          </div>
+          <div class="app-card-meta">
+            <h2 class="app-card-title">Onera SleepScorer</h2>
+            <span class="status-pill is-stopped" data-status-pill="scorer">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-status-text="scorer">Stopped</span>
+            </span>
+          </div>
+        </div>
+        <div class="app-card-body">
+          <p class="app-card-lead">Score whole-night sleep EEG/PSG recordings.</p>
+          <ul class="app-card-bullets">
+            <li>Automated sleep scoring (YASA)</li>
+            <li>Interactive manual sleep scoring</li>
+            <li>Two-scorer consensus &amp; adjudication</li>
+            <li>Formats: <code>.vhdr</code> <code>.edf</code> <code>.bdf</code> <code>.fif</code> <code>.set</code> <code>.gdf</code></li>
+          </ul>
+        </div>
+        <div class="app-card-error hidden" data-error-box="scorer"></div>
+        <div class="app-card-actions">
+          <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="scorer">Open in App</button>
+          <button type="button" class="btn btn-sky btn-launch-browser" data-launch-browser="scorer">Open in Browser</button>
+          <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="scorer">Stop</button>
+        </div>
+      </article>
+
+      <!-- Pre-Awakening -->
+      <article class="onera-card app-card" data-app-id="preawakening">
+        <div class="app-card-head">
+          <div class="app-card-icon is-sky" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M7.5 13.5c1.5-3 3.5-4.5 4.5-4.5s3 1.5 4.5 4.5" />
+              <circle cx="9.5" cy="9.5" r="1" fill="currentColor" stroke="none" />
+              <circle cx="14.5" cy="9.5" r="1" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="15.5" r="1" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <div class="app-card-meta">
+            <h2 class="app-card-title">Onera Pre-Awakening</h2>
+            <span class="status-pill is-stopped" data-status-pill="preawakening">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-status-text="preawakening">Stopped</span>
+            </span>
+          </div>
+        </div>
+        <div class="app-card-body">
+          <p class="app-card-lead">Analyze sleep quality and EEG activity before awakenings.</p>
+          <ul class="app-card-bullets">
+            <li>Whole-night hypnograms &amp; sleep statistics</li>
+            <li>Filtering, artifact rejection &amp; PSD bandpower</li>
+            <li>Scalp topomaps &amp; STFT spectrograms</li>
+            <li>Master <code>.csv</code> / <code>.xlsx</code> export</li>
+          </ul>
+        </div>
+        <div class="app-card-error hidden" data-error-box="preawakening"></div>
+        <div class="app-card-actions">
+          <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="preawakening">Open in App</button>
+          <button type="button" class="btn btn-sky btn-launch-browser" data-launch-browser="preawakening">Open in Browser</button>
+          <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="preawakening">Stop</button>
+        </div>
+      </article>
+
+      <!-- EEG Data Generator -->
+      <article class="onera-card app-card" data-app-id="demo">
+        <div class="app-card-head">
+          <div class="app-card-icon is-lavender" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8c2-3 4-3 6 0s4 3 6 0 4-3 6 0" />
+              <path d="M3 16c2-3 4-3 6 0s4 3 6 0 4-3 6 0" opacity="0.65" />
+            </svg>
+          </div>
+          <div class="app-card-meta">
+            <h2 class="app-card-title">EEG Data Generator</h2>
+            <span class="status-pill is-stopped" data-status-pill="demo">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-status-text="demo">Stopped</span>
+            </span>
+          </div>
+        </div>
+        <div class="app-card-body">
+          <p class="app-card-lead">Generate synthetic sleep EEG datasets for testing and demos.</p>
+          <ul class="app-card-bullets">
+            <li>Interactive hypnogram &amp; event editor</li>
+            <li>Live multi-channel EEG &amp; PSD preview</li>
+            <li>Exports BrainVision (<code>.vhdr</code>) &amp; <code>.Markers</code></li>
+          </ul>
+        </div>
+        <div class="app-card-error hidden" data-error-box="demo"></div>
+        <div class="app-card-actions">
+          <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="demo">Open in App</button>
+          <button type="button" class="btn btn-sky btn-launch-browser" data-launch-browser="demo">Open in Browser</button>
+          <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="demo">Stop</button>
+        </div>
+      </article>
+    </main>
+
+    <!-- Version & Updates Bar -->
+    <section class="onera-card update-card" aria-label="Version and Updates">
+      <div class="update-row">
+        <div class="update-info">
+          <div class="update-title-group">
+            <span class="update-label">Version &amp; Updates</span>
+            <span id="update_installed_text" class="update-installed">Installed: v1.0.0</span>
+          </div>
+          <span id="update_status_badge" class="status-pill is-checking">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="update_status_text">Checking for updates...</span>
+          </span>
+          <a id="update_notes_link" class="update-notes-link hidden" href="https://github.com/alexandru-lupu-sci/Onera/releases" data-external="1" target="_blank" rel="noopener">Release Notes ↗</a>
+        </div>
+        <div class="update-actions">
+          <button type="button" id="check_updates_btn" class="btn">Check for Updates</button>
+          <button type="button" id="repair_btn" class="btn btn-sky" title="Download latest release or main snapshot and verify environment">Reinstall / Repair</button>
+          <button type="button" id="update_now_btn" class="btn btn-sage" disabled>Update Now</button>
+        </div>
+      </div>
+
+      <div id="update_progress_panel" class="update-progress-panel hidden">
+        <div class="update-progress-head">
+          <span id="update_progress_msg">Preparing update...</span>
+          <span id="update_progress_pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="update_progress_fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="update_error_callout" class="onera-callout is-danger hidden"></div>
+    </section>
+
+    <!-- Footer Tools -->
+    <footer class="onera-card hub-footer">
+      <div class="footer-left">
+        <button type="button" id="create_shortcut_btn" class="btn btn-sky">Create Desktop Shortcut</button>
+        <span id="shortcut_status" class="shortcut-status hidden"></span>
+      </div>
+      <div class="footer-right">
+        <span class="footer-pill">100% Local &amp; Private</span>
+        <a class="footer-link" href="https://github.com/alexandru-lupu-sci/Onera/releases" data-external="1" target="_blank" rel="noopener">Releases ↗</a>
+        <a class="footer-link is-kofi" href="https://ko-fi.com/alexandrulupusci" data-external="1" target="_blank" rel="noopener">Support on Ko-fi ↗</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Quick Guide Modal -->
+  <div id="guide_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide_modal_title">
+    <div class="onera-card onera-modal-card">
+      <div class="onera-modal-head">
+        <h3 id="guide_modal_title">Onera — Quick Guide</h3>
+        <button type="button" id="guide_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div class="onera-modal-body">
+        <div class="how-item">
+          <div class="how-item-title">Three Tools, One Hub</div>
+          <ul class="how-modes-list">
+            <li><strong>Onera SleepScorer:</strong> Automated (YASA), manual, and two-scorer consensus sleep staging across BrainVision, EDF, BDF, FIF, EEGLAB, and GDF recordings.</li>
+            <li><strong>Onera Pre-Awakening:</strong> Whole-night macro-statistics, buffer-padded FIR filtering, artifact rejection, Welch PSD bandpower, scalp topomaps, and STFT spectrograms.</li>
+            <li><strong>EEG Data Generator:</strong> Builds customizable synthetic 12-channel BrainVision PSG + <code>.Markers</code> datasets locally in <code>demo_data/</code> so you can test workflows immediately.</li>
+          </ul>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">Open in App vs. Open in Browser</div>
+          <p>
+            <strong>Open in App</strong> launches the tool in its own dedicated desktop window. <strong>Open in Browser</strong> opens it in your default web browser. You can run all three tools simultaneously on separate local ports—closing a child app window stops only that app while keeping the Hub and other apps running.
+          </p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">First Launch &amp; Startup Timing</div>
+          <p>
+            The very first time you launch SleepScorer or Pre-Awakening after opening Onera, loading scientific libraries (MNE, SciPy, YASA) typically takes <strong>~15–25 seconds</strong>. Once running, switching windows is instant.
+          </p>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">Safe One-Click Updates</div>
+          <p>
+            Whenever a new release is available, click <strong>Update Now</strong>. Onera closes running apps, downloads the latest release, strictly preserves your <code>.venv</code> environment, saved sessions (<code>.onera_sessions</code>), <code>demo_data</code>, and EEG folders, and restarts automatically.
+          </p>
+        </div>
+        <div class="how-tip">
+          <strong>Tip:</strong> Click <strong>Create Desktop Shortcut</strong> in the footer to place a single moon-icon <em>Onera</em> shortcut on your Desktop.
+        </div>
+      </div>
+      <div class="how-support-footer">
+        Onera is free and open-source (BSD-3-Clause). Enjoying it? <a href="https://ko-fi.com/alexandrulupusci" data-external="1" target="_blank" rel="noopener">Support development on Ko-fi</a>.
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

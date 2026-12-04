@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+
+pause_before_exit() {
+  echo ""
+  read -r -p "Press Enter to close this window..." _
+}
+
+find_uv() {
+  if command -v uv >/dev/null 2>&1; then
+    command -v uv
+    return 0
+  fi
+  for candidate in \
+    "$HOME/.local/bin/uv" \
+    "$HOME/.cargo/bin/uv" \
+    "/opt/homebrew/bin/uv" \
+    "/usr/local/bin/uv"
+  do
+    if [ -x "$candidate" ]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+main() {
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  ONERA_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+  cd "$ONERA_ROOT" || {
+    echo "[ERROR] Could not switch to the Onera folder: $ONERA_ROOT"
+    pause_before_exit
+    return 1
+  }
+
+  export PYTHONUTF8=1
+  export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+  if [ ! -x ".venv/bin/python" ]; then
+    echo "============================================================"
+    echo "  Welcome to Onera!"
+    echo "============================================================"
+    echo "First-time setup is preparing your environment (this takes"
+    echo "1-2 minutes and only happens once)."
+    echo ""
+
+    UV_BIN="$(find_uv || true)"
+    if [ -z "$UV_BIN" ]; then
+      echo "[1/2] Installing uv package manager..."
+      if ! curl -LsSf https://astral.sh/uv/install.sh | sh; then
+        echo ""
+        echo "[ERROR] Automatic installation of uv failed."
+        echo "Please check your internet connection and try again, or install uv from https://docs.astral.sh/uv/"
+        pause_before_exit
+        return 1
+      fi
+      export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+      UV_BIN="$(find_uv || true)"
+      if [ -z "$UV_BIN" ]; then
+        echo ""
+        echo "[ERROR] uv was installed, but the uv executable could not be found yet."
+        echo "Please close this window and double-click macOS/Onera.command again."
+        pause_before_exit
+        return 1
+      fi
+    else
+      echo "[1/2] uv package manager found."
+    fi
+
+    echo ""
+    echo "[2/2] Downloading Python & scientific libraries..."
+    if ! "$UV_BIN" sync; then
+      echo ""
+      echo "[ERROR] Failed to set up the Python environment with uv sync."
+      pause_before_exit
+      return 1
+    fi
+
+    echo ""
+    echo "Setup complete! Opening Onera..."
+  fi
+
+  ".venv/bin/python" apps/Onera_Hub.py "$@"
+  STATUS=$?
+  if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 130 ]; then
+    echo ""
+    echo "[ERROR] Onera exited with an error (code $STATUS)."
+    echo "Please read or screenshot the message above if you need help."
+    pause_before_exit
+    return "$STATUS"
+  fi
+  return 0
+}
+
+main "$@"

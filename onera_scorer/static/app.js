@@ -52,6 +52,12 @@
 
   function detectInitialTheme() {
     try {
+      var params = new URLSearchParams(window.location.search || "");
+      var qTheme = params.get("theme");
+      if (THEME_ORDER.indexOf(qTheme) >= 0) {
+        try { localStorage.setItem("onera-theme-v2", qTheme); } catch (e) {}
+        return qTheme;
+      }
       var saved = localStorage.getItem("onera-theme-v2");
       if (THEME_ORDER.indexOf(saved) >= 0) return saved;
     } catch (e) {}
@@ -62,13 +68,16 @@
   var hypnoView = null;
   var waveView = null;
 
-  function applyTheme(theme, persist) {
+  function applyTheme(theme, persist, fromHub) {
     currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.classList.toggle("dark", currentTheme === "dark");
     document.documentElement.classList.toggle("night", currentTheme === "night");
     if (persist) {
       try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+      if (!fromHub && window.pywebview && window.pywebview.api && typeof window.pywebview.api.notify_theme === "function") {
+        try { window.pywebview.api.notify_theme(currentTheme); } catch (e) {}
+      }
     }
     var tBtn = $("theme_toggle_btn");
     if (tBtn) {
@@ -86,6 +95,10 @@
     if (hypnoView) hypnoView.setTheme(currentTheme);
     if (waveView) waveView.setTheme(currentTheme);
   }
+
+  window.__oneraApplyTheme = function (theme) {
+    applyTheme(theme, true, true);
+  };
 
   function cycleTheme() {
     var nextIdx = (THEME_ORDER.indexOf(currentTheme) + 1) % THEME_ORDER.length;
@@ -1418,8 +1431,17 @@
     });
   }
 
+  function hasNativeFs() {
+    return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function");
+  }
+
   function toggleFS() {
     state.isFS = !state.isFS;
+    if (hasNativeFs()) {
+      syncFSUI();
+      try { window.pywebview.api.set_fullscreen(state.isFS); } catch (e) {}
+      return;
+    }
     var docEl = document.documentElement;
     if (state.isFS) {
       syncFSUI();
@@ -1904,6 +1926,9 @@
       }
       if (e.key === "Escape" && state.isFS && !getFsEl()) {
         state.isFS = false;
+        if (hasNativeFs()) {
+          try { window.pywebview.api.set_fullscreen(false); } catch (err) {}
+        }
         syncFSUI();
         return;
       }

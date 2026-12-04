@@ -28,6 +28,12 @@
   var THEME_ORDER = ["light", "night", "dark"];
   function detectInitialTheme() {
     try {
+      var params = new URLSearchParams(window.location.search || "");
+      var qTheme = params.get("theme");
+      if (THEME_ORDER.indexOf(qTheme) >= 0) {
+        try { localStorage.setItem("onera-theme-v2", qTheme); } catch (e) {}
+        return qTheme;
+      }
       var saved = localStorage.getItem("onera-theme-v2");
       if (THEME_ORDER.indexOf(saved) >= 0) return saved;
     } catch (e) {}
@@ -37,6 +43,7 @@
   var currentTheme = detectInitialTheme();
   var hypnoPainter = null;
   var wavePreview = null;
+  var isWindowFS = false;
 
   var BAND_GAIN_DEFS = [
     { key: "delta", label: "Delta (0.5–4 Hz)" },
@@ -88,13 +95,16 @@
     activeES: null
   };
 
-  function applyTheme(theme, persist) {
+  function applyTheme(theme, persist, fromHub) {
     currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.classList.toggle("dark", currentTheme === "dark");
     document.documentElement.classList.toggle("night", currentTheme === "night");
     if (persist) {
       try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+      if (!fromHub && window.pywebview && window.pywebview.api && typeof window.pywebview.api.notify_theme === "function") {
+        try { window.pywebview.api.notify_theme(currentTheme); } catch (e) {}
+      }
     }
     var btn = $("theme_toggle_btn");
     if (btn) {
@@ -111,6 +121,54 @@
     }
     if (hypnoPainter) hypnoPainter.setTheme(currentTheme);
     if (wavePreview) wavePreview.setTheme(currentTheme);
+  }
+
+  window.__oneraApplyTheme = function (theme) {
+    applyTheme(theme, true, true);
+  };
+
+  function hasNativeFs() {
+    return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function");
+  }
+
+  function getDocFsEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function syncFsBtn() {
+    var fsBtn = $("fs_toggle_btn");
+    if (fsBtn) {
+      fsBtn.textContent = isWindowFS ? "✕" : "⛶";
+      fsBtn.title = isWindowFS ? "Exit Full Screen (Esc)" : "Toggle Full Screen";
+      fsBtn.classList.toggle("is-active", isWindowFS);
+    }
+  }
+
+  function toggleWindowFS() {
+    isWindowFS = !isWindowFS;
+    syncFsBtn();
+    if (hasNativeFs()) {
+      try { window.pywebview.api.set_fullscreen(isWindowFS); } catch (e) {}
+      return;
+    }
+    var docEl = document.documentElement;
+    if (isWindowFS) {
+      var reqFn = docEl && (docEl.requestFullscreen || docEl.webkitRequestFullscreen);
+      if (!getDocFsEl() && reqFn) {
+        try {
+          var p = reqFn.call(docEl);
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {}
+      }
+    } else {
+      var exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (getDocFsEl() && exitFn) {
+        try {
+          var pe = exitFn.call(document);
+          if (pe && typeof pe.catch === "function") pe.catch(function () {});
+        } catch (e) {}
+      }
+    }
   }
 
   function syncSliderTrack(sl) {
@@ -689,6 +747,25 @@
     $("theme_toggle_btn").addEventListener("click", function () {
       var nextIdx = (THEME_ORDER.indexOf(currentTheme) + 1) % THEME_ORDER.length;
       applyTheme(THEME_ORDER[nextIdx], true);
+    });
+
+    if ($("fs_toggle_btn")) {
+      $("fs_toggle_btn").addEventListener("click", toggleWindowFS);
+    }
+    var onDocFsChange = function () {
+      if (!hasNativeFs()) {
+        isWindowFS = Boolean(getDocFsEl());
+        syncFsBtn();
+      }
+    };
+    document.addEventListener("fullscreenchange", onDocFsChange);
+    document.addEventListener("webkitfullscreenchange", onDocFsChange);
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && isWindowFS && hasNativeFs()) {
+        isWindowFS = false;
+        syncFsBtn();
+        try { window.pywebview.api.set_fullscreen(false); } catch (err) {}
+      }
     });
 
     $("toggle_about_btn").addEventListener("click", function () {

@@ -55,7 +55,7 @@ def get_local_version() -> str:
 
 APP_VERSION = get_local_version()
 
-app = FastAPI(title="Onera Demo Data Generator", version=APP_VERSION)
+app = FastAPI(title="Onera EEG Data Generator", version=APP_VERSION)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _jobs_lock = threading.Lock()
@@ -376,11 +376,13 @@ def _open_folder_dialog_subprocess(initial_dir: str) -> dict[str, Any]:
         elif candidate.parent.exists():
             init_arg = str(candidate.parent)
     try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         proc = subprocess.run(
             [sys.executable, "-c", script, init_arg],
             capture_output=True,
             text=True,
             timeout=120,
+            creationflags=creationflags,
         )
         if proc.returncode != 0:
             return {"supported": False, "cancelled": False, "path": None}

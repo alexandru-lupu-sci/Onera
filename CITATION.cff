@@ -8,15 +8,15 @@ authors:
     orcid: "https://orcid.org/0009-0005-3320-7467"
     affiliation: "University of Fribourg, Switzerland"
 abstract: >-
-  Onera is an interactive Python (Marimo) suite for sleep EEG and
-  polysomnography (PSG) staging and analysis, combining two complementary
+  Onera is an interactive Python desktop and HTML5 suite for sleep EEG and
+  polysomnography (PSG) staging and analysis, combining three complementary
   applications: Onera_SleepScorer.py for automated sleep staging with human-in-the-process through interactive hypnogram triage with pre-filtered waveform,
   multi-electrode soft-voting consensus, 
-  inspection, and .Markers/.txt export; and Onera_PreAwakening.py for
+  inspection, and .Markers/.txt export; Onera_PreAwakening.py for
   whole-night sleep macro-architecture and targeted pre-awakening EEG analysis
   including buffer-padded FIR filtering, automated artifact rejection, Welch
   PSD bandpower, scalp topographies, power-domain STFT spectrograms, and master
-  CSV export.
+  CSV export; and generate_demo_data.py for synthetic PSG/EEG dataset generation.
 keywords:
   - sleep
   - EEG

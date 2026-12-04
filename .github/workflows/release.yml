@@ -62,20 +62,21 @@ jobs:
 
           # Verify essential release files are present
           for req in \
+            apps/Onera_Hub.py \
             apps/Onera_SleepScorer.py \
             apps/Onera_PreAwakening.py \
+            onera_hub/__init__.py \
+            onera_hub/backend.py \
+            onera_hub/manager.py \
+            onera_hub/shortcuts.py \
+            onera_hub/static/index.html \
+            onera_hub/static/style.css \
+            onera_hub/static/app.js \
             onera_scorer/backend.py \
             onera_preawakening/backend.py \
-            Windows/Start_SleepScorer.bat \
-            Windows/Start_PreAwakening.bat \
-            Windows/Generate_Demo_Data.bat \
-            Windows/Update_Onera.bat \
-            Windows/Create_Desktop_Shortcuts.bat \
-            macOS/Start_SleepScorer.command \
-            macOS/Start_PreAwakening.command \
-            macOS/Generate_Demo_Data.command \
-            macOS/Update_Onera.command \
-            macOS/Create_Desktop_Shortcuts.command \
+            onera_demo/backend.py \
+            Windows/Onera.bat \
+            macOS/Onera.command \
             assets/onera_icon.ico \
             scripts/update_onera.py \
             scripts/generate_demo_data.py \

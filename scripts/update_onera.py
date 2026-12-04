@@ -11,6 +11,8 @@ preserves executable bits on macOS .command launchers, and finishes with
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+import hashlib
 import json
 import os
 import re
@@ -32,6 +34,7 @@ except ImportError:  # pragma: no cover - fallback for Python <3.11
 
 REPO = "alexandru-lupu-sci/Onera"
 API_LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_URL = f"https://github.com/{REPO}/releases"
 BRANCH_ZIP_URL = f"https://github.com/{REPO}/archive/refs/heads/{{branch}}.zip"
 APP_DIR = Path(__file__).resolve().parent.parent
 
@@ -49,7 +52,12 @@ PRESERVED_NAMES = frozenset(
         ".pytest_cache",
     }
 )
-RUNNING_APP_MARKERS = ("Onera_SleepScorer.py", "Onera_PreAwakening.py")
+RUNNING_APP_MARKERS = (
+    "Onera_Hub.py",
+    "Onera_SleepScorer.py",
+    "Onera_PreAwakening.py",
+    "generate_demo_data.py",
+)
 EXECUTABLE_SUFFIXES = (".command", ".sh")
 
 
@@ -126,7 +134,7 @@ def read_local_version(project_dir: Path = APP_DIR) -> str:
 def _detect_running_onera_windows(exclude_pids: set[int]) -> list[str]:
     ps_cmd = (
         "Get-CimInstance Win32_Process | "
-        "Where-Object { $_.CommandLine -and ($_.CommandLine -match 'Onera_SleepScorer\\.py|Onera_PreAwakening\\.py') } | "
+        "Where-Object { $_.CommandLine -and ($_.CommandLine -match 'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py|generate_demo_data\\.py') } | "
         "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
     )
     try:
@@ -385,15 +393,15 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
     except PermissionError as exc:
         raise UpdaterError(
             f"Could not overwrite a locked file ({exc.filename or exc}).\n"
-            "Please close Onera (including any open SleepScorer/PreAwakening windows) "
-            "and run Windows/Update_Onera.bat (Windows) or macOS/Update_Onera.command (macOS) again."
+            "Please close Onera (including any open SleepScorer, PreAwakening, or EEG Data Generator windows) "
+            "and try updating again."
         ) from exc
     except OSError as exc:
         if getattr(exc, "winerror", None) in (5, 32, 33):
             raise UpdaterError(
                 f"A file is currently in use ({exc.filename or exc}).\n"
-                "Please close Onera (including any open SleepScorer/PreAwakening windows) "
-                "and run Windows/Update_Onera.bat (Windows) or macOS/Update_Onera.command (macOS) again."
+                "Please close Onera (including any open SleepScorer, PreAwakening, or EEG Data Generator windows) "
+                "and try updating again."
             ) from exc
         raise UpdaterError(f"Failed while updating files: {exc}") from exc
 
@@ -432,16 +440,176 @@ def run_uv_sync(project_dir: Path = APP_DIR) -> None:
     if not uv_bin:
         raise UpdaterError(
             "Could not find `uv` to sync dependencies. Please relaunch via "
-            "Windows/Update_Onera.bat (Windows) or macOS/Update_Onera.command (macOS)."
+            "Windows/Onera.bat (Windows) or macOS/Onera.command (macOS)."
         )
 
     print("\nSyncing Python environment with uv sync...", flush=True)
     proc = subprocess.run([uv_bin, "sync"], cwd=str(project_dir), check=False)
     if proc.returncode != 0:
         raise UpdaterError(
-            "uv sync failed. If Onera is still open, close it completely and run "
-            "Windows/Update_Onera.bat (Windows) or macOS/Update_Onera.command (macOS) again."
+            "uv sync failed. If Onera is still open, close it completely and relaunch "
+            "Windows/Onera.bat (Windows) or macOS/Onera.command (macOS)."
         )
+
+
+def _hash_file(path: Path) -> str | None:
+    """Return the SHA-256 hex digest of *path*, or None if missing."""
+    if not path.is_file():
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_for_update(project_dir: Path = APP_DIR, timeout: float = 3.0) -> dict[str, Any]:
+    """Check GitHub for the latest Onera release without raising on network errors."""
+    current_version = read_local_version(project_dir)
+    base: dict[str, Any] = {
+        "status": "offline",
+        "available": False,
+        "current_version": current_version,
+        "latest_version": None,
+        "release_url": RELEASES_URL,
+        "release_name": None,
+        "download_url": None,
+        "asset_label": None,
+        "error": None,
+    }
+    try:
+        release = fetch_latest_release(current_version, timeout=timeout)
+    except UpdaterError as exc:
+        base["error"] = str(exc)
+        return base
+    except Exception as exc:
+        base["error"] = str(exc)
+        return base
+
+    if release is None:
+        base["status"] = "no_release"
+        base["download_url"] = BRANCH_ZIP_URL.format(branch="main")
+        base["asset_label"] = "main.zip"
+        return base
+
+    latest_version = normalize_version(str(release.get("tag_name") or ""))
+    if not latest_version:
+        base["error"] = "Latest GitHub Release is missing a valid version tag."
+        return base
+
+    html_url = str(release.get("html_url") or "")
+    if not html_url.startswith("https://github.com/"):
+        html_url = RELEASES_URL
+    release_name = release.get("name")
+    try:
+        download_url, asset_label = select_release_zip_url(release)
+    except UpdaterError as exc:
+        base["error"] = str(exc)
+        base["latest_version"] = latest_version
+        base["release_url"] = html_url
+        return base
+
+    available = is_newer_version(latest_version, current_version)
+    return {
+        "status": "update_available" if available else "up_to_date",
+        "available": available,
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "release_url": html_url,
+        "release_name": str(release_name) if isinstance(release_name, str) and release_name.strip() else None,
+        "download_url": download_url,
+        "asset_label": asset_label,
+        "error": None,
+    }
+
+
+def download_and_apply_update(
+    project_dir: Path = APP_DIR,
+    branch: str = "",
+    force: bool = False,
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    """Download the latest release (or branch) ZIP and apply it in place.
+
+    Strictly preserves `.venv`, `.git`, `.onera_sessions`, `demo_data`, and
+    user folders. Returns metadata including `deps_changed` so a caller like
+    Onera Hub can run `uv sync` outside the active `.venv` process if needed.
+    """
+    def _report(pct: float, msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(pct, msg)
+
+    old_version = read_local_version(project_dir)
+    release_url = RELEASES_URL
+    target_label = ""
+    download_url = ""
+    asset_label = ""
+
+    _report(0.15, "Checking GitHub for the latest Onera release...")
+    if branch.strip():
+        clean_branch = branch.strip()
+        target_label = f"branch '{clean_branch}'"
+        download_url = BRANCH_ZIP_URL.format(branch=clean_branch)
+        asset_label = f"{clean_branch}.zip"
+    else:
+        release = fetch_latest_release(old_version, timeout=15.0)
+        if release is None:
+            target_label = "branch 'main'"
+            download_url = BRANCH_ZIP_URL.format(branch="main")
+            asset_label = "main.zip"
+        else:
+            latest_version = normalize_version(str(release.get("tag_name") or ""))
+            if not latest_version:
+                raise UpdaterError("Latest GitHub Release is missing a valid version tag.")
+            html_url = str(release.get("html_url") or "")
+            if html_url.startswith("https://github.com/"):
+                release_url = html_url
+            download_url, asset_label = select_release_zip_url(release)
+            target_label = f"v{latest_version}"
+            if not force and not is_newer_version(latest_version, old_version):
+                return {
+                    "old_version": old_version,
+                    "new_version": old_version,
+                    "updated_files": 0,
+                    "deps_changed": False,
+                    "target_label": target_label,
+                    "release_url": release_url,
+                    "already_up_to_date": True,
+                }
+
+    before_pyproject = _hash_file(project_dir / "pyproject.toml")
+    before_uv_lock = _hash_file(project_dir / "uv.lock")
+
+    with tempfile.TemporaryDirectory(prefix="onera_update_") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        archive_path = tmp_dir / "onera_release.zip"
+        extract_dir = tmp_dir / "extracted"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        _report(0.35, f"Downloading {target_label} ({asset_label})...")
+        download_archive(download_url, archive_path, old_version, timeout=60.0)
+
+        _report(0.62, "Extracting archive...")
+        source_root = safe_extract_zip(archive_path, extract_dir)
+
+        _report(0.80, "Updating Onera files (preserving .venv, sessions & data)...")
+        updated_files = apply_update_from_dir(source_root, project_dir)
+
+    _report(0.90, "Checking dependency manifest...")
+    after_pyproject = _hash_file(project_dir / "pyproject.toml")
+    after_uv_lock = _hash_file(project_dir / "uv.lock")
+    deps_changed = (before_pyproject != after_pyproject) or (before_uv_lock != after_uv_lock)
+    new_version = read_local_version(project_dir)
+
+    return {
+        "old_version": old_version,
+        "new_version": new_version,
+        "updated_files": updated_files,
+        "deps_changed": deps_changed,
+        "target_label": target_label,
+        "release_url": release_url,
+        "already_up_to_date": False,
+    }
 
 
 def prompt_yes_no(question: str) -> bool:
@@ -463,8 +631,7 @@ def run_updater(args: argparse.Namespace) -> int:
         running_list = ", ".join(running)
         raise UpdaterError(
             f"Onera appears to be currently running ({running_list}).\n"
-            "Please close Onera (including its terminal window), then run "
-            "Windows/Update_Onera.bat (Windows) or macOS/Update_Onera.command (macOS) again."
+            "Please close Onera, or use the Update Now button inside the Onera Hub."
         )
 
     target_label: str

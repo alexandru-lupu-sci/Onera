@@ -11,6 +11,7 @@ dependencies = [
     "numpy>=2.4.6",
     "pandas>=3.1.1",
     "python-multipart>=0.0.20",
+    "pywebview>=5.4",
     "scipy>=1.17.1",
     "uvicorn>=0.34.0",
     "yasa>=0.8.1",
