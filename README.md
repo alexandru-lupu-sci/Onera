@@ -1,9 +1,9 @@
 # Onera: Interactive Sleep EEG Analysis Suite
 
-**Onera** is an interactive Python suite for sleep EEG and polysomnography (PSG) staging and analysis. It combines a standalone local web application (`FastAPI` + HTML5 Canvas) for sleep scoring and a [Marimo](https://marimo.io/) dashboard for targeted pre-awakening brain-state analysis:
+**Onera** is an interactive Python suite for sleep EEG and polysomnography (PSG) staging and analysis. It provides two standalone local web applications (`FastAPI` + HTML5 Canvas) for sleep scoring and targeted pre-awakening brain-state analysis:
 
 - **`Onera_SleepScorer.py`** — Standalone whole-night automated (YASA), manual, and two-scorer consensus sleep staging across major EEG/PSG formats (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.set`, `.gdf`), featuring persistent zero-flash canvases, native Full-Screen mode, Light / Night / Dark (OLED) themes, tile-cached native-rate waveforms, session resuming, and multi-format export.
-- **`Onera_PreAwakening.py`** — Whole-night sleep macro-architecture and targeted pre-awakening EEG analysis with recursive recording discovery and a searchable **Recording** selector, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, power-domain STFT spectrograms, and master `.csv` export.
+- **`Onera_PreAwakening.py`** — Standalone whole-night sleep macro-architecture and targeted pre-awakening EEG analysis workspace with Light / Night / Dark (OLED) themes, recursive recording discovery and a searchable **Recording** selector, interactive HTML5 `<canvas>` hypnogram, PSD, timeline scrubber, and power-domain STFT spectrograms, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, and master `.csv` export.
 
 > **Looking for signal-processing parameters, scoring consensus math, or file-format schemas?** See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the complete technical reference.
 
@@ -14,7 +14,7 @@
 Onera runs locally on **Windows** and **macOS** via organized double-click launchers:
 
 1. **Download & Extract:** Click **Releases** (right sidebar on GitHub), download the latest **`Onera-vX.Y.Z.zip`**, and extract it anywhere you like (e.g., `Documents/Onera`).
-2. **Double-Click to Launch:** Open the **`Windows/`** or **`macOS/`** folder inside `Onera` and double-click **`Start_SleepScorer`** or **`Start_PreAwakening`** (opens directly in clean dashboard mode).
+2. **Double-Click to Launch:** Open the **`Windows/`** or **`macOS/`** folder inside `Onera` and double-click **`Start_SleepScorer`** or **`Start_PreAwakening`** (opens directly in your browser).
    - On the first launch, Onera automatically installs [`uv`](https://docs.astral.sh/uv/) and sets up its isolated Python environment (~1–2 minutes); subsequent launches open in seconds.
    - **Windows first launch:** Windows may show an "Unknown publisher / Unrecognized app" prompt for downloaded scripts — either right-click the downloaded `.zip` → **Properties** → check **Unblock** before extracting, or simply click **Run** once on the first launcher.
    - **macOS first launch:** If macOS Gatekeeper prompts on first run, **right-click → Open** on the `.command` file (or go to **System Settings → Privacy & Security → Open Anyway**).
@@ -26,13 +26,14 @@ Onera runs locally on **Windows** and **macOS** via organized double-click launc
 
 ```text
 Onera/
-├── Windows/       # Double-click .bat launchers, Desktop shortcut creator, & updater
-├── macOS/         # Double-click .command launchers & updater
-├── apps/          # Onera_SleepScorer.py & Onera_PreAwakening.py
-├── scripts/       # generate_demo_data.py & update_onera.py
-├── onera_scorer/  # SleepScorer FastAPI backend & canvas UI
-├── assets/        # Onera application & shortcut icon (onera_icon.ico)
-└── docs/          # METHODOLOGY.md
+├── Windows/             # Double-click .bat launchers, Desktop shortcut creator, & updater
+├── macOS/               # Double-click .command launchers & updater
+├── apps/                # Onera_SleepScorer.py & Onera_PreAwakening.py
+├── scripts/             # generate_demo_data.py & update_onera.py
+├── onera_scorer/        # SleepScorer FastAPI backend & canvas UI
+├── onera_preawakening/  # PreAwakening FastAPI backend & HTML5 canvas UI
+├── assets/              # Onera application & shortcut icon (onera_icon.ico)
+└── docs/                # METHODOLOGY.md
 ```
 
 <details>
@@ -62,11 +63,8 @@ uv sync
 # Sleep Scorer (Standalone Web App)
 uv run python apps/Onera_SleepScorer.py
 
-# Pre-Awakening Analysis (Clean Dashboard Mode)
-uv run marimo run apps/Onera_PreAwakening.py
-
-# Pre-Awakening Analysis (Interactive Code Edit Mode — press Ctrl + . to toggle App View)
-uv run marimo edit apps/Onera_PreAwakening.py
+# Pre-Awakening Analysis (Standalone Web App)
+uv run python apps/Onera_PreAwakening.py
 ```
 
 #### 4. Update via Git
@@ -105,6 +103,7 @@ uv sync
 
 ### Core Features & Methodology
 
+- **Standalone HTML5 Workspace & Theme Support:** Runs locally via `FastAPI` + `Uvicorn` with Light / Night / Dark (OLED) themes, SSE progress tracking, auto-exit on browser tab close, interactive HTML5 `<canvas>` plots (with PNG export), and sortable/searchable tables.
 - **Flexible Recording Discovery & Whole-Night Macro-Statistics:** Recursively discovers `.Markers`/`.vmrk` and raw BrainVision `.vhdr` files across arbitrary filenames and folder structures (flat, per-participant, or BIDS) in a single searchable **Recording** dropdown, automatically pairing markers with raw EEG, aligning whole-night **AASM** or **R&K** hypnograms to 24-hour clock time, computing clinical sleep metrics via `YASA`, and extracting pre-awakening stage sequences and trigger latencies.
 - **Fast Buffer-Padded Composite FIR Pre-Processing:** Classifies channels (`EEG`, `EOG`, `EMG`, `ECG`, `Misc`), supports bad-channel exclusion and direct EEG re-referencing, caches buffered ($\pm 20\text{ s}$) raw awakening windows in RAM so filter adjustments skip disk I/O, and applies precomputed composite zero-phase FIR bandpass ($0.3\text{–}45\text{ Hz}$ EEG/EOG; $10\text{–}90\text{ Hz}$ EMG) + harmonic notch kernels via multi-threaded overlap-add FFT convolution, verified with before/after PSD plots.
 - **Instant Threshold-Driven Artifact Rejection:** Precomputes per-epoch metrics and multi-threaded Welch PSDs once per awakening so adjusting flatline, peak-to-peak amplitude, fast voltage step ($\mu\text{V/ms}$), or chin EMG burst sliders updates diagnostics, retention rates, and top artifact-triggering channels instantaneously without re-running FFTs.

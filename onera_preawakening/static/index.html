@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Onera PreAwakening</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Centered Hero Header -->
+    <header id="app_header" class="onera-card app-header">
+      <div class="header-top-grid">
+        <button type="button" id="update_available_pill" class="update-pill hidden" title="A newer release of Onera is available">
+          <span class="update-pill-dot" aria-hidden="true"></span>
+          <span id="update_pill_label">Update available</span>
+        </button>
+        <div class="header-brand">
+          <h1 class="app-title">Onera PreAwakening</h1>
+          <div class="app-byline">
+            Alexandru Lupu ·
+            <a href="https://github.com/alexandru-lupu-sci" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="toggle_about_btn" class="btn">About</button>
+          <button type="button" id="theme_toggle_btn" class="btn" title="Theme: Light · Click for Night">🌑 Night</button>
+        </div>
+      </div>
+
+      <div id="header_features" class="about-panel hidden">
+        <p class="about-lead">
+          Local whole-night sleep architecture and targeted pre-awakening EEG analysis workstation built with FastAPI, MNE-Python, YASA, and HTML5 Canvas.
+        </p>
+        <div class="about-grid">
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Smart Discovery &amp; Staging</span>
+            </div>
+            <p>Recursively pairs <code>.Markers</code> / <code>.vmrk</code> scorings with raw BrainVision <code>.vhdr</code> headers, aligns cropped timelines, and computes YASA sleep macro-statistics.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Buffer-Padded FIR &amp; Cache</span>
+            </div>
+            <p>Caches <code>±20 s</code> buffered windows in RAM and applies composite zero-phase bandpass + harmonic notch FIR filtering via multi-threaded overlap-add FFT.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Instant Artifact &amp; PSD</span>
+            </div>
+            <p>Precomputes per-epoch metrics and 4 s Welch PSDs once so threshold sliders, Absolute/Relative %, and Mean/Median switching update in milliseconds.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Topomaps, STFT &amp; Export</span>
+            </div>
+            <p>Whole-window, interactive sliding-window, and split-screen pre/post topographies, power-domain STFT spectrograms, and master <code>.csv</code> / <code>.xlsx</code> export.</p>
+          </div>
+        </div>
+        <div class="about-footer">
+          <span id="about_version_pill" class="about-pill hidden"></span>
+          <span class="about-pill">100% Local &amp; Private</span>
+          <span class="about-pill">Light · Night · Dark OLED themes</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sticky Section Navigation & Awakening Quick Switcher -->
+    <nav id="sticky_nav" class="sticky-nav-bar hidden" aria-label="Section navigation">
+      <div class="nav-pills-wrap">
+        <a href="#import_section" class="nav-pill-link">Import</a>
+        <a href="#stages_section" class="nav-pill-link">Stages</a>
+        <a href="#hypno_section" class="nav-pill-link">Hypnogram</a>
+        <a href="#preprocess_section" class="nav-pill-link">Pre-Processing</a>
+        <a href="#artifacts_section" class="nav-pill-link is-disabled" data-requires-prep="1">Artifacts</a>
+        <a href="#spectral_section" class="nav-pill-link is-disabled" data-requires-prep="1">Spectral PSD</a>
+        <a href="#topomap_section" class="nav-pill-link is-disabled" data-requires-prep="1">Topomaps</a>
+        <a href="#spectrogram_section" class="nav-pill-link is-disabled" data-requires-prep="1">Spectrogram</a>
+        <a href="#export_section" class="nav-pill-link is-disabled" data-requires-prep="1">Master Export</a>
+      </div>
+      <div id="nav_awake_wrap" class="nav-awake-switcher hidden">
+        <span class="nav-awake-lbl">Active:</span>
+        <button type="button" id="nav_prev_awake_btn" class="btn btn-sm" title="Previous awakening">◀</button>
+        <select id="nav_awake_select" class="select-input" style="width:auto;min-width:136px;height:26px;font-size:12px;"></select>
+        <button type="button" id="nav_next_awake_btn" class="btn btn-sm" title="Next awakening">▶</button>
+      </div>
+    </nav>
+
+    <!-- Section 1: Import & Targeting -->
+    <section id="import_section" class="onera-card section-card">
+      <div class="section-header">
+        <h2>1. Import &amp; Targeting</h2>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="import">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="form-grid-paths">
+          <div class="field grow">
+            <label class="field-label" for="data_dir_input">📂 Raw Data Path (.vhdr, .vmrk, .eeg):</label>
+            <input id="data_dir_input" type="text" class="text-input" value="" placeholder="C:\path\to\raw_eeg_data" />
+          </div>
+          <div class="field grow">
+            <label class="field-label" for="markers_dir_input">📂 Markers Path (.Markers / .vmrk):</label>
+            <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
+          </div>
+          <button type="button" id="scan_dirs_btn" class="btn btn-sky">Scan &amp; Load Directories</button>
+        </div>
+
+        <div id="scan_callout" class="onera-callout is-info">
+          Verify your Raw Data and Markers paths above, then click <strong>Scan &amp; Load Directories</strong> to begin.
+        </div>
+
+        <div id="recording_selector_row" class="recording-selector-grid hidden">
+          <div class="field">
+            <span class="field-label">Select Recording:</span>
+            <div id="rec_combobox" class="onera-combobox"></div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="fs_input">Marker Sampling Rate (Hz):</label>
+            <input id="fs_input" type="number" class="text-input" min="50" max="10000" step="1" value="500" />
+          </div>
+        </div>
+
+        <div id="recording_meta_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
+          <div id="recording_meta_pills" class="meta-pills-row"></div>
+          <div id="recording_marker_pills" class="meta-pills-row"></div>
+        </div>
+
+        <div id="fs_mismatch_callout" class="onera-callout is-warn hidden"></div>
+        <div id="vhdr_missing_callout" class="onera-callout is-warn hidden"></div>
+
+        <div id="targeting_panel" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <hr class="group-divider" />
+          <div class="targeting-grid">
+            <div class="field">
+              <label class="field-label" for="awake_marker_select">Select Awakening Marker:</label>
+              <select id="awake_marker_select" class="select-input"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="window_size_input">Pre-Awakening Window (Minutes):</label>
+              <input id="window_size_input" type="number" class="text-input" min="0.5" max="180" step="1" value="10" />
+            </div>
+            <div class="field">
+              <span class="field-label">Experimental Event / Stimulation Markers (Optional):</span>
+              <div id="event_markers_ms" class="onera-multiselect"></div>
+            </div>
+          </div>
+          <div class="wake-align-row">
+            <label class="check-label" title="Shift each awakening marker to the closest scored Wake (W) onset so manual button delays don't contaminate or truncate the pre-awakening window">
+              <input type="checkbox" id="snap_to_wake_chk" />
+              Align awakening marker to nearest Wake (W) onset
+            </label>
+            <span id="snap_wake_tol_wrap" class="wake-tol-wrap">
+              <span class="field-label">Search window ±</span>
+              <input id="snap_wake_tol_input" type="number" class="text-input wake-tol-input" min="10" max="300" step="5" value="60" />
+              <span class="field-label">sec</span>
+            </span>
+            <span id="snap_wake_status_pill" class="meta-pill hidden"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Pre-Awakening Sleep Stages -->
+    <section id="stages_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>2. Pre-Awakening Sleep Stages</h2>
+        <div class="section-header-actions">
+          <button type="button" id="download_stages_csv_btn" class="btn btn-sm">⬇ CSV</button>
+          <button type="button" id="download_stages_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="stages">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div id="stages_summary_pills" class="meta-pills-row"></div>
+        <div id="stages_empty_callout" class="onera-callout is-warn hidden">
+          No awakenings detected for the selected awakening marker.
+        </div>
+        <div id="stages_table_wrap"></div>
+      </div>
+    </section>
+
+    <!-- Section 3: Whole-Night Architecture (Hypnogram & YASA Macro-Statistics) -->
+    <section id="hypno_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>3. Whole-Night Architecture (Hypnogram &amp; YASA Statistics)</h2>
+        <div class="section-header-actions">
+          <button type="button" id="hypno_reset_visuals_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed visual markers">↺ Reset Visuals</button>
+          <button type="button" id="hypno_reset_btn" class="btn btn-sm" title="Reset hypnogram zoom to full night">Full Night</button>
+          <button type="button" id="hypno_save_png_btn" class="btn btn-sm">Save PNG</button>
+          <button type="button" id="download_stats_csv_btn" class="btn btn-sm">⬇ Stats CSV</button>
+          <button type="button" id="download_stats_xlsx_btn" class="btn btn-sm">⬇ Stats XLSX</button>
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="hypno">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="field">
+          <span class="field-label">📍 Markers Displayed on Hypnogram:</span>
+          <div id="hypno_markers_ms" class="onera-multiselect"></div>
+        </div>
+
+        <div id="hypno_empty_callout" class="onera-callout is-warn hidden">
+          No sleep stage annotations found to plot hypnogram.
+        </div>
+
+        <div id="hypno_plot_card" class="plot-card">
+          <div class="plot-card-head">
+            <span id="hypno_plot_title" class="plot-card-title">Whole-Night Hypnogram</span>
+            <div id="hypno_legend" class="plot-legend-row"></div>
+          </div>
+          <div class="canvas-wrap h-hypno">
+            <canvas id="hypno_canvas"></canvas>
+            <div id="hypno_tooltip" class="plot-tooltip"></div>
+            <div id="hypno_marker_actions" class="marker-hover-actions hidden"></div>
+            <div id="hypno_rename_popover" class="marker-rename-popover hidden"></div>
+          </div>
+        </div>
+
+        <div id="yasa_stats_block" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <h3 class="sub-heading">Whole-Night Sleep Macro-Architecture (YASA)</h3>
+            <button type="button" id="toggle_defs_btn" class="btn btn-sm">▸ Clinical Metric Definitions</button>
+          </div>
+          <div id="yasa_defs_panel" class="onera-callout hidden">
+            <ul class="defs-list">
+              <li><strong>TIB (Time in Bed):</strong> Total duration (minutes) from recording start to end.</li>
+              <li><strong>SPT (Sleep Period Time):</strong> Duration (minutes) from the first to the last epoch of sleep.</li>
+              <li><strong>WASO (Wake After Sleep Onset):</strong> Total time (minutes) spent awake after initially falling asleep.</li>
+              <li><strong>TST (Total Sleep Time):</strong> Total time (minutes) actually spent asleep.</li>
+              <li><strong>SE (Sleep Efficiency):</strong> Percentage of Time in Bed spent asleep (<code>TST / TIB</code>; normal ≥ 85%).</li>
+              <li><strong>SME (Sleep Maintenance Efficiency):</strong> Percentage of Sleep Period Time spent asleep (<code>TST / SPT</code>; normal ≥ 85–90%).</li>
+              <li><strong>SFI (Sleep Fragmentation Index):</strong> Awakenings and shifts to N1 per hour of TST (typical &lt; 5).</li>
+              <li><strong>SOL / SOL_5min:</strong> Minutes to first sleep epoch / first 5 continuous minutes of sleep (normal 10–20 min).</li>
+            </ul>
+          </div>
+          <div id="yasa_kpi_grid" class="kpi-grid"></div>
+          <div id="yasa_stats_table_wrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Signal Pre-Processing -->
+    <section id="preprocess_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>4. Signal Pre-Processing</h2>
+          <span id="prep_collapsed_status" class="meta-pill is-sage hidden"></span>
+        </div>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="preprocess">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="preprocess-grid">
+          <div class="field">
+            <span class="field-label">EEG Reference Channels (blank = native ref):</span>
+            <div id="ref_channels_ms" class="onera-multiselect"></div>
+          </div>
+          <div class="field">
+            <span class="field-label">Exclude Bad / Detached Channels (optional):</span>
+            <div id="bad_channels_ms" class="onera-multiselect"></div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="l_freq_input">High-Pass (Hz):</label>
+            <input id="l_freq_input" type="number" class="text-input" min="0" max="50" step="0.1" value="0.3" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="h_freq_input">Low-Pass (Hz):</label>
+            <input id="h_freq_input" type="number" class="text-input" min="1" max="500" step="1" value="45" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="notch_freq_input">Notch (Hz, 0=off):</label>
+            <input id="notch_freq_input" type="number" class="text-input" min="0" max="200" step="10" value="50" />
+          </div>
+        </div>
+
+        <div class="form-row" style="align-items:center;">
+          <button type="button" id="run_preprocess_btn" class="btn btn-sage">▶ Run Signal Pre-Processing</button>
+          <span id="prep_stale_badge" class="meta-pill is-amber hidden">Targeting parameters changed — re-run pre-processing to update</span>
+        </div>
+
+        <div id="prep_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+            <span id="prep_progress_title">Running Signal Pre-Processing</span>
+            <span id="prep_progress_pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="prep_progress_fill" class="progress-fill"></div>
+          </div>
+          <div id="prep_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+        </div>
+
+        <div id="prep_error_callout" class="onera-callout is-danger hidden"></div>
+        <div id="prep_summary_callout" class="onera-callout is-success hidden"></div>
+
+        <div id="filter_val_grid" class="dual-plot-grid hidden">
+          <div class="plot-card">
+            <div class="plot-card-head">
+              <span class="plot-card-title">Cortical EEG PSD — BEFORE Filters (Re-referenced Raw)</span>
+              <button type="button" id="save_psd_raw_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+            <div class="canvas-wrap h-psd">
+              <canvas id="psd_raw_canvas"></canvas>
+              <div id="psd_raw_tooltip" class="plot-tooltip"></div>
+            </div>
+          </div>
+          <div class="plot-card">
+            <div class="plot-card-head">
+              <span class="plot-card-title">Cortical EEG PSD — AFTER Filters</span>
+              <button type="button" id="save_psd_filt_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+            <div class="canvas-wrap h-psd">
+              <canvas id="psd_filt_canvas"></canvas>
+              <div id="psd_filt_tooltip" class="plot-tooltip"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Automated Artifact Rejection -->
+    <section id="artifacts_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>5. Automated Artifact Rejection</h2>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="artifacts">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="artifacts-top-grid">
+          <div class="field">
+            <label class="field-label" for="awake_select">Select Awakening to Analyze:</label>
+            <select id="awake_select" class="select-input"></select>
+          </div>
+          <div class="slider-card">
+            <div class="slider-head">
+              <span class="field-label">Epoch Length (Seconds)</span>
+              <span id="epoch_len_val" class="slider-val">4 s</span>
+            </div>
+            <div class="slider-wrap">
+              <input id="epoch_len_slider" type="range" min="2" max="30" step="1" value="4" />
+            </div>
+          </div>
+        </div>
+
+        <div class="artifacts-sliders-grid">
+          <div class="slider-card">
+            <div class="slider-head">
+              <span class="field-label">Max High-Freq EMG PTP (µV)</span>
+              <span id="emg_val" class="slider-val">100 µV</span>
+            </div>
+            <div class="slider-wrap">
+              <input id="emg_slider" type="range" min="20" max="300" step="10" value="100" />
+            </div>
+          </div>
+          <div class="slider-card">
+            <div class="slider-head">
+              <span class="field-label">Max Voltage Step (µV/ms)</span>
+              <span id="step_val" class="slider-val">50 µV/ms</span>
+            </div>
+            <div class="slider-wrap">
+              <input id="step_slider" type="range" min="10" max="100" step="5" value="50" />
+            </div>
+          </div>
+          <div class="slider-card">
+            <div class="slider-head">
+              <span class="field-label">Max EEG Amplitude PTP (µV)</span>
+              <span id="ptp_val" class="slider-val">400 µV</span>
+            </div>
+            <div class="slider-wrap">
+              <input id="ptp_slider" type="range" min="100" max="1000" step="25" value="400" />
+            </div>
+          </div>
+          <div class="slider-card">
+            <div class="slider-head">
+              <span class="field-label">Min EEG Flatline (µV)</span>
+              <span id="flat_val" class="slider-val">0.5 µV</span>
+            </div>
+            <div class="slider-wrap">
+              <input id="flat_slider" type="range" min="0.1" max="2.0" step="0.1" value="0.5" />
+            </div>
+          </div>
+        </div>
+
+        <div id="artifact_diag_pills" class="meta-pills-row"></div>
+
+        <div class="artifacts-plots-grid">
+          <div class="plot-card">
+            <div class="plot-card-head">
+              <span class="plot-card-title">PSD BEFORE Rejection</span>
+              <button type="button" id="save_art_before_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+            <div class="canvas-wrap h-psd">
+              <canvas id="art_before_canvas"></canvas>
+              <div id="art_before_tooltip" class="plot-tooltip"></div>
+            </div>
+          </div>
+          <div class="plot-card">
+            <div class="plot-card-head">
+              <span class="plot-card-title">PSD AFTER Rejection</span>
+              <button type="button" id="save_art_after_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+            <div class="canvas-wrap h-psd">
+              <canvas id="art_after_canvas"></canvas>
+              <div id="art_after_tooltip" class="plot-tooltip"></div>
+            </div>
+          </div>
+          <div class="plot-card">
+            <div class="plot-card-head">
+              <span id="art_bar_title" class="plot-card-title">Rejection Summary</span>
+              <button type="button" id="save_art_bar_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+            <div class="canvas-wrap h-psd">
+              <canvas id="art_bar_canvas"></canvas>
+              <div id="art_bar_tooltip" class="plot-tooltip"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 6: Spectral Power (PSD) Analysis -->
+    <section id="spectral_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>6. Spectral Power (PSD) Analysis</h2>
+        <div class="section-header-actions">
+          <button type="button" id="download_bp_csv_btn" class="btn btn-sm">⬇ CSV</button>
+          <button type="button" id="download_bp_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="spectral">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div id="spectral_meta_pills" class="meta-pills-row"></div>
+
+        <div class="spectral-split-layout">
+          <div class="spectral-table-col">
+            <div id="spectral_empty_callout" class="onera-callout is-warn hidden">
+              No clean epochs available. Adjust the artifact rejection criteria above to retain epochs.
+            </div>
+            <div id="spectral_table_wrap"></div>
+          </div>
+
+          <aside class="side-config-panel">
+            <div class="field">
+              <label class="field-label" for="band_preset_select">Frequency Band Preset:</label>
+              <select id="band_preset_select" class="select-input">
+                <option value="Clinical Sleep (SWA, Theta, Alpha, Spindles, Beta)">Clinical Sleep (SWA, Theta, Alpha, Spindles, Beta)</option>
+                <option value="Standard EEG (Delta, Theta, Alpha, Beta, Gamma)">Standard EEG (Delta, Theta, Alpha, Beta, Gamma)</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">Power Metric:</span>
+              <div id="power_norm_seg" class="segmented-ctrl is-fullwidth" role="group" aria-label="Power Metric">
+                <button type="button" class="segmented-btn is-active" data-val="Absolute (µV²)">Absolute (µV²)</button>
+                <button type="button" class="segmented-btn" data-val="Relative (%)">Relative (%)</button>
+              </div>
+            </div>
+            <div class="field">
+              <span class="field-label">Epoch Aggregation:</span>
+              <div id="psd_agg_seg" class="segmented-ctrl is-fullwidth" role="group" aria-label="Epoch Aggregation">
+                <button type="button" class="segmented-btn is-active" data-val="Mean across epochs">Mean</button>
+                <button type="button" class="segmented-btn" data-val="Median across epochs">Median</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div id="spectral_psd_card" class="plot-card">
+          <div class="plot-card-head">
+            <span id="spectral_psd_title" class="plot-card-title">Average Clean Power Spectral Density</span>
+            <div style="display:inline-flex;align-items:center;gap:8px;">
+              <button type="button" id="toggle_psd_bands_btn" class="btn btn-sm" title="Toggle colored frequency band shading">Clean PSD (Hide Bands)</button>
+              <button type="button" id="save_spectral_psd_png_btn" class="btn btn-sm">Save PNG</button>
+            </div>
+          </div>
+          <div class="canvas-wrap h-psd-tall">
+            <canvas id="spectral_psd_canvas"></canvas>
+            <div id="spectral_psd_tooltip" class="plot-tooltip"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 7: Scalp Topographies (Collapsed by default) -->
+    <section id="topomap_section" class="onera-card section-card is-collapsed hidden">
+      <div class="section-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>7. Scalp Topographies</h2>
+          <span class="section-collapsed-badge">Whole-Window &amp; Time-Resolved Topomaps</span>
+        </div>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="topomap">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▸ Expand</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="plot-card">
+          <div class="plot-card-head">
+            <span id="whole_topo_title" class="plot-card-title">Whole-Window Scalp Topography</span>
+            <button type="button" id="save_whole_topo_png_btn" class="btn btn-sm">Save PNG</button>
+          </div>
+          <div id="whole_topo_callout" class="onera-callout is-info hidden"></div>
+          <div id="whole_topo_canvas_wrap" class="canvas-wrap topo-canvas-wrap h-topo-single">
+            <canvas id="whole_topo_canvas"></canvas>
+            <div id="whole_topo_tooltip" class="plot-tooltip"></div>
+          </div>
+        </div>
+
+        <hr class="group-divider" />
+        <h3 class="sub-heading">Interactive Time-Resolved Scalp Topography</h3>
+
+        <div class="topo-split-layout">
+          <div class="topo-main-col">
+            <div id="dyn_topo_fallback_callout" class="onera-callout is-info hidden"></div>
+            <div id="dyn_topo_skip_callout" class="onera-callout is-info hidden"></div>
+
+            <div class="plot-card">
+              <div class="plot-card-head">
+                <span id="dyn_topo_title" class="plot-card-title">Time-Resolved Scalp Topography</span>
+                <div id="dyn_topo_badges" class="meta-pills-row"></div>
+              </div>
+              <div id="dyn_topo_canvas_wrap" class="canvas-wrap topo-canvas-wrap h-topo-single">
+                <canvas id="dyn_topo_canvas"></canvas>
+                <div id="dyn_topo_tooltip" class="plot-tooltip"></div>
+              </div>
+              <div class="canvas-wrap h-timeline">
+                <canvas id="topo_timeline_canvas"></canvas>
+                <div id="topo_timeline_tooltip" class="plot-tooltip"></div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="side-config-panel">
+            <div class="field">
+              <label class="field-label" for="topo_win_select">Integration Sub-Window Width:</label>
+              <select id="topo_win_select" class="select-input">
+                <option value="15">15 sec (High res)</option>
+                <option value="30" selected>30 sec (1 Sleep Epoch)</option>
+                <option value="60">60 sec (1-Min Avg)</option>
+                <option value="120">120 sec (2-Min Avg)</option>
+                <option value="240">240 sec (4-Min Block)</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">Colorbar Scaling Mode:</span>
+              <div id="topo_scale_seg" class="segmented-ctrl is-fullwidth" role="group" aria-label="Colorbar Scaling Mode">
+                <button type="button" class="segmented-btn is-active" data-val="Fixed Scale">Fixed Scale</button>
+                <button type="button" class="segmented-btn" data-val="Dynamic Scale">Dynamic Scale</button>
+              </div>
+            </div>
+            <label class="check-label">
+              <input type="checkbox" id="compare_stim_chk" />
+              Split-Screen: Pre- vs. Post-Stimulus
+            </label>
+            <div id="split_width_controls" class="split-width-stack hidden">
+              <span id="split_width_badge" class="meta-pill">Baseline: 30s · Stim: 30s</span>
+              <label class="check-label" style="min-height:auto;">
+                <input type="checkbox" id="split_lock_widths_chk" checked />
+                Lock equal widths
+              </label>
+            </div>
+            <div id="topo_win_markers_pills" class="meta-pills-row"></div>
+            <button type="button" id="save_dyn_topo_png_btn" class="btn btn-sm" style="width:100%;">Save Topomap PNG</button>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 8: Time-Frequency Spectrogram -->
+    <section id="spectrogram_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>8. Time-Frequency Spectrogram</h2>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="spectrogram">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="tfr-split-layout">
+          <div class="tfr-main-col">
+            <div id="tfr_empty_callout" class="onera-callout is-warn hidden">
+              Please select at least one EEG channel to render the spectrogram.
+            </div>
+
+            <div id="tfr_plot_card" class="plot-card">
+              <div class="plot-card-head">
+                <span id="tfr_title" class="plot-card-title">Pre-Awakening Spectrogram</span>
+                <span id="tfr_subtitle" class="field-label"></span>
+              </div>
+              <div class="canvas-wrap h-spec">
+                <canvas id="tfr_canvas"></canvas>
+                <div id="tfr_tooltip" class="plot-tooltip"></div>
+                <div id="tfr_marker_actions" class="marker-hover-actions hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="side-config-panel">
+            <div class="field">
+              <span class="field-label">EEG Channels (Power-domain average):</span>
+              <div id="tfr_chan_ms" class="onera-multiselect"></div>
+              <div class="side-btn-row">
+                <button type="button" id="tfr_preset_fc_btn" class="btn btn-sm">Frontal-Central</button>
+                <button type="button" id="tfr_preset_all_btn" class="btn btn-sm">All EEG</button>
+              </div>
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <span class="field-label">STFT Window (sec)</span>
+                <span id="tfr_win_val" class="slider-val">4 s</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="tfr_win_slider" type="range" min="1" max="30" step="1" value="4" />
+              </div>
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <span class="field-label">Max Frequency (Hz)</span>
+                <span id="tfr_fmax_val" class="slider-val">25 Hz</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="tfr_fmax_slider" type="range" min="10" max="45" step="1" value="25" />
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="tfr_cmap_select">Colormap:</label>
+              <select id="tfr_cmap_select" class="select-input">
+                <option value="RdBu_r" selected>RdBu_r (YASA Default)</option>
+                <option value="viridis">viridis</option>
+                <option value="inferno">inferno</option>
+                <option value="magma">magma</option>
+                <option value="Spectral_r">Spectral_r</option>
+                <option value="jet">jet</option>
+              </select>
+            </div>
+            <div class="side-actions-stack">
+              <button type="button" id="tfr_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden spectrogram markers">↺ Reset Markers</button>
+              <button type="button" id="save_tfr_png_btn" class="btn btn-sm" style="width:100%;">Save PNG</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 9: Session Summary & Master Export -->
+    <section id="export_section" class="onera-card section-card hidden">
+      <div class="section-header">
+        <h2>9. Session Summary &amp; Master Export (All Awakenings)</h2>
+        <div class="section-header-actions">
+          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="export">? How It Works</button>
+          <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="form-row" style="align-items:center;">
+          <button type="button" id="run_batch_btn" class="btn btn-sage">🔄 Generate / Refresh Session Summary Table (All Awakenings)</button>
+          <span class="field-label">Consolidates stage metadata and clean Welch bandpower across all awakenings.</span>
+        </div>
+
+        <div id="batch_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+            <span id="batch_progress_title">Computing Session Summary</span>
+            <span id="batch_progress_pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="batch_progress_fill" class="progress-fill"></div>
+          </div>
+          <div id="batch_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+        </div>
+
+        <div id="batch_status_callout" class="onera-callout is-info">
+          Click <strong>Generate / Refresh Session Summary Table</strong> once you are satisfied with your filter, artifact rejection, and spectral settings.
+        </div>
+
+        <div id="batch_export_controls" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="form-row">
+            <div class="field" style="min-width:140px;">
+              <label class="field-label" for="export_format_select">Export Format:</label>
+              <select id="export_format_select" class="select-input">
+                <option value="csv" selected>CSV (.csv)</option>
+                <option value="xlsx">Excel (.xlsx)</option>
+              </select>
+            </div>
+            <div class="field grow">
+              <label class="field-label" for="export_dir_input">Output Directory:</label>
+              <input id="export_dir_input" type="text" class="text-input" placeholder="C:\" />
+            </div>
+            <div class="field grow">
+              <label class="field-label" for="export_filename_input">Output Filename:</label>
+              <input id="export_filename_input" type="text" class="text-input" />
+            </div>
+            <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
+            <button type="button" id="export_download_btn" class="btn btn-sky">⬇ Browser Download</button>
+          </div>
+          <div id="export_save_callout" class="onera-callout hidden"></div>
+          <div id="batch_table_wrap" class="batch-table-scroll"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Contextual "How It Works" Modal -->
+  <div id="how_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_modal_title">
+    <div class="onera-card onera-modal-card">
+      <div class="onera-modal-head">
+        <h3 id="how_modal_title">How Onera PreAwakening Works</h3>
+        <button type="button" id="how_modal_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div id="how_modal_body" class="onera-modal-body"></div>
+      <div class="how-support-footer">
+        Onera is free and open-source. Enjoying it? Support the project on <a href="https://ko-fi.com/alexandrulupusci" target="_blank" rel="noopener noreferrer">Ko-fi</a>.
+      </div>
+    </div>
+  </div>
+
+  <!-- Compact "Update Available" Modal -->
+  <div id="update_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="update_modal_title">
+    <div class="onera-card onera-modal-card is-compact">
+      <div class="onera-modal-head">
+        <h3 id="update_modal_title">Onera Update Available</h3>
+        <button type="button" id="update_modal_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+      </div>
+      <div class="onera-modal-body">
+        <div class="update-version-row">
+          <div class="update-version-box">
+            <span class="update-version-lbl">Current Version</span>
+            <span id="update_cur_ver" class="update-version-val">—</span>
+          </div>
+          <span class="update-version-arrow" aria-hidden="true">→</span>
+          <div class="update-version-box is-latest">
+            <span class="update-version-lbl">Latest Version</span>
+            <span id="update_lat_ver" class="update-version-val">—</span>
+          </div>
+        </div>
+        <div class="how-item">
+          <div class="how-item-title">How to Update</div>
+          <ol class="update-steps-list">
+            <li>Close Onera (close this browser tab and Onera's terminal window).</li>
+            <li>Double-click <code>Windows/Update_Onera.bat</code> (Windows) or <code>macOS/Update_Onera.command</code> (macOS) in your Onera folder.</li>
+          </ol>
+        </div>
+        <div class="update-modal-footer">
+          <a id="update_release_link" class="btn btn-sky" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
+          <span class="update-preserve-note">Keeps your <code>.venv</code>, sessions, and EEG folders intact.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/plots.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

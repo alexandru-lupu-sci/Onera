@@ -76,7 +76,7 @@ main() {
   echo "Your browser will open automatically. Please keep this window open while loading."
   echo ""
 
-  "$UV_BIN" run python scripts/run_preawakening.py "$@"
+  "$UV_BIN" run python apps/Onera_PreAwakening.py "$@"
   STATUS=$?
   if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 130 ]; then
     echo ""

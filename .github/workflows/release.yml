@@ -65,6 +65,7 @@ jobs:
             apps/Onera_SleepScorer.py \
             apps/Onera_PreAwakening.py \
             onera_scorer/backend.py \
+            onera_preawakening/backend.py \
             Windows/Start_SleepScorer.bat \
             Windows/Start_PreAwakening.bat \
             Windows/Generate_Demo_Data.bat \
@@ -78,7 +79,6 @@ jobs:
             assets/onera_icon.ico \
             scripts/update_onera.py \
             scripts/generate_demo_data.py \
-            scripts/run_preawakening.py \
             pyproject.toml \
             uv.lock \
             .python-version \
