@@ -19,7 +19,7 @@ Onera runs locally on **Windows** and **macOS** via organized double-click launc
    - **Windows first launch:** Windows may show an "Unknown publisher / Unrecognized app" prompt for downloaded scripts — either right-click the downloaded `.zip` → **Properties** → check **Unblock** before extracting, or simply click **Run** once on the first launcher.
    - **macOS first launch:** If macOS Gatekeeper prompts on first run, **right-click → Open** on the `.command` file (or go to **System Settings → Privacy & Security → Open Anyway**).
    - **Desktop Shortcuts (optional):** Double-click **`Windows/Create_Desktop_Shortcuts.bat`** (Windows) or **`macOS/Create_Desktop_Shortcuts.command`** (macOS) to place *Onera SleepScorer*, *Onera PreAwakening*, *Onera Demo Data*, and *Update Onera* shortcuts with the Onera icon on your Desktop.
-   - **Want sample recordings first?** Double-click **`Generate_Demo_Data`** (inside `Windows/` or `macOS/`) to interactively create customizable synthetic BrainVision + `.Markers` recordings in `demo_data/` without VS Code.
+   - **Want sample recordings first?** Double-click **`Generate_Demo_Data`** (inside `Windows/` or `macOS/`) to launch the interactive HTML5 Demo Data Generator in your browser and create customizable synthetic BrainVision + `.Markers` recordings without VS Code.
 3. **Update Anytime:** To update later (SleepScorer also shows a subtle update indicator in the header when a new release is published), close Onera and double-click **`Update_Onera`** inside `Windows/` or `macOS/`. Your `.venv` environment, saved sessions, and EEG data folders are preserved automatically.
 
 ### Project Structure
@@ -30,6 +30,7 @@ Onera/
 ├── macOS/               # Double-click .command launchers & updater
 ├── apps/                # Onera_SleepScorer.py & Onera_PreAwakening.py
 ├── scripts/             # generate_demo_data.py & update_onera.py
+├── onera_demo/          # Demo Data Generator FastAPI backend & HTML5/Canvas UI
 ├── onera_scorer/        # SleepScorer FastAPI backend & canvas UI
 ├── onera_preawakening/  # PreAwakening FastAPI backend & HTML5 canvas UI
 ├── assets/              # Onera application & shortcut icon (onera_icon.ico)
@@ -126,11 +127,13 @@ Both applications work with **any filename or folder layout** (flat directories,
 
 ## Synthetic Demo Data
 
-To test either app immediately without your own EEG recordings, double-click **`Windows/Generate_Demo_Data.bat`** (Windows) or **`macOS/Generate_Demo_Data.command`** (macOS) for an interactive setup wizard, or run from the CLI:
+To test either app immediately without your own EEG recordings, double-click **`Windows/Generate_Demo_Data.bat`** (Windows) or **`macOS/Generate_Demo_Data.command`** (macOS) to open the interactive HTML5 Demo Data Generator in your browser, or run from the CLI:
 ```bash
-uv run python scripts/generate_demo_data.py
+uv run python scripts/generate_demo_data.py          # opens the interactive HTML5 web app
+uv run python scripts/generate_demo_data.py --out demo_data --recordings 2 --sfreq 200  # headless CLI
 ```
-- Saves by default to `demo_data/` inside your Onera folder (or any custom folder you choose) and lets you personalize the number of recordings (`1–3`), duration (`30`, `60`, or `90` min), folder layout (`mixed`, `flat`, or `bids`), sampling rate (`>= 100 Hz`), line noise (`50 Hz`, `60 Hz`, or none), artifacts, and experimental events/`+MA` tags.
+- Saves by default to `demo_data/` inside your Onera folder (or any custom `C:\` folder you enter or browse to) with step-by-step presets (*Quick Onera Demo*, *Short Test (15m)*, *Full Cycle (90m)*, *BIDS 3-Night Study*, *From Scratch*).
+- Includes an interactive hypnogram painter (`1–240 min` length, `W`/`N1`/`N2`/`N3`/`REM`/`+MA`), signal/noise/artifact/event controls, channel & band gain customization, and a live multi-channel EEG/EOG/EMG + Welch PSD preview before exporting.
 - By default (Quick preset), generates a 60-minute flat recording (`Demo01_Baseline_Night`) and a 30-minute nested BIDS recording (`sub-02/ses-01/...`, paired with a `LightsOff`-cropped `.Markers` file) covering `W`, `N1`, `N2`, `N3`, `REM`, `+MA` tags, `50 Hz` line noise, mastoid drift, and awakening/stimulus triggers.
 - In **`Onera_SleepScorer.py`**, set **Raw EEG/PSG Data Path** to `demo_data`; in **`Onera_PreAwakening.py`**, set both **Raw Data Path** and **Markers Path** to `demo_data`.
 

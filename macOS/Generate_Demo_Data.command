@@ -70,15 +70,21 @@ main() {
     fi
   fi
 
+  echo ""
+  echo "Starting Onera Demo Data Generator..."
+  echo "Your browser will open automatically. Please keep this window open while running."
+  echo ""
+
   "$UV_BIN" run --no-sync python scripts/generate_demo_data.py "$@"
   STATUS=$?
-  if [ "$STATUS" -ne 0 ]; then
+  if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 130 ]; then
     echo ""
-    echo "[ERROR] Demo data generation did not complete (code $STATUS)."
+    echo "[ERROR] Onera Demo Data Generator exited with an error (code $STATUS)."
     echo "Please read or screenshot the message above if you need help."
+    pause_before_exit
+    return "$STATUS"
   fi
-  pause_before_exit
-  return "$STATUS"
+  return 0
 }
 
 main "$@"
