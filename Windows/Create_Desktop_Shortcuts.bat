@@ -1,4 +1,5 @@
 @echo off
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -Recurse -ErrorAction SilentlyContinue | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1
 title Create Onera Desktop Shortcuts
