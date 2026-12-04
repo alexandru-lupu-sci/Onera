@@ -69,15 +69,17 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
+echo.
+echo Starting Onera Demo Data Generator...
+echo Your browser will open automatically. Please keep this window open while running.
+echo.
 "%UV_BIN%" run --no-sync python scripts\generate_demo_data.py %*
 if errorlevel 1 (
     echo.
-    echo [ERROR] Demo data generation did not complete. Please read or screenshot the message above.
-    echo.
+    echo [ERROR] Onera Demo Data Generator exited with an error.
+    echo Please read or screenshot the message above if you need help.
     pause
     exit /b 1
 )
 
-echo.
-pause
 exit /b 0

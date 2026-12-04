@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Onera Demo Data Generator</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Hero Header -->
+    <header class="onera-card app-header">
+      <div class="header-top-grid">
+        <div class="header-left-slot">
+          <span id="preset_modified_pill" class="meta-pill is-amber hidden">Modified</span>
+        </div>
+        <div class="header-brand">
+          <h1 class="app-title">Onera Demo Data Generator</h1>
+          <div class="app-byline">
+            Alexandru Lupu ·
+            <a href="https://github.com/alexandru-lupu-sci" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="toggle_about_btn" class="btn">About</button>
+          <button type="button" id="theme_toggle_btn" class="btn" title="Theme: Light · Click for Night">🌑 Night</button>
+        </div>
+      </div>
+
+      <div id="header_features" class="about-panel hidden">
+        <p class="about-lead">
+          Local synthetic polysomnography studio generating multi-channel BrainVision (<code>.vhdr</code> / <code>.eeg</code> / <code>.vmrk</code>) and scored <code>.Markers</code> files ready for Onera SleepScorer and Onera PreAwakening.
+        </p>
+        <div class="about-grid">
+          <div class="about-card">
+            <div class="about-card-title">Step-by-Step Presets</div>
+            <p>Start from canonical Onera demo nights, BIDS multi-night studies, or a blank clean canvas and customize any parameter.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-title">Interactive Stage Painter</div>
+            <p>Paint <code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>, and <code>+MA</code> epochs directly on the hypnogram or generate natural sleep cycles for any length.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-title">Live EEG Preview</div>
+            <p>Inspect real synthesized waveforms, K-complexes, spindles, blinks, artifacts, and Welch PSD band power before exporting.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-title">Direct Disk Export</div>
+            <p>Writes BrainVision INT_16 files and paired <code>.Markers</code> directly to your chosen folder path with zero cloud upload.</p>
+          </div>
+        </div>
+        <div class="about-footer">
+          <span id="about_version_pill" class="about-pill hidden"></span>
+          <span class="about-pill">100% Local &amp; Private</span>
+          <span class="about-pill">Light · Night · Dark OLED themes</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Section 1: Export Destination & Presets -->
+    <section class="onera-card section-card">
+      <div class="section-header">
+        <h2>1. Export Destination &amp; Presets</h2>
+        <div class="section-header-actions">
+          <button type="button" id="reset_preset_btn" class="btn btn-sm hidden">↺ Reset Preset</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="export-path-row">
+          <div class="field">
+            <label class="field-label" for="out_dir_input">📂 Export Folder Path (where recordings will be saved):</label>
+            <div class="export-path-box">
+              <span id="drive_badge" class="drive-badge" title="Local folder path">C:\</span>
+              <input
+                id="out_dir_input"
+                type="text"
+                class="export-path-input"
+                value=""
+                placeholder="C:\Users\YourName\Documents\Onera\demo_data"
+                spellcheck="false"
+              />
+            </div>
+          </div>
+          <button type="button" id="browse_dir_btn" class="btn btn-sky">Browse…</button>
+          <button type="button" id="default_dir_btn" class="btn">Default</button>
+        </div>
+
+        <div class="export-meta-grid">
+          <div class="field">
+            <span class="field-label">Folder Layout:</span>
+            <div id="layout_seg" class="segmented-ctrl" role="group" aria-label="Folder layout">
+              <button type="button" class="segmented-btn is-active" data-layout="mixed">Mixed (Flat + BIDS)</button>
+              <button type="button" class="segmented-btn" data-layout="flat">Flat</button>
+              <button type="button" class="segmented-btn" data-layout="bids">BIDS</button>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="prefix_input">File Prefix (Flat):</label>
+            <input id="prefix_input" type="text" class="text-input" value="Demo" maxlength="32" />
+          </div>
+          <div class="meta-pills-row" id="path_status_pills"></div>
+        </div>
+
+        <div id="path_warn_callout" class="onera-callout is-warn hidden"></div>
+
+        <div class="field">
+          <span class="field-label">Step-by-Step Presets (click any preset to load, then customize freely below):</span>
+          <div id="preset_grid" class="preset-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Sleep Architecture & Length -->
+    <section class="onera-card section-card">
+      <div class="section-header">
+        <h2>2. Sleep Architecture &amp; Length</h2>
+        <div class="section-header-actions">
+          <span id="arch_summary_badge" class="meta-pill is-sky">60 min · 120 epochs</span>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="arch-top-grid">
+          <div class="duration-box">
+            <div class="duration-top-row">
+              <span class="field-label">Recording Length (Minutes)</span>
+              <div class="quick-dur-pills" id="quick_dur_pills">
+                <button type="button" class="mini-pill-btn" data-dur="5">5m</button>
+                <button type="button" class="mini-pill-btn" data-dur="15">15m</button>
+                <button type="button" class="mini-pill-btn" data-dur="30">30m</button>
+                <button type="button" class="mini-pill-btn" data-dur="60">60m</button>
+                <button type="button" class="mini-pill-btn" data-dur="90">90m</button>
+                <button type="button" class="mini-pill-btn" data-dur="180">180m</button>
+              </div>
+            </div>
+            <div class="slider-wrap">
+              <input id="duration_slider" type="range" min="1" max="240" step="1" value="60" />
+              <input id="duration_input" type="number" class="text-input" min="1" max="240" step="1" value="60" style="width:74px;height:28px;text-align:center;" />
+              <span class="slider-val">min</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Recordings:</span>
+            <div id="recordings_seg" class="segmented-ctrl" role="group" aria-label="Number of recordings">
+              <button type="button" class="segmented-btn" data-rec="1">1</button>
+              <button type="button" class="segmented-btn is-active" data-rec="2">2</button>
+              <button type="button" class="segmented-btn" data-rec="3">3</button>
+              <button type="button" class="segmented-btn" data-rec="4">4</button>
+              <button type="button" class="segmented-btn" data-rec="5">5</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Sampling Rate (Hz):</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <div id="sfreq_seg" class="segmented-ctrl" role="group" aria-label="Sampling rate">
+                <button type="button" class="segmented-btn" data-sfreq="100">100</button>
+                <button type="button" class="segmented-btn is-active" data-sfreq="200">200</button>
+                <button type="button" class="segmented-btn" data-sfreq="250">250</button>
+                <button type="button" class="segmented-btn" data-sfreq="500">500</button>
+              </div>
+              <input id="sfreq_input" type="number" class="text-input" min="100" max="1000" step="10" value="200" style="width:74px;height:31px;text-align:center;" title="Custom sampling rate (100-1000 Hz)" />
+            </div>
+          </div>
+        </div>
+
+        <div class="hypno-toolbar">
+          <div class="brush-group" id="brush_group">
+            <span class="field-label" style="margin-right:2px;">Paint Brush:</span>
+            <button type="button" class="brush-btn is-active" data-brush="W"><span class="brush-dot" style="background:#d98236;"></span>W</button>
+            <button type="button" class="brush-btn" data-brush="N1"><span class="brush-dot" style="background:#5dade2;"></span>N1</button>
+            <button type="button" class="brush-btn" data-brush="N2"><span class="brush-dot" style="background:#2e86c1;"></span>N2</button>
+            <button type="button" class="brush-btn" data-brush="N3"><span class="brush-dot" style="background:#3a5f9e;"></span>N3</button>
+            <button type="button" class="brush-btn" data-brush="REM"><span class="brush-dot" style="background:#8b72be;"></span>REM</button>
+            <button type="button" class="brush-btn" data-brush="MA"><span class="brush-dot" style="background:#de6b76;"></span>+MA</button>
+            <button type="button" class="brush-btn" data-brush="INSPECT">Inspect</button>
+          </div>
+          <div class="brush-group">
+            <button type="button" id="plan_natural_btn" class="btn btn-sm btn-sky" title="Generate natural ultradian sleep cycles">Natural Cycles</button>
+            <button type="button" id="plan_random_btn" class="btn btn-sm" title="Generate randomized realistic sleep cycles">Randomize</button>
+            <select id="plan_fill_select" class="select-input" style="width:auto;height:26px;font-size:11.5px;padding:2px 24px 2px 8px;" title="Fill all epochs with one stage">
+              <option value="">Fill all…</option>
+              <option value="W">Fill all W</option>
+              <option value="N1">Fill all N1</option>
+              <option value="N2">Fill all N2</option>
+              <option value="N3">Fill all N3</option>
+              <option value="REM">Fill all REM</option>
+            </select>
+            <button type="button" id="plan_undo_btn" class="btn btn-sm" disabled>Undo</button>
+          </div>
+        </div>
+
+        <div class="plot-card">
+          <div class="plot-card-head">
+            <span class="plot-card-title">Interactive Hypnogram — click &amp; drag to paint stages, or Shift+click to preview an epoch</span>
+            <div id="stage_stats_pills" class="meta-pills-row"></div>
+          </div>
+          <div class="canvas-wrap h-hypno-paint">
+            <canvas id="hypno_painter_canvas"></canvas>
+            <div id="hypno_painter_tip" class="plot-tooltip"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Signal, Artifacts & Events -->
+    <section class="onera-card section-card">
+      <div class="section-header">
+        <h2>3. Signal, Artifacts &amp; Events</h2>
+        <div class="section-header-actions">
+          <button type="button" id="toggle_advanced_btn" class="btn btn-sm">▸ Advanced: Channels &amp; Band Gains</button>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="signal-two-col">
+          <!-- Left: Signal & Noise -->
+          <div class="sub-panel">
+            <div class="sub-panel-title">Signal &amp; Noise</div>
+
+            <div class="inline-ctrl-row">
+              <div class="field">
+                <span class="field-label">Powerline Noise:</span>
+                <div id="line_noise_seg" class="segmented-ctrl is-sm">
+                  <button type="button" class="segmented-btn" data-hz="0">Off</button>
+                  <button type="button" class="segmented-btn is-active" data-hz="50">50 Hz</button>
+                  <button type="button" class="segmented-btn" data-hz="60">60 Hz</button>
+                </div>
+              </div>
+              <div class="field" style="flex:1 1 160px;">
+                <div class="slider-head">
+                  <span class="field-label">Line Amplitude</span>
+                  <span id="line_uv_val" class="slider-val">12 µV</span>
+                </div>
+                <div class="slider-wrap">
+                  <input id="line_uv_slider" type="range" min="0" max="30" step="1" value="12" />
+                </div>
+              </div>
+            </div>
+
+            <div class="inline-ctrl-row">
+              <div class="field" style="flex:1 1 180px;">
+                <div class="slider-head">
+                  <span class="field-label">Common-Mode Mastoid Drift</span>
+                  <span id="drift_uv_val" class="slider-val">20 µV</span>
+                </div>
+                <div class="slider-wrap">
+                  <input id="drift_uv_slider" type="range" min="0" max="40" step="1" value="20" />
+                </div>
+              </div>
+              <div class="field" style="flex:1 1 180px;">
+                <div class="slider-head">
+                  <span class="field-label">Sensor 1/f Pink Noise</span>
+                  <span id="pink_uv_val" class="slider-val">1.6 µV</span>
+                </div>
+                <div class="slider-wrap">
+                  <input id="pink_uv_slider" type="range" min="0.2" max="6.0" step="0.2" value="1.6" />
+                </div>
+              </div>
+            </div>
+
+            <div class="inline-ctrl-row">
+              <div class="field" style="width:150px;">
+                <label class="field-label" for="seed_input">Random Seed:</label>
+                <div style="display:flex;gap:6px;">
+                  <input id="seed_input" type="number" class="text-input" min="0" max="999999" value="42" style="height:28px;" />
+                  <button type="button" id="rand_seed_btn" class="btn btn-sm" title="Pick a random seed">🎲</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Artifacts & Markers -->
+          <div class="sub-panel">
+            <div class="sub-panel-title">Artifacts &amp; Experimental Markers</div>
+
+            <div class="inline-ctrl-row">
+              <div class="field">
+                <span class="field-label">Transient Artifacts:</span>
+                <div class="chip-row" id="artifact_chips">
+                  <button type="button" class="toggle-chip is-art is-on" data-art="movement">Movement</button>
+                  <button type="button" class="toggle-chip is-art is-on" data-art="step">Electrode Step</button>
+                  <button type="button" class="toggle-chip is-art is-on" data-art="emg_burst">EMG Burst</button>
+                </div>
+              </div>
+              <div class="field">
+                <span class="field-label">Density:</span>
+                <div id="art_density_seg" class="segmented-ctrl is-sm">
+                  <button type="button" class="segmented-btn is-active" data-density="low">Low</button>
+                  <button type="button" class="segmented-btn" data-density="medium">Med</button>
+                  <button type="button" class="segmented-btn" data-density="high">High</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <span class="field-label">Experimental Markers:</span>
+              <div class="chip-row">
+                <label class="check-label"><input type="checkbox" id="chk_include_events" checked /> Enable Markers &amp; +MA</label>
+                <label class="check-label"><input type="checkbox" id="chk_lightsoff" checked /> LightsOff</label>
+                <label class="check-label"><input type="checkbox" id="chk_dream_reports" checked /> DreamReport</label>
+                <label class="check-label"><input type="checkbox" id="chk_music" checked /> Music Stim</label>
+              </div>
+            </div>
+
+            <div class="field">
+              <span class="field-label">Custom Event Marker (optional):</span>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input id="custom_ev_name" type="text" class="text-input" placeholder="e.g. Cue_Tone" style="width:155px;height:28px;" />
+                <input id="custom_ev_min" type="number" class="text-input" placeholder="min" min="0" max="240" step="0.5" value="5" style="width:76px;height:28px;" />
+                <span class="field-label">min</span>
+                <button type="button" id="add_custom_ev_btn" class="btn btn-sm btn-sky">+ Add</button>
+              </div>
+              <div id="custom_events_list" class="chip-row" style="margin-top:4px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Drawer -->
+        <div id="advanced_drawer" class="advanced-drawer hidden">
+          <div class="inline-ctrl-row">
+            <span class="field-label">Active PSG Channels:</span>
+            <div class="chip-row">
+              <button type="button" id="ch_all_btn" class="btn btn-sm">All 12</button>
+              <button type="button" id="ch_eeg_btn" class="btn btn-sm">EEG Only (8)</button>
+            </div>
+          </div>
+          <div id="channels_chip_row" class="chip-row"></div>
+
+          <hr class="group-divider" />
+
+          <div class="inline-ctrl-row">
+            <span class="field-label">Spectral Band &amp; Modality Gain Multipliers (0.0× – 2.5×):</span>
+            <button type="button" id="reset_gains_btn" class="btn btn-sm">↺ Reset Gains</button>
+          </div>
+          <div id="band_gains_grid" class="advanced-gains-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Live Data Preview & Export -->
+    <section class="onera-card section-card">
+      <div class="section-header">
+        <h2>4. Live Data Preview &amp; Export</h2>
+        <div class="section-header-actions">
+          <span id="preview_status_pill" class="meta-pill">Epoch 1 / 120 · W</span>
+        </div>
+      </div>
+
+      <div class="section-body">
+        <div class="preview-toolbar">
+          <div class="preview-nav-group">
+            <button type="button" id="prev_epoch_btn" class="btn btn-sm" title="Previous epoch">◀</button>
+            <button type="button" id="next_epoch_btn" class="btn btn-sm" title="Next epoch">▶</button>
+            <span class="field-label" style="margin-left:4px;">Jump to:</span>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="W">W</button>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="N1">N1</button>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="N2">N2</button>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="N3">N3</button>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="REM">REM</button>
+            <button type="button" class="mini-pill-btn jump-stage-btn" data-jump="ARTIFACT">Artifact</button>
+          </div>
+
+          <div class="preview-view-group">
+            <div id="win_sec_seg" class="segmented-ctrl is-sm" title="Preview window">
+              <button type="button" class="segmented-btn" data-win="10">10s</button>
+              <button type="button" class="segmented-btn is-active" data-win="30">30s</button>
+            </div>
+            <button type="button" id="ref_mastoid_btn" class="btn btn-sm" title="Subtract average M1/M2 mastoid drift from cortical EEG in preview">M1-M2 Ref</button>
+            <select id="wave_scale_select" class="select-input" style="width:auto;height:26px;font-size:11.5px;padding:2px 24px 2px 8px;">
+              <option value="0">Scale: Auto</option>
+              <option value="50">Scale: ±50 µV</option>
+              <option value="100" selected>Scale: ±100 µV</option>
+              <option value="150">Scale: ±150 µV</option>
+              <option value="250">Scale: ±250 µV</option>
+            </select>
+            <select id="wave_ch_filter" class="select-input" style="width:auto;height:26px;font-size:11.5px;padding:2px 24px 2px 8px;">
+              <option value="key">View: Key 6</option>
+              <option value="all">View: All Active</option>
+              <option value="eeg">View: EEG Only</option>
+              <option value="poly">View: EOG + EMG + M1/M2</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="plot-card">
+          <div class="plot-card-head">
+            <span id="wave_plot_title" class="plot-card-title">Live Synthesized PSG Preview (30 s)</span>
+            <div id="wave_event_badges" class="meta-pills-row"></div>
+          </div>
+          <div class="canvas-wrap h-wave-preview" id="wave_preview_wrap">
+            <canvas id="wave_preview_canvas"></canvas>
+          </div>
+        </div>
+
+        <div id="psd_bar_row" class="psd-bar-row"></div>
+
+        <!-- Export Bar -->
+        <div class="export-action-bar">
+          <div class="export-dest-summary">
+            <div class="field-label">Ready to export to (<span id="export_est_summary">2 recordings · ~24.7 MB</span>):</div>
+            <div id="export_dest_path" class="export-dest-path">C:\...</div>
+          </div>
+          <button type="button" id="generate_btn" class="btn btn-sage btn-lg">▶ Generate Dataset</button>
+        </div>
+
+        <div id="export_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.2px;font-weight:700;">
+            <span id="export_progress_msg">Synthesizing EEG...</span>
+            <span id="export_progress_pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="export_progress_fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="export_error_callout" class="onera-callout is-danger hidden"></div>
+        <div id="export_success_callout" class="onera-callout is-success hidden"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/preview.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
