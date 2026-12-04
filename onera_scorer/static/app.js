@@ -52,22 +52,24 @@
 
   function detectInitialTheme() {
     try {
-      var saved = localStorage.getItem("onera-theme");
+      var saved = localStorage.getItem("onera-theme-v2");
       if (THEME_ORDER.indexOf(saved) >= 0) return saved;
     } catch (e) {}
-    return "dark";
+    return "light";
   }
 
   var currentTheme = detectInitialTheme();
   var hypnoView = null;
   var waveView = null;
 
-  function applyTheme(theme) {
-    currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "dark";
+  function applyTheme(theme, persist) {
+    currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
     document.documentElement.dataset.theme = currentTheme;
     document.documentElement.classList.toggle("dark", currentTheme === "dark");
     document.documentElement.classList.toggle("night", currentTheme === "night");
-    try { localStorage.setItem("onera-theme", currentTheme); } catch (e) {}
+    if (persist) {
+      try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+    }
     var tBtn = $("theme_toggle_btn");
     if (tBtn) {
       if (currentTheme === "light") {
@@ -87,7 +89,7 @@
 
   function cycleTheme() {
     var nextIdx = (THEME_ORDER.indexOf(currentTheme) + 1) % THEME_ORDER.length;
-    applyTheme(THEME_ORDER[nextIdx]);
+    applyTheme(THEME_ORDER[nextIdx], true);
   }
 
   /* ---- Searchable Combobox ---- */

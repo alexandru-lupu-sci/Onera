@@ -67,7 +67,7 @@ echo Starting Onera PreAwakening...
 echo Please wait - the first launch can take 20-30 seconds while libraries initialize.
 echo Your browser will open automatically. Please keep this window open while loading.
 echo.
-"%UV_BIN%" run python scripts\run_preawakening.py %*
+"%UV_BIN%" run python apps\Onera_PreAwakening.py %*
 if errorlevel 1 (
     echo.
     echo [ERROR] Onera PreAwakening exited with an error.

@@ -122,7 +122,7 @@ Every session is partitioned into $N_{\text{ep}}$ contiguous **30-second epochs*
   - EEG / EOG: $\operatorname{clip}(1.3 \cdot P_{99},\ 75,\ 220)\,\mu\text{V}$
 - **Exact Min-Max Envelope Downsampling:** Each 30-second segment with $>1200$ samples is compressed into **600 temporal bins** via `np.minimum.reduceat` and `np.maximum.reduceat` (interleaved `[min_0, max_0, ..., max_599]`), preserving true peak/trough spikes in $<1\text{ ms}$ on a `<canvas>` with $\pm 37.5\,\mu\text{V}$ EEG slow-wave guides and a `1 Col` / `2 Col` toggle.
 
-#### 60 FPS HTML5 `<canvas>` Hypnogram & Marimo State Bridge
+#### 60 FPS HTML5 `<canvas>` Hypnogram & FastAPI State Architecture
 - **Rendering & Interaction:** Uses HiDPI `devicePixelRatio` scaling, `ResizeObserver`, and `requestAnimationFrame` coalescing:
   - Initial viewport spans **240 epochs (~2 hours)** (anchored from epoch 1 if initial epoch $\le 180$, else centered on the active epoch), remaining at full-night extent once reset via double-click or `Full Night`.
   - **Wheel Zoom:** Anchored to the cursor X coordinate with `deltaMode` normalization (`deltaMode === 1` scaled $\times 16$, `deltaMode === 2` scaled by canvas height).
@@ -131,8 +131,8 @@ Every session is partitioned into $N_{\text{ep}}$ contiguous **30-second epochs*
   - **High-Event Binning:** When $>250$ recording events exist, rare landmarks (`is_lights` or descriptions with $\le 25$ occurrences) stay unbinned while dense repeated markers bin into $\sim 200$ intervals (`≤ 120` thinned vertical event lines).
 - **Visual Artifact (`ART`) Representation:**
   To prevent movement artifacts from appearing as false awakening spikes at the top of the hypnogram, each `ART` epoch inherits the Y-height of the **most recent preceding scored non-`ART` epoch** (falling back to the next following scored non-`ART` epoch if none precedes it, or `W` `4.0` if no scored epochs exist). Consecutive `ART` epochs render as contiguous **red (`#dc2626`) horizontal segments** (`3.0px`, minimum `2.5px` width) with white-outlined crimson square markers while keeping exported `ART`/`MT` codes untouched.
-- **Two-Way Non-Cascading Marimo Bridge (`hypno_action_bridge`):**
-  A hidden `mo.ui.text(value="", debounce=False)` widget wrapped in `inert` + `visibility:hidden` receives JSON payloads (`click`, `box`, `viewport`) via `CustomEvent("marimo-value-input")`. No downstream cell depends on `hypno_action_bridge.value`, so canvas interactions trigger only incremental updates to the active epoch, hypnogram, and 30-second waveform inspector without full-page flicker or Tab-focus interference.
+- **FastAPI State Architecture:**
+  Client-side interactions dispatch incremental JSON REST requests to `FastAPI` endpoints, updating only the active epoch, hypnogram, and 30-second waveform inspector without full-page flicker or Tab-focus interference.
 
 ---
 
@@ -175,8 +175,8 @@ Supported exports (all preserving `+MA` where supported and optionally retaining
   2. Exact stem match anywhere in `data_dir` (preferring matching parent folder name).
   3. Separator-delimited prefix match (`_`, `-`, `.`, space) in either direction (handles Analyzer/scorer export suffixes such as `<stem>_Scored.Markers` or `<stem>_AASM.Markers`).
   4. Legacy two-token `_` prefix fallback (`Participant_Condition_*`) for backward compatibility.
-  Companion raw `.vmrk` files are resolved per `.vhdr` via `resolve_raw_vmrk` (`MarkerFile=` INI lookup with basename, exact sibling, and case-insensitive stem fallbacks). All recordings are ordered with `natural_sort_key` and exposed in a single searchable `recording_dropdown` (`searchable=True`).
-- **Fast Directory Event Discovery & Per-Recording Sampling Rate:** Event labels across the dataset are harvested in pure Python (`_scan_marker_file_fast`, skipping `Sleep Stage` and `New Segment` lines without DataFrame construction). Switching recordings automatically re-detects the active recording's exact sampling rate (`detect_marker_fs` → `detect_vhdr_fs` → `500 Hz`) to initialize `fs_input`, alerting the user if manually overridden away from the header value.
+  Companion raw `.vmrk` files are resolved per `.vhdr` via `resolve_raw_vmrk` (`MarkerFile=` INI lookup with basename, exact sibling, and case-insensitive stem fallbacks). All recordings are ordered with `natural_sort_key` and exposed in a single searchable **Recording** combobox in the HTML5 UI.
+- **Fast Directory Event Discovery & Per-Recording Sampling Rate:** Event labels across the dataset are harvested in pure Python (`scan_marker_file_fast`, skipping `Sleep Stage` and `New Segment` lines without DataFrame construction). Switching recordings automatically re-detects the active recording's exact sampling rate (`detect_marker_fs` → `detect_vhdr_fs` → `500 Hz`) to initialize `fs`, alerting the user if manually overridden away from the header value.
 - **Whole-Night Hypnogram & Sleep Statistics:** Aligns scored 30-second stages to the raw `.vmrk` `New Segment` 24-hour clock timestamp (applying cropped-`.Markers` anchor alignment via `get_raw_marker_offset_sec` in $O(N+M)$ time) and computes clinical macro-statistics (TST, Sleep Efficiency, WASO, SOL, stage percentages) via `yasa.Hypnogram.sleep_statistics()`.
 - **Pre-Awakening Epoch Extraction (`analyze_sleep_stages`):**
   - Selects 30-second epochs whose 15-second midpoint falls inside `(pos_awake - window_size_min, pos_awake]` (falling back to start positions if empty).
@@ -200,7 +200,7 @@ To prevent FIR edge ringing while minimizing disk I/O and filtering latency acro
 
 ### 2.3 Decoupled Non-Overlapping Artifact Rejection
 
-Artifact screening is split into two reactive stages so threshold tuning is instantaneous:
+Artifact screening is split into two stages via `/api/awakening/select` and `/api/artifacts/evaluate` so threshold tuning is instantaneous:
 
 1. **Per-Epoch Metric & PSD Precomputation (`extract_epoch_metrics` + `compute_welch_psd_mt`):** Slices the selected awakening into non-overlapping fixed-length epochs (`overlap = 0.0 s`; default `4 s`, configurable `2–30 s`) without deep-copying `selected_segment`, extracts per-epoch `eeg_ptp`, `eeg_step`, and `emg_ptp` arrays in an L2-cache-friendly pass, and computes per-epoch Welch PSDs **once** (`epoch_cache_bundle`) using multi-threaded `scipy.signal.welch` (4 s Hamming windows, 50% sub-window overlap when epoch length exceeds 4 s, $0.5\text{–}\min(45.0, h_{\text{freq}})\text{ Hz}$).
 2. **Vectorized Threshold Masking (`evaluate_artifact_masks`):** Evaluates all four thresholds across the precomputed `(n_epochs, n_channels)` matrices in `< 1 ms`, preserving exact rejection priority and per-channel failure diagnostics:
@@ -233,7 +233,7 @@ Spectral power reuses `clean_psd_bundle` directly (computed in $\mu\text{V}^2/\t
 When $\ge 3$ EEG channels possess valid 3D `standard_1020` coordinates (read directly from `clean_psd_bundle["eeg_info"]` without deep-copying epoch data):
 
 - **Whole-Window Topomaps:** Interpolates Mean/Median absolute or relative bandpower across the full pre-awakening window (`viridis` for Absolute, `RdBu_r` for Relative).
-- **Interactive Time-Resolved Sub-Windows (`topo_precomp` Cache):** Precomputes valid 10-20 channel slices, 15-window **Fixed Scale** (2nd–98th percentile) colorbar bounds, and vectorized window-filtered stage/event rows upstream of `topo_time_slider` so scrubbing through sliding windows (`15`, `30`, `60`, `120`, or `240 s`) evaluates only the active sub-window.
+- **Interactive Time-Resolved Sub-Windows (`topo_precomp` Cache):** Precomputes valid 10-20 channel slices, 15-window **Fixed Scale** (2nd–98th percentile) colorbar bounds, and vectorized window-filtered stage/event rows upstream of the HTML5 timeline scrubber (`topo_time_slider` / `<canvas>` scrubbing) so scrubbing through sliding windows (`15`, `30`, `60`, `120`, or `240 s`) evaluates only the active sub-window.
   - *Fixed Scale:* Locks each band's colorbar to the **2nd–98th percentile** across 15 windows spanning the awakening period.
   - *Dynamic Scale:* Auto-scales locally to maximize spatial contrast.
 - **Split-Screen Pre- vs. Post-Stimulus Mode:** Locks onto the most recent selected trigger onset $t_{\text{stim}}$ before awakening to compare Baseline ($[t_{\text{stim}} - W, t_{\text{stim}}]$) vs. Stimulation ($[t_{\text{stim}}, t_{\text{stim}} + W]$), strictly excluding stimulus-straddling epochs ($t_1 \le t_{\text{stim}}$ for Baseline; $t_0 \ge t_{\text{stim}}$ for Stimulation). When *Dynamic Scale* is enabled in Split-Screen mode, Baseline and Stimulation colorbars are pair-locked for valid visual comparison.
