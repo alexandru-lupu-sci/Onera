@@ -20,53 +20,87 @@
     return h > 0 ? (h + ":" + pad2(m) + ":" + pad2(sc)) : (pad2(m) + ":" + pad2(sc));
   }
 
+  var wakeHatchCache = {};
+
+  function getWakeHatchPattern(ctx, mode, stripeColor) {
+    if (wakeHatchCache[mode]) return wakeHatchCache[mode];
+    try {
+      var patCanvas = document.createElement("canvas");
+      patCanvas.width = 8;
+      patCanvas.height = 8;
+      var pctx = patCanvas.getContext("2d");
+      if (!pctx) return null;
+      pctx.strokeStyle = stripeColor;
+      pctx.lineWidth = 1;
+      pctx.beginPath();
+      pctx.moveTo(0, 8);
+      pctx.lineTo(8, 0);
+      pctx.moveTo(-4, 4);
+      pctx.lineTo(4, -4);
+      pctx.moveTo(4, 12);
+      pctx.lineTo(12, 4);
+      pctx.stroke();
+      var pat = ctx.createPattern(patCanvas, "repeat");
+      wakeHatchCache[mode] = pat;
+      return pat;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function getHypTheme(mode) {
     if (mode === "dark") {
       return {
-        bg: "#000000", grid: "rgba(122,136,156,0.14)", frame: "rgba(122,136,156,0.28)",
-        text: "#a6b3c4", line: "#6fa3d4", remBar: "#9e85c9",
-        wakeFill: "rgba(208,152,74,0.13)", previewBg: "rgba(95,143,214,0.18)", previewBorder: "#6fa3d4",
-        maDot: "#cc727c", evLine: "rgba(158,133,201,0.55)", artLine: "rgba(204,114,124,0.65)"
+        mode: "dark",
+        bg: "#000000", grid: "#16181d", frame: "#1f2228",
+        text: "#9da4b0", line: "#6a8eb3", remBar: "#558f6e",
+        wakeFill: "rgba(148, 163, 184, 0.06)", wakeStripe: "rgba(148, 163, 184, 0.09)", wakeEdge: "rgba(148, 163, 184, 0.18)",
+        previewBg: "rgba(216, 222, 233, 0.12)", previewBorder: "#d8dee9",
+        maDot: "#ad6168", evLine: "rgba(106,142,179,0.55)", artLine: "rgba(173,97,104,0.65)"
       };
     }
     if (mode === "night") {
       return {
-        bg: "#161f2e", grid: "rgba(148,163,184,0.16)", frame: "rgba(148,163,184,0.34)",
-        text: "#cbd5e1", line: "#85b6e5", remBar: "#ba9fe0",
-        wakeFill: "rgba(245,198,134,0.16)", previewBg: "rgba(121,179,232,0.18)", previewBorder: "#79b3e8",
-        maDot: "#eb848e", evLine: "rgba(186,159,224,0.62)", artLine: "rgba(235,132,142,0.72)"
+        mode: "night",
+        bg: "#12151a", grid: "rgba(148, 168, 196, 0.10)", frame: "#303846",
+        text: "#a3b0c2", line: "#9db9d9", remBar: "#68b08c",
+        wakeFill: "rgba(148, 168, 196, 0.07)", wakeStripe: "rgba(148, 168, 196, 0.11)", wakeEdge: "rgba(148, 168, 196, 0.22)",
+        previewBg: "rgba(110, 164, 222, 0.16)", previewBorder: "#6ea4de",
+        maDot: "#e06370", evLine: "rgba(110, 164, 222, 0.58)", artLine: "rgba(224, 99, 112, 0.72)"
       };
     }
     return {
-      bg: "#ffffff", grid: "rgba(100,116,139,0.18)", frame: "rgba(100,116,139,0.34)",
-      text: "#334155", line: "#4778a8", remBar: "#8b72be",
-      wakeFill: "rgba(242,185,116,0.22)", previewBg: "rgba(91,143,217,0.14)", previewBorder: "#5b8fd9",
-      maDot: "#de6b76", evLine: "rgba(139,114,190,0.55)", artLine: "rgba(222,107,118,0.70)"
+      mode: "light",
+      bg: "#ffffff", grid: "rgba(94,103,117,0.16)", frame: "rgba(94,103,117,0.32)",
+      text: "#2c3440", line: "#36516d", remBar: "#3d9964",
+      wakeFill: "rgba(100, 116, 139, 0.08)", wakeStripe: "rgba(100, 116, 139, 0.11)", wakeEdge: "rgba(100, 116, 139, 0.22)",
+      previewBg: "rgba(13, 148, 136, 0.14)", previewBorder: "#0d9488",
+      maDot: "#dc3c48", evLine: "rgba(43, 120, 197, 0.55)", artLine: "rgba(220, 60, 72, 0.72)"
     };
   }
 
   function getWaveTheme(mode) {
     if (mode === "dark") {
       return {
-        bg: "#000000", text: "#a6b3c4", label: "#c8d2df", axis: "#5a687c",
-        border: "#263347", zero: "rgba(122,136,156,0.22)", grid5s: "rgba(122,136,156,0.14)",
-        evLine: "rgba(158,133,201,0.88)", artLine: "rgba(204,114,124,0.92)",
-        traces: { eeg: "#79ace0", eog: "#62bfb0", emg: "#d6858f", misc: "#8e9eb3" }
+        bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
+        border: "#1f2228", zero: "#16181d", grid5s: "#16181d",
+        evLine: "rgba(106,142,179,0.88)", artLine: "rgba(173,97,104,0.92)",
+        traces: { eeg: "#79a0c8", eog: "#64b0a4", emg: "#c47d85", misc: "#8c94a0" }
       };
     }
     if (mode === "night") {
       return {
-        bg: "#161f2e", text: "#cbd5e1", label: "#e2e8f0", axis: "#64748b",
-        border: "#475569", zero: "rgba(148,163,184,0.26)", grid5s: "rgba(148,163,184,0.18)",
-        evLine: "rgba(182,158,235,0.92)", artLine: "rgba(235,132,142,0.94)",
-        traces: { eeg: "#8ec0fa", eog: "#73d4c5", emg: "#f299a2", misc: "#aab8ca" }
+        bg: "#12151a", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
+        border: "#303846", zero: "rgba(148, 168, 196, 0.16)", grid5s: "rgba(148, 168, 196, 0.10)",
+        evLine: "rgba(110, 164, 222, 0.92)", artLine: "rgba(224, 99, 112, 0.92)",
+        traces: { eeg: "#93b4db", eog: "#78c2ad", emg: "#d9828c", misc: "#94a3b8" }
       };
     }
     return {
-      bg: "#ffffff", text: "#334155", label: "#1e293b", axis: "#475569",
-      border: "#cbd5e1", zero: "rgba(148,163,184,0.42)", grid5s: "rgba(148,163,184,0.30)",
-      evLine: "rgba(109,84,166,0.90)", artLine: "rgba(210,72,88,0.92)",
-      traces: { eeg: "#2f63ab", eog: "#268074", emg: "#b54854", misc: "#475569" }
+      bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
+      border: "#c5ccd6", zero: "rgba(140,148,160,0.40)", grid5s: "rgba(140,148,160,0.30)",
+      evLine: "rgba(43, 120, 197, 0.90)", artLine: "rgba(220, 60, 72, 0.92)",
+      traces: { eeg: "#335075", eog: "#2b7a62", emg: "#a8424b", misc: "#4b5563" }
     };
   }
 
@@ -140,12 +174,28 @@
         ctx.fillText(item.label, padL - 7, py);
       });
 
-      // Wake background shading + active preview highlight
+      // Wake background shading (cool slate + 45 deg diagonal hatching) + active preview highlight
+      var hatchPat = getWakeHatchPattern(ctx, th.mode, th.wakeStripe);
       for (var i = 0; i < stagePlan.length; i++) {
         var x0 = padL + i * epW;
         if (stagePlan[i] === "W") {
+          var wW = Math.max(1, epW);
           ctx.fillStyle = th.wakeFill;
-          ctx.fillRect(x0, padT, Math.max(1, epW), m.plotH);
+          ctx.fillRect(x0, padT, wW, m.plotH);
+          if (hatchPat) {
+            ctx.fillStyle = hatchPat;
+            ctx.fillRect(x0, padT, wW, m.plotH);
+          }
+          if (th.wakeEdge && wW >= 3) {
+            ctx.strokeStyle = th.wakeEdge;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(Math.floor(x0) + 0.5, padT);
+            ctx.lineTo(Math.floor(x0) + 0.5, padT + m.plotH);
+            ctx.moveTo(Math.floor(x0 + wW) + 0.5, padT);
+            ctx.lineTo(Math.floor(x0 + wW) + 0.5, padT + m.plotH);
+            ctx.stroke();
+          }
         }
         if (i === previewIdx) {
           ctx.fillStyle = th.previewBg;
@@ -578,11 +628,11 @@
   function renderPsdBar(containerEl, payload) {
     if (!containerEl || !payload || !payload.psd_bands) return;
     var bands = [
-      { key: "delta", label: "Delta (0.5–4 Hz)", color: "#4a73b8" },
-      { key: "theta", label: "Theta (4–8 Hz)", color: "#5b8fd9" },
-      { key: "alpha", label: "Alpha (8–12 Hz)", color: "#5fb388" },
-      { key: "sigma", label: "Sigma (12–15 Hz)", color: "#8b72be" },
-      { key: "beta", label: "Beta (15–30 Hz)", color: "#d98236" }
+      { key: "delta", label: "Delta (0.5–4 Hz)", color: "#4a6f94" },
+      { key: "theta", label: "Theta (4–8 Hz)", color: "#6a8eb3" },
+      { key: "alpha", label: "Alpha (8–12 Hz)", color: "#5a9a74" },
+      { key: "sigma", label: "Sigma (12–15 Hz)", color: "#749c88" },
+      { key: "beta", label: "Beta (15–30 Hz)", color: "#64748b" }
     ];
     var html = bands.map(function (b) {
       var info = payload.psd_bands[b.key] || { pct: 0, uv2: 0 };

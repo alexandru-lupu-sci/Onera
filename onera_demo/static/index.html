@@ -31,30 +31,29 @@
 
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Local synthetic polysomnography studio generating multi-channel BrainVision (<code>.vhdr</code> / <code>.eeg</code> / <code>.vmrk</code>) and scored <code>.Markers</code> files ready for Onera SleepScorer and Onera PreAwakening.
+          Create realistic synthetic sleep EEG recordings to test Onera or practice sleep scoring.
         </p>
         <div class="about-grid">
           <div class="about-card">
-            <div class="about-card-title">Step-by-Step Presets</div>
-            <p>Start from canonical Onera demo nights, BIDS multi-night studies, or a blank clean canvas and customize any parameter.</p>
+            <div class="about-card-title">Pick a Preset or Customize</div>
+            <p>Start from a ready-made demo night or adjust recording length, number of nights, and sampling rate.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-title">Interactive Stage Painter</div>
-            <p>Paint <code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>, and <code>+MA</code> epochs directly on the hypnogram or generate natural sleep cycles for any length.</p>
+            <div class="about-card-title">Paint Sleep Stages &amp; Events</div>
+            <p>Click and drag on the hypnogram to paint <code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>, and micro-arousals (<code>+MA</code>), or generate natural sleep cycles.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-title">Live EEG Preview</div>
-            <p>Inspect real synthesized waveforms, K-complexes, spindles, blinks, artifacts, and Welch PSD band power before exporting.</p>
+            <div class="about-card-title">Preview Live EEG</div>
+            <p>Check realistic sleep waveforms, spindles, K-complexes, artifacts, and frequency bands before saving.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-title">Direct Disk Export</div>
-            <p>Writes BrainVision INT_16 files and paired <code>.Markers</code> directly to your chosen folder path with zero cloud upload.</p>
+            <div class="about-card-title">Export BrainVision Files</div>
+            <p>Save complete BrainVision recordings (<code>.vhdr</code>) and paired <code>.Markers</code> files directly to your chosen folder.</p>
           </div>
         </div>
         <div class="about-footer">
           <span id="about_version_pill" class="about-pill hidden"></span>
           <span class="about-pill">100% Local &amp; Private</span>
-          <span class="about-pill">Light · Night · Dark OLED themes</span>
         </div>
       </div>
     </header>
@@ -84,7 +83,7 @@
               />
             </div>
           </div>
-          <button type="button" id="browse_dir_btn" class="btn btn-sky">Browse…</button>
+          <button type="button" id="browse_dir_btn" class="btn">Browse…</button>
           <button type="button" id="default_dir_btn" class="btn">Default</button>
         </div>
 
@@ -118,7 +117,7 @@
       <div class="section-header">
         <h2>2. Sleep Architecture &amp; Length</h2>
         <div class="section-header-actions">
-          <span id="arch_summary_badge" class="meta-pill is-sky">60 min · 120 epochs</span>
+          <span id="arch_summary_badge" class="meta-pill">60 min · 120 epochs</span>
         </div>
       </div>
 
@@ -171,16 +170,16 @@
         <div class="hypno-toolbar">
           <div class="brush-group" id="brush_group">
             <span class="field-label" style="margin-right:2px;">Paint Brush:</span>
-            <button type="button" class="brush-btn is-active" data-brush="W"><span class="brush-dot" style="background:#d98236;"></span>W</button>
+            <button type="button" class="brush-btn is-active" data-brush="W"><span class="brush-dot" style="background:#64748b;"></span>W</button>
             <button type="button" class="brush-btn" data-brush="N1"><span class="brush-dot" style="background:#5dade2;"></span>N1</button>
             <button type="button" class="brush-btn" data-brush="N2"><span class="brush-dot" style="background:#2e86c1;"></span>N2</button>
             <button type="button" class="brush-btn" data-brush="N3"><span class="brush-dot" style="background:#3a5f9e;"></span>N3</button>
-            <button type="button" class="brush-btn" data-brush="REM"><span class="brush-dot" style="background:#8b72be;"></span>REM</button>
+            <button type="button" class="brush-btn" data-brush="REM"><span class="brush-dot" style="background:#5a9a74;"></span>REM</button>
             <button type="button" class="brush-btn" data-brush="MA"><span class="brush-dot" style="background:#de6b76;"></span>+MA</button>
             <button type="button" class="brush-btn" data-brush="INSPECT">Inspect</button>
           </div>
           <div class="brush-group">
-            <button type="button" id="plan_natural_btn" class="btn btn-sm btn-sky" title="Generate natural ultradian sleep cycles">Natural Cycles</button>
+            <button type="button" id="plan_natural_btn" class="btn btn-sm" title="Generate natural ultradian sleep cycles">Natural Cycles</button>
             <button type="button" id="plan_random_btn" class="btn btn-sm" title="Generate randomized realistic sleep cycles">Randomize</button>
             <select id="plan_fill_select" class="select-input" style="width:auto;height:26px;font-size:11.5px;padding:2px 24px 2px 8px;" title="Fill all epochs with one stage">
               <option value="">Fill all…</option>
@@ -313,7 +312,7 @@
                 <input id="custom_ev_name" type="text" class="text-input" placeholder="e.g. Cue_Tone" style="width:155px;height:28px;" />
                 <input id="custom_ev_min" type="number" class="text-input" placeholder="min" min="0" max="240" step="0.5" value="5" style="width:76px;height:28px;" />
                 <span class="field-label">min</span>
-                <button type="button" id="add_custom_ev_btn" class="btn btn-sm btn-sky">+ Add</button>
+                <button type="button" id="add_custom_ev_btn" class="btn btn-sm">+ Add</button>
               </div>
               <div id="custom_events_list" class="chip-row" style="margin-top:4px;"></div>
             </div>

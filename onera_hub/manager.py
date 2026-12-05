@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -101,23 +102,31 @@ def _resolve_child_python() -> str:
     return str(exe)
 
 
-def apply_windows_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
+def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
     """Apply the Onera .ico icon to a pywebview WinForms window safely."""
-    if os.name != "nt" or window is None or not icon_path.is_file():
+    if os.name != "nt" or window is None or not Path(icon_path).is_file():
         return
     try:
         native = getattr(window, "native", None)
         if native is None:
             return
 
+        icon_str = str(icon_path)
         try:
-            if not getattr(native, "InvokeRequired", False):
-                import clr  # type: ignore[import-not-found]
+            import clr  # type: ignore[import-not-found]
 
-                clr.AddReference("System.Drawing")
-                from System.Drawing import Icon  # type: ignore[import-not-found]
+            clr.AddReference("System")
+            clr.AddReference("System.Drawing")
+            from System import Action  # type: ignore[import-not-found]
+            from System.Drawing import Icon  # type: ignore[import-not-found]
 
-                native.Icon = Icon(str(icon_path))
+            def _set_winforms_icon() -> None:
+                native.Icon = Icon(icon_str)
+
+            if getattr(native, "InvokeRequired", False):
+                native.Invoke(Action(_set_winforms_icon))
+            else:
+                _set_winforms_icon()
         except Exception:
             pass
 
@@ -128,13 +137,43 @@ def apply_windows_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
         if hwnd <= 0:
             return
 
-        user32 = ctypes.windll.user32
-        h_icon = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x00000010 | 0x00000040)
-        if h_icon:
-            user32.SendMessageW(hwnd, 0x0080, 0, h_icon)
-            user32.SendMessageW(hwnd, 0x0080, 1, h_icon)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = wintypes.LPARAM
+
+        cx_sm = user32.GetSystemMetrics(49) or 16
+        cy_sm = user32.GetSystemMetrics(50) or 16
+        cx_big = user32.GetSystemMetrics(11) or 32
+        cy_big = user32.GetSystemMetrics(12) or 32
+
+        h_small = user32.LoadImageW(None, icon_str, 1, cx_sm, cy_sm, 0x00000010)
+        if h_small:
+            user32.SendMessageW(hwnd, 0x0080, 0, h_small)
+
+        h_big = user32.LoadImageW(None, icon_str, 1, cx_big, cy_big, 0x00000010)
+        if h_big:
+            user32.SendMessageW(hwnd, 0x0080, 1, h_big)
     except Exception:
         pass
+
+
+apply_windows_icon = apply_window_icon
 
 
 def focus_native_window(window: Any) -> None:
@@ -609,8 +648,10 @@ class HubManager:
             inst.js_api = api
 
         try:
-            win.events.shown += lambda w=win: apply_windows_icon(w, ICON_PATH)
+            win.events.shown += lambda w=win: apply_window_icon(w, ICON_PATH)
+            win.events.loaded += lambda w=win: apply_window_icon(w, ICON_PATH)
             win.events.closed += lambda a=app_id, g=gen, w=win: self._on_child_window_closed(a, g, w)
+            apply_window_icon(win, ICON_PATH)
         except Exception:
             pass
 

@@ -4,13 +4,6 @@
 
   var STAGE_ORDER = ["W", "N1", "N2", "N3", "REM"];
   var PROB_DISPLAY_INDICES = [0, 4, 1, 2, 3]; // Hypnogram order: W, REM, N1, N2, N3
-  var STAGE_PASTEL = {
-    W: ["rgba(242, 185, 116, 0.36)", "rgba(217, 130, 54, 0.55)"],
-    N1: ["rgba(125, 191, 237, 0.34)", "rgba(91, 143, 217, 0.50)"],
-    N2: ["rgba(91, 143, 217, 0.34)", "rgba(91, 143, 217, 0.58)"],
-    N3: ["rgba(74, 115, 184, 0.38)", "rgba(74, 115, 184, 0.62)"],
-    REM: ["rgba(148, 122, 206, 0.36)", "rgba(139, 114, 190, 0.60)"]
-  };
   var STAGE_Y_MAP = { N3: 0.0, S4: 0.0, N2: 1.0, N1: 2.0, REM: 3.0, W: 4.0 };
 
   function $(id) { return document.getElementById(id); }
@@ -326,6 +319,9 @@
   var state = {
     recMeta: null,
     ignorePairs: [["", ""]],
+    savedScorings: [],
+    resumeFile: null,
+    selectedSavedId: "",
     session: null,
     activeEp: 0,
     selectedEps: [],
@@ -341,6 +337,14 @@
   var visualMs = null;
   var customEegMs = null;
   var customEegTouched = false;
+
+  function syncConfidenceSliderTrack() {
+    var sl = $("confidence_slider");
+    if (!sl) return;
+    var min = Number(sl.min || 0), max = Number(sl.max || 100), val = Number(sl.value || 60);
+    var pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+    sl.style.setProperty("--slider-pct", pct.toFixed(1) + "%");
+  }
 
   function syncConsensusUI() {
     var enabled = Boolean($("multi_electrode_chk") && $("multi_electrode_chk").checked);
@@ -394,7 +398,7 @@
       var s1 = document.createElement("select");
       s1.className = "select-input";
       fillSelect(s1, markers, pair[0], "(None)");
-      s1.onchange = function () { state.ignorePairs[idx][0] = s1.value; };
+      s1.onchange = function () { state.ignorePairs[idx][0] = s1.value; updateRecordingMarkerPills(); };
       f1.appendChild(l1);
       f1.appendChild(s1);
 
@@ -406,7 +410,7 @@
       var s2 = document.createElement("select");
       s2.className = "select-input";
       fillSelect(s2, markers, pair[1], "(None)");
-      s2.onchange = function () { state.ignorePairs[idx][1] = s2.value; };
+      s2.onchange = function () { state.ignorePairs[idx][1] = s2.value; updateRecordingMarkerPills(); };
       f2.appendChild(l2);
       f2.appendChild(s2);
 
@@ -415,6 +419,34 @@
       wrap.appendChild(row);
     });
     $("remove_ignore_pair_btn").disabled = state.ignorePairs.length <= 1;
+    updateRecordingMarkerPills();
+  }
+
+  function updateRecordingMarkerPills() {
+    var wrap = $("recording_marker_pills");
+    if (!wrap) return;
+    var markers = (state.recMeta && state.recMeta.marker_labels) || [];
+    if (!markers.length) {
+      wrap.innerHTML =
+        "<span style='font-size:12px;color:var(--onera-muted);font-weight:600;'>Markers:</span>" +
+        "<span style='font-size:12px;color:var(--onera-muted);'>None</span>";
+      return;
+    }
+    var lightsSel = $("lightsoff_select");
+    var activeLights = lightsSel ? String(lightsSel.value || "") : "";
+    var ignoreSet = {};
+    (state.ignorePairs || []).forEach(function (pair) {
+      if (pair[0]) ignoreSet[pair[0]] = true;
+      if (pair[1]) ignoreSet[pair[1]] = true;
+    });
+    wrap.innerHTML =
+      "<span style='font-size:12px;color:var(--onera-muted);font-weight:600;'>Markers:</span>" +
+      markers.map(function (m) {
+        var cls = (activeLights && m === activeLights)
+          ? "is-lights"
+          : (ignoreSet[m] ? "is-ignore" : "");
+        return "<span class='marker-pill" + (cls ? (" " + cls) : "") + "'>" + escHtml(m) + "</span>";
+      }).join("");
   }
 
   function renderRecordingMeta(rec) {
@@ -434,22 +466,6 @@
       metaPill("Channels:", String(rec.n_channels));
 
     var markers = rec.marker_labels || [];
-    if (markers.length) {
-      $("recording_marker_pills").innerHTML =
-        "<span style='font-size:12px;color:var(--onera-muted);font-weight:600;'>Markers:</span>" +
-        markers.map(function (m) {
-          var low = m.toLowerCase().replace(/[_\s-]/g, "");
-          var cls = (low.indexOf("lightsoff") >= 0 || low.indexOf("lightoff") >= 0 || low.indexOf("lightson") >= 0)
-            ? "is-lights"
-            : (isCalibrationMarker(m) ? "is-cal" : "is-event");
-          return "<span class='marker-pill " + cls + "'>" + escHtml(m) + "</span>";
-        }).join("");
-    } else {
-      $("recording_marker_pills").innerHTML =
-        "<span style='font-size:12px;color:var(--onera-muted);font-weight:600;'>Markers:</span>" +
-        "<span style='font-size:12px;color:var(--onera-muted);'>None</span>";
-    }
-
     var defs = rec.defaults || {};
     fillSelect($("lightsoff_select"), markers, defs.lightsoff || "", "(None — Start from Sample 1)");
     state.ignorePairs = [[defs.ignore_start_1 || "", defs.ignore_stop_1 || ""]];
@@ -467,6 +483,199 @@
     customEegTouched = false;
     customEegMs.setOptions(eegCands, defs.custom_eegs || []);
     syncConsensusUI();
+    renderSavedScorings(rec.saved_scorings || []);
+  }
+
+  var RESUME_DROP_HINT = "Or drop .Markers / .vmrk / .tsv / .csv / .txt / .json";
+
+  function applyYasaConfigFromSidecar(ycfg) {
+    if (!ycfg || !state.recMeta) return false;
+    var allChs = state.recMeta.ch_names || [];
+    var defs = state.recMeta.defaults || {};
+    var eegCands = defs.eeg_candidates || allChs;
+    var changed = false;
+
+    if (Array.isArray(ycfg.refs)) {
+      var validRefs = ycfg.refs.filter(function (c) { return allChs.indexOf(c) >= 0; });
+      refMs.setOptions(allChs, validRefs);
+      changed = true;
+    }
+
+    var activeEegs = Array.isArray(ycfg.active_eegs)
+      ? ycfg.active_eegs.filter(function (c) { return allChs.indexOf(c) >= 0; })
+      : [];
+    if (activeEegs.length > 1) {
+      $("multi_electrode_chk").checked = true;
+      var sortedActive = activeEegs.slice().sort().join("|");
+      var presetDefs = [
+        ["Frontal-Central Quad [F3, F4, C3, C4] (Recommended)", ["C3", "C4", "F3", "F4"]],
+        ["Central Pair [C3, C4] (Fast, YASA-Native)", ["C3", "C4"]],
+        ["Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]", ["C3", "C4", "F3", "F4", "O1", "O2"]]
+      ];
+      var matchedPreset = "Custom EEG Channels";
+      for (var pi = 0; pi < presetDefs.length; pi++) {
+        if (presetDefs[pi][1].join("|") === sortedActive) {
+          matchedPreset = presetDefs[pi][0];
+          break;
+        }
+      }
+      $("preset_select").value = matchedPreset;
+      customEegTouched = true;
+      customEegMs.setOptions(eegCands, activeEegs);
+      if (eegCands.indexOf(activeEegs[0]) >= 0) $("primary_eeg_select").value = activeEegs[0];
+      changed = true;
+    } else if (activeEegs.length === 1) {
+      $("multi_electrode_chk").checked = false;
+      if (eegCands.indexOf(activeEegs[0]) >= 0) $("primary_eeg_select").value = activeEegs[0];
+      changed = true;
+    }
+    syncConsensusUI();
+
+    if (Object.prototype.hasOwnProperty.call(ycfg, "eog")) {
+      $("eog_select").value = (ycfg.eog && allChs.indexOf(ycfg.eog) >= 0) ? ycfg.eog : "";
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(ycfg, "emg")) {
+      $("emg_select").value = (ycfg.emg && allChs.indexOf(ycfg.emg) >= 0) ? ycfg.emg : "";
+      changed = true;
+    }
+    if (typeof ycfg.thresh === "number" && !isNaN(ycfg.thresh)) {
+      var thr = Math.max(30, Math.min(99, Math.round(ycfg.thresh)));
+      $("confidence_slider").value = String(thr);
+      $("confidence_val").textContent = thr + "%";
+      syncConfidenceSliderTrack();
+      changed = true;
+    }
+    return changed;
+  }
+
+  function syncResumeSelectedUI(applyChannels) {
+    var sel = $("resume_saved_select");
+    var metaEl = $("resume_saved_meta");
+    var restoreBtn = $("resume_restore_cfg_btn");
+    var selId = sel ? String(sel.value || "") : "";
+    state.selectedSavedId = selId;
+
+    var item = null;
+    for (var i = 0; i < state.savedScorings.length; i++) {
+      if (state.savedScorings[i].id === selId) {
+        item = state.savedScorings[i];
+        break;
+      }
+    }
+
+    if (!item) {
+      if (metaEl) metaEl.textContent = state.savedScorings.length ? "Using external file below." : "";
+      if (restoreBtn) restoreBtn.classList.add("hidden");
+      return;
+    }
+
+    var isAutoMode = item.scoring_mode === "auto";
+    if ($("resume_mode_yasa")) $("resume_mode_yasa").checked = isAutoMode;
+    if ($("resume_mode_manual")) $("resume_mode_manual").checked = !isAutoMode;
+
+    var parts = [];
+    if (item.location) parts.push(item.location);
+    if (item.scoring_mode) parts.push("mode: " + item.scoring_mode);
+    if (typeof item.n_scored === "number" && typeof item.n_epochs === "number" && item.n_epochs > 0) {
+      parts.push(item.n_scored + "/" + item.n_epochs + " scored");
+    }
+    if (typeof item.n_edits === "number" && item.n_edits > 0) {
+      parts.push(item.n_edits + " edits");
+    }
+
+    var hasYasaCfg = Boolean(item.yasa_config && Array.isArray(item.yasa_config.active_eegs) && item.yasa_config.active_eegs.length);
+    if (hasYasaCfg && applyChannels) {
+      if (applyYasaConfigFromSidecar(item.yasa_config)) {
+        parts.push("YASA channels restored");
+      }
+      if (restoreBtn) restoreBtn.classList.add("hidden");
+    } else if (hasYasaCfg && restoreBtn) {
+      restoreBtn.classList.remove("hidden");
+    } else if (restoreBtn) {
+      restoreBtn.classList.add("hidden");
+    }
+
+    if (metaEl) metaEl.textContent = parts.join(" · ");
+  }
+
+  function renderSavedScorings(list) {
+    state.savedScorings = Array.isArray(list) ? list.slice() : [];
+    state.resumeFile = null;
+    if ($("resume_file_input")) $("resume_file_input").value = "";
+    if ($("resume_file_name")) {
+      $("resume_file_name").textContent = RESUME_DROP_HINT;
+      $("resume_file_name").title = "";
+    }
+
+    var wrap = $("resume_detected_wrap");
+    var sel = $("resume_saved_select");
+    if (!wrap || !sel) return;
+
+    if (!state.savedScorings.length) {
+      wrap.classList.add("hidden");
+      sel.innerHTML = "";
+      state.selectedSavedId = "";
+      if ($("resume_saved_meta")) $("resume_saved_meta").textContent = "";
+      if ($("resume_restore_cfg_btn")) $("resume_restore_cfg_btn").classList.add("hidden");
+      if ($("resume_mode_manual")) $("resume_mode_manual").checked = true;
+      return;
+    }
+
+    wrap.classList.remove("hidden");
+    sel.innerHTML = "";
+    var optNone = document.createElement("option");
+    optNone.value = "";
+    optNone.textContent = "(None — browse or drop external file)";
+    sel.appendChild(optNone);
+
+    state.savedScorings.forEach(function (item) {
+      var opt = document.createElement("option");
+      opt.value = item.id;
+      var bits = [item.filename];
+      if (item.scoring_mode) bits.push(item.scoring_mode);
+      if (item.mtime_label) bits.push(item.mtime_label);
+      opt.textContent = bits.join(" · ");
+      sel.appendChild(opt);
+    });
+
+    sel.value = state.savedScorings[0].id;
+    syncResumeSelectedUI(false);
+  }
+
+  function setExternalResumeFile(file) {
+    state.resumeFile = file || null;
+    var nameEl = $("resume_file_name");
+    if (nameEl) {
+      nameEl.textContent = file ? file.name : RESUME_DROP_HINT;
+      nameEl.title = file ? file.name : "";
+    }
+    if (!file) return;
+
+    if ($("resume_saved_select")) $("resume_saved_select").value = "";
+    state.selectedSavedId = "";
+    if ($("resume_restore_cfg_btn")) $("resume_restore_cfg_btn").classList.add("hidden");
+    if ($("resume_saved_meta")) {
+      $("resume_saved_meta").textContent = state.savedScorings.length ? "Using external file below." : "";
+    }
+
+    if (/\.json$/i.test(file.name) && typeof FileReader !== "undefined") {
+      var reader = new FileReader();
+      reader.onload = function () {
+        try {
+          var parsed = JSON.parse(String(reader.result || "{}"));
+          if (parsed && typeof parsed === "object") {
+            var isAuto = parsed.scoring_mode === "auto";
+            if ($("resume_mode_yasa")) $("resume_mode_yasa").checked = isAuto;
+            if ($("resume_mode_manual")) $("resume_mode_manual").checked = !isAuto;
+            if (parsed.yasa_config) applyYasaConfigFromSidecar(parsed.yasa_config);
+          }
+        } catch (e) {}
+      };
+      reader.readAsText(file);
+    } else {
+      if ($("resume_mode_manual")) $("resume_mode_manual").checked = true;
+    }
   }
 
   function selectRecording(recKey) {
@@ -553,6 +762,30 @@
     return [lbl1 || "Scorer 1", lbl2 || "Scorer 2"];
   }
 
+  function hasSelectedConsensusFiles() {
+    var s1 = $("cons_s1_file_input");
+    var s2 = $("cons_s2_file_input");
+    var f1 = s1 && s1.files && s1.files.length > 0;
+    var f2 = s2 && s2.files && s2.files.length > 0;
+    return Boolean(f1 || f2);
+  }
+
+  function setConsensusExpanded(expanded) {
+    var card = $("consensus_mode_card");
+    var btn = $("consensus_toggle_btn");
+    var body = $("consensus_card_body");
+    if (!card || !btn || !body) return;
+    var open = Boolean(expanded);
+    card.classList.toggle("is-collapsed", !open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    body.setAttribute("aria-hidden", open ? "false" : "true");
+    if (open) {
+      body.removeAttribute("inert");
+    } else {
+      body.setAttribute("inert", "");
+    }
+  }
+
   function syncConsensusLabelsFromFiles() {
     var f1 = $("cons_s1_file_input").files && $("cons_s1_file_input").files[0];
     var f2 = $("cons_s2_file_input").files && $("cons_s2_file_input").files[0];
@@ -580,7 +813,19 @@
       state.progressES = null;
     }
 
-    if (mode === "consensus") {
+    if (mode === "resume") {
+      var hasExtResume = Boolean(state.resumeFile);
+      var hasDiscResume = Boolean(state.selectedSavedId);
+      if (!hasExtResume && !hasDiscResume) {
+        $("progress_section").classList.remove("hidden");
+        $("progress_card").classList.add("hidden");
+        $("scoring_error_callout").textContent = "❌ Please select a detected session or browse/drop a scoring file before starting Resume / Edit Scoring.";
+        $("scoring_error_callout").classList.remove("hidden");
+        scrollToProgressBar();
+        return;
+      }
+    } else if (mode === "consensus") {
+      setConsensusExpanded(true);
       var c1 = $("cons_s1_file_input").files && $("cons_s1_file_input").files[0];
       var c2 = $("cons_s2_file_input").files && $("cons_s2_file_input").files[0];
       if (!c1 || !c2) {
@@ -610,7 +855,8 @@
       confidence_thresh: Number($("confidence_slider").value) || 60,
       exclude_forced_wake: $("exclude_forced_wake_chk").checked,
       manual_chs: visualMs.getValues(),
-      resume_with_yasa: $("resume_yasa_chk").checked,
+      resume_with_yasa: Boolean($("resume_mode_yasa") && $("resume_mode_yasa").checked),
+      resume_session_id: (mode === "resume" && !state.resumeFile && state.selectedSavedId) ? state.selectedSavedId : "",
       scorer1_label: ($("cons_s1_label_input").value || "").trim() || "Scorer 1",
       scorer2_label: ($("cons_s2_label_input").value || "").trim() || "Scorer 2",
       flag_ma_diffs: $("cons_flag_ma_chk").checked,
@@ -621,8 +867,7 @@
     var fd = new FormData();
     fd.append("config", JSON.stringify(cfg));
     if (mode === "resume") {
-      var files = $("resume_file_input").files;
-      if (files && files[0]) fd.append("resume_file", files[0]);
+      if (state.resumeFile) fd.append("resume_file", state.resumeFile);
     } else if (mode === "consensus") {
       var s1Files = $("cons_s1_file_input").files;
       var s2Files = $("cons_s2_file_input").files;
@@ -846,9 +1091,9 @@
     var epNum = idx + 1;
 
     var inspectPill = pillHtml(
-      "Inspecting",
+      "Inspecting:",
       "Ep #" + epNum + " (" + ep.time_start[idx] + "–" + ep.time_end[idx] + ")",
-      "var(--onera-amber-bg)", "var(--onera-amber-border)", "var(--onera-amber-fg)", true
+      "var(--onera-surface)", "var(--onera-border)", "var(--onera-fg)", true
     );
     var multiSelPill = "";
     if (state.selectedEps.length > 1) {
@@ -856,7 +1101,7 @@
       multiSelPill = pillHtml(
         "Selected:",
         sSorted.length + " Epochs (Ep #" + (sSorted[0] + 1) + "–#" + (sSorted[sSorted.length - 1] + 1) + ") — Click a stage button above to apply to all",
-        "var(--onera-lavender-bg)", "var(--onera-lavender-border)", "var(--onera-lavender-fg)", true
+        "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", true
       );
     }
 
@@ -875,7 +1120,7 @@
       var resLbl = (rf.sidecar_used && rf.format !== ".onera.json") ? (rf.filename + " (+ session state)") : rf.filename;
       resumePills += pillHtml("Resumed:", resLbl, "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false);
       if (rf.warning) {
-        resumePills += pillHtml("Import Note:", rf.warning, "var(--onera-amber-bg)", "var(--onera-amber-border)", "var(--onera-amber-fg)", false);
+        resumePills += pillHtml("Import Note:", rf.warning, "var(--onera-surface)", "var(--onera-border)", "var(--onera-fg)", false);
       }
     }
 
@@ -890,29 +1135,32 @@
       var visChs = waveView ? waveView.getVisibleChannelNames() : sess.display_chs;
       row1 =
         pillHtml("Recording:", sess.recording_label, null, null, null, false, "onera-fs-hide-pill") +
-        pillHtml("Mode:", "Manual", "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", true) +
-        pillHtml("Scored:", nScored + " / " + nEp + " (" + pctSc.toFixed(1) + "%)", "var(--onera-sage-bg)", "var(--onera-sage-border)", "var(--onera-sage-fg)", false) +
-        pillHtml("Remaining Unscored:", String(nUns), nUns > 0 ? "var(--onera-amber-bg)" : "var(--onera-sage-bg)", nUns > 0 ? "var(--onera-amber-border)" : "var(--onera-sage-border)", nUns > 0 ? "var(--onera-amber-fg)" : "var(--onera-sage-fg)", false) +
+        pillHtml("Mode:", "Manual", null, null, null, false) +
+        pillHtml("Scored:", nScored + " / " + nEp + " (" + pctSc.toFixed(1) + "%)", nUns === 0 ? "var(--onera-sage-bg)" : null, nUns === 0 ? "var(--onera-sage-border)" : null, nUns === 0 ? "var(--onera-sage-fg)" : null, false) +
+        pillHtml("Remaining Unscored:", String(nUns), nUns === 0 ? "var(--onera-sage-bg)" : null, nUns === 0 ? "var(--onera-sage-border)" : null, nUns === 0 ? "var(--onera-sage-fg)" : null, false) +
         pillHtml("Channels:", visChs.join(", "), null, null, null, false, "onera-fs-hide-pill") +
         resumePills + timingPill;
 
       var stagePill = "";
-      if (ep.is_manual_edit[idx]) {
+      var isArtM = ep.final_stage[idx] === "ART";
+      if (isArtM) {
+        stagePill = pillHtml("Stage:", "ART" + maSuffix + (ep.is_manual_edit[idx] ? " (Edited)" : ""), "var(--onera-coral-bg)", "var(--onera-coral-border)", "var(--onera-coral-fg)", false);
+      } else if (ep.is_manual_edit[idx]) {
         var stVal = (ep.auto_stage[idx] !== "UNS" && ep.auto_stage[idx] !== ep.final_stage[idx])
           ? ("Override: " + ep.auto_stage[idx] + " → Manual: " + ep.final_stage[idx] + maSuffix)
-          : ("Manual: " + ep.final_stage[idx] + maSuffix);
-        stagePill = pillHtml("Stage:", stVal, "var(--onera-sage-bg)", "var(--onera-sage-border)", "var(--onera-sage-fg)", false);
+          : (ep.final_stage[idx] + maSuffix + " (Edited)");
+        stagePill = pillHtml("Stage:", stVal, "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false);
       } else if (ep.final_stage[idx] !== "UNS" && ep.base_status[idx] === "Imported") {
-        stagePill = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Imported)", "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false);
+        stagePill = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Imported)");
       } else if (ep.override_source[idx]) {
-        stagePill = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Wake Override)", "var(--onera-amber-bg)", "var(--onera-amber-border)", "var(--onera-amber-fg)", false);
+        stagePill = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Wake Override)");
       } else {
         stagePill = pillHtml("Stage:", "Unscored (UNS)" + maSuffix);
       }
 
       var epEvs = (sess.epoch_events && sess.epoch_events[String(idx)]) || [];
       var markersPill = epEvs.length
-        ? pillHtml("Markers in Epoch:", epEvs.map(function (ev) { return ev[1] + " (" + Number(ev[0]).toFixed(1) + "s)"; }).join(", "), "var(--onera-lavender-bg)", "var(--onera-lavender-border)", "var(--onera-lavender-fg)", false)
+        ? pillHtml("Markers in Epoch:", epEvs.map(function (ev) { return ev[1] + " (" + Number(ev[0]).toFixed(1) + "s)"; }).join(", "))
         : "";
       row2 = inspectPill + multiSelPill + stagePill + markersPill;
     } else if (sess.is_consensus_mode && sess.consensus) {
@@ -928,16 +1176,16 @@
       var nTotC = Number(counts.total_flagged || 0);
       var nTie = Number(cons.n_yasa_resolved || 0);
       var tiePill = cons.auto_resolve_yasa
-        ? pillHtml("YASA Tie-Breaks:", String(nTie), "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false)
+        ? pillHtml("YASA Tie-Breaks:", String(nTie), nTie > 0 ? "var(--onera-sky-bg)" : null, nTie > 0 ? "var(--onera-sky-border)" : null, nTie > 0 ? "var(--onera-sky-fg)" : null, false)
         : "";
 
       row1 =
         pillHtml("Recording:", sess.recording_label, null, null, null, false, "onera-fs-hide-pill") +
-        pillHtml("Mode:", sess.has_yasa ? "Consensus + YASA" : "Consensus", "var(--onera-lavender-bg)", "var(--onera-lavender-border)", "var(--onera-lavender-fg)", true) +
+        pillHtml("Mode:", sess.has_yasa ? "Consensus + YASA" : "Consensus") +
         pillHtml("Epochs:", nEp + " (" + formatHms(nEp * 30) + ")") +
-        pillHtml("Agreement:", agrTxt, "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", true) +
-        pillHtml("Cohen's κ:", kapTxt, "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", true) +
-        pillHtml("Resolved:", nRes + " / " + nTotC, "var(--onera-sage-bg)", "var(--onera-sage-border)", "var(--onera-sage-fg)", false) +
+        pillHtml("Agreement:", agrTxt) +
+        pillHtml("Cohen's κ:", kapTxt) +
+        pillHtml("Resolved:", nRes + " / " + nTotC, nRes > 0 ? "var(--onera-sky-bg)" : null, nRes > 0 ? "var(--onera-sky-border)" : null, nRes > 0 ? "var(--onera-sky-fg)" : null, false) +
         pillHtml("Unresolved:", String(nUnres), nUnres > 0 ? "var(--onera-coral-bg)" : "var(--onera-sage-bg)", nUnres > 0 ? "var(--onera-coral-border)" : "var(--onera-sage-border)", nUnres > 0 ? "var(--onera-coral-fg)" : "var(--onera-sage-fg)", true) +
         tiePill + timingPill;
 
@@ -946,11 +1194,11 @@
       var stDiff = Boolean(cons.stage_diff[idx]);
       var resolvedHere = (counts.resolved_indices || []).indexOf(idx) >= 0;
       var stTextC = ep.final_stage[idx] + maSuffix + (ep.is_manual_edit[idx] ? " (Resolved)" : (stDiff && !cons.yasa_resolved[idx] ? " (" + s1Lbl + " default)" : " (" + ep.status[idx] + ")"));
-      var stStyle = (stDiff && !cons.yasa_resolved[idx] && !ep.is_manual_edit[idx])
+      var stStyle = ep.final_stage[idx] === "ART" || (stDiff && !cons.yasa_resolved[idx] && !ep.is_manual_edit[idx])
         ? ["var(--onera-coral-bg)", "var(--onera-coral-border)", "var(--onera-coral-fg)"]
         : (ep.is_manual_edit[idx] || resolvedHere
-            ? ["var(--onera-sage-bg)", "var(--onera-sage-border)", "var(--onera-sage-fg)"]
-            : ["var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)"]);
+            ? ["var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)"]
+            : [null, null, null]);
 
       var yasaPillC = "";
       if (sess.has_yasa && ep.raw_yasa_stage && ep.confidence_pct[idx] !== null) {
@@ -981,21 +1229,23 @@
         pillHtml("Mean Conf:", meanConf.toFixed(1) + "%") +
         (isMultiEeg ? pillHtml("Agreement:", meanAgr.toFixed(1) + "%") : "") +
         pillHtml("Flagged (<" + Math.round(sess.thresh) + "%):", String(nFlagged), nFlagged > 0 ? "var(--onera-coral-bg)" : "var(--onera-sage-bg)", nFlagged > 0 ? "var(--onera-coral-border)" : "var(--onera-sage-border)", nFlagged > 0 ? "var(--onera-coral-fg)" : "var(--onera-sage-fg)") +
-        pillHtml("Manual Edits:", String(nEdited), nEdited > 0 ? "var(--onera-sage-bg)" : null, nEdited > 0 ? "var(--onera-sage-border)" : null, nEdited > 0 ? "var(--onera-sage-fg)" : null) +
+        pillHtml("Manual Edits:", String(nEdited), nEdited > 0 ? "var(--onera-sky-bg)" : null, nEdited > 0 ? "var(--onera-sky-border)" : null, nEdited > 0 ? "var(--onera-sky-fg)" : null) +
         resumePills + timingPill;
 
       var epConf = Number(ep.confidence_pct[idx] || 0);
       var confLow = epConf < Number(sess.thresh);
       var stagePillA = "";
-      if (ep.is_manual_edit[idx]) {
+      if (ep.final_stage[idx] === "ART") {
+        stagePillA = pillHtml("Stage:", "ART" + maSuffix + (ep.is_manual_edit[idx] ? " (Edited)" : ""), "var(--onera-coral-bg)", "var(--onera-coral-border)", "var(--onera-coral-fg)", false);
+      } else if (ep.is_manual_edit[idx]) {
         var stText = ep.auto_stage[idx] !== ep.final_stage[idx]
-          ? ("Auto: " + ep.auto_stage[idx] + " → Manual: " + ep.final_stage[idx] + maSuffix)
-          : ("Manual: " + ep.final_stage[idx] + maSuffix);
-        stagePillA = pillHtml("Stage:", stText, "var(--onera-sage-bg)", "var(--onera-sage-border)", "var(--onera-sage-fg)", false);
+          ? ("Auto: " + ep.auto_stage[idx] + " → Manual: " + ep.final_stage[idx] + maSuffix + " (Edited)")
+          : (ep.final_stage[idx] + maSuffix + " (Edited)");
+        stagePillA = pillHtml("Stage:", stText, "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false);
       } else if (ep.override_source[idx]) {
-        stagePillA = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Wake Override)", "var(--onera-amber-bg)", "var(--onera-amber-border)", "var(--onera-amber-fg)", false);
+        stagePillA = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Wake Override)");
       } else {
-        stagePillA = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Auto)", "var(--onera-sky-bg)", "var(--onera-sky-border)", "var(--onera-sky-fg)", false);
+        stagePillA = pillHtml("Stage:", ep.final_stage[idx] + maSuffix + " (Auto)");
       }
 
       row2 =
@@ -1055,9 +1305,9 @@
           badge.style.borderColor = "var(--onera-coral-border)";
         } else if (cons.flag_ma_diffs && maDiff) {
           badge.textContent = "+MA Diff";
-          badge.style.background = "var(--onera-amber-bg)";
-          badge.style.color = "var(--onera-amber-fg)";
-          badge.style.borderColor = "var(--onera-amber-border)";
+          badge.style.background = "var(--onera-sky-bg)";
+          badge.style.color = "var(--onera-sky-fg)";
+          badge.style.borderColor = "var(--onera-sky-border)";
         } else {
           badge.textContent = "Agreed";
           badge.style.background = "var(--onera-sage-bg)";
@@ -1108,13 +1358,14 @@
           var si = PROB_DISPLAY_INDICES[di];
           var sname = STAGE_ORDER[si];
           var pv = Number(probs[si] || 0);
-          var cols = STAGE_PASTEL[sname];
           var isW = sname === winStage;
           var pvW = Math.min(100.0, Math.max(0.0, pv));
+          var fillBg = isW ? "var(--onera-prob-win-bg)" : "var(--onera-prob-sec-bg)";
+          var barBorder = isW ? " style='border-color:var(--onera-sky-border);'" : "";
           barsHtml +=
-            "<div class='onera-prob-bar" + (isW ? " is-winner" : "") + "'" + (isW ? " style='border-color:" + cols[1] + ";'" : "") +
+            "<div class='onera-prob-bar" + (isW ? " is-winner" : "") + "'" + barBorder +
             " title='" + escHtml(sname) + ": " + pv.toFixed(1) + "% (threshold " + Math.round(thresh) + "%)'>" +
-            "<span class='onera-prob-fill' style='width:" + pvW.toFixed(1) + "%;background:" + cols[0] + ";'></span>" +
+            "<span class='onera-prob-fill' style='width:" + pvW.toFixed(1) + "%;background:" + fillBg + ";'></span>" +
             "<span class='onera-prob-thresh' style='left:" + thLeft.toFixed(1) + "%;'></span>" +
             "<span class='onera-prob-lbl'>" + escHtml(sname) + "</span>" +
             "<span class='onera-prob-val'>" + pv.toFixed(1) + "%</span></div>";
@@ -1212,6 +1463,7 @@
 
     var isManual = Boolean(sess.is_manual_mode);
     var isCons = Boolean(sess.is_consensus_mode);
+    if (isCons) setConsensusExpanded(true);
     var hasYasa = Boolean(sess.has_yasa);
     var modeAttr = isCons ? "consensus" : (isManual ? "manual" : "auto");
     $("inspector_card").setAttribute("data-onera-mode", modeAttr);
@@ -1229,23 +1481,23 @@
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Edited",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Imported",
-      "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-amber-ring);vertical-align:middle;margin-right:3px;'></span>Wake Ov.",
+      "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-muted);vertical-align:middle;margin-right:3px;'></span>Wake Ov.",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-muted);vertical-align:middle;margin-right:3px;'></span>Unscored",
-      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--onera-amber-dot);border:2px solid var(--onera-amber-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
+      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--onera-sel-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
     ] : (isCons ? [
       "<span style='display:inline-block;width:12px;height:2px;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Consensus",
-      "<span style='display:inline-block;width:14px;height:0;border-top:2px dashed var(--onera-lavender-solid);vertical-align:middle;margin-right:3px;'></span>" + escHtml(s2Name) + " Diff",
+      "<span style='display:inline-block;width:14px;height:0;border-top:2px dashed var(--onera-muted);vertical-align:middle;margin-right:3px;'></span>" + escHtml(s2Name) + " Diff",
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-coral-dot);vertical-align:middle;margin-right:3px;'></span>Unresolved",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Resolved",
-      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--onera-amber-dot);border:2px solid var(--onera-amber-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
+      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--onera-sel-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
     ] : [
       "<span style='display:inline-block;width:12px;height:2px;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Stage",
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-coral-dot);vertical-align:middle;margin-right:3px;'></span>Flagged",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Edited",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Normal",
-      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--onera-amber-dot);border:2px solid var(--onera-amber-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
+      "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--onera-sel-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
     ]);
     $("hypno_legend").innerHTML = legendItems.map(function (it) { return "<span style='white-space:nowrap;'>" + it + "</span>"; }).join("");
 
@@ -1671,66 +1923,63 @@
       var sess = state.session;
       if (sess && sess.is_manual_mode) {
         var resumeNameStr = sess.resumed_from ? (sess.resumed_from.filename || sess.resumed_from) : "";
-        var resumeNote = resumeNameStr ? (" Resumed from <code>" + escHtml(resumeNameStr) + "</code> (blue dots show imported stages; green dots show edits).") : "";
+        var resumeNote = resumeNameStr ? (" Loaded from <code>" + escHtml(resumeNameStr) + "</code>.") : "";
         titleEl.textContent = "How Manual Sleep Scoring Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Manual Epoch-by-Epoch Staging</div>" +
-            "<p>Select an epoch on the hypnogram or step sequentially through the night to assign <code>W</code> (<code>0</code>), <code>N1</code> (<code>1</code>), <code>N2</code> (<code>2</code>), <code>N3</code> (<code>3</code>), <code>S4</code>, <code>REM</code> (<code>5</code>), <code>ART</code> (<code>F</code>), or toggle micro-arousal <code>+MA</code> (<code>G</code>)." + resumeNote + "</p>" +
+            "<div class='how-item-title'>What this step does</div>" +
+            "<p>Score 30-second epochs from scratch (or continue from a saved scoring file) using your EEG, EOG, and EMG traces." + resumeNote + "</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Navigating Unscored Epochs &amp; Auto-Advance</div>" +
-            "<p>Use <strong>Prev / Next Unscored</strong> (or <code>←</code> / <code>→</code>) to jump between unscored epochs. With <strong>Auto-Advance</strong> enabled, assigning a stage automatically steps to the next 30s epoch.</p>" +
+            "<div class='how-item-title'>How to use it</div>" +
+            "<ol class='how-modes-list'>" +
+              "<li>Click any epoch on the hypnogram or use <strong>Prev Ep</strong> / <strong>Next Ep</strong> (<code>←</code> / <code>→</code>) to step through the night.</li>" +
+              "<li>Inspect the EEG, EOG, and EMG traces (use <code>↑</code> / <code>↓</code> to adjust amplitude if needed).</li>" +
+              "<li>Assign a stage with the buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA).</li>" +
+              "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
+            "</ol>" +
           "</div>" +
-          "<div class='how-item'>" +
-            "<div class='how-item-title'>Waveform Controls &amp; Multi-Select</div>" +
-            "<p>Switch between <code>30s</code>, <code>60s</code>, or <code>90s</code> flanking context and <code>1 Col</code> / <code>2 Col</code> layouts, drag traces horizontally to pan, drag the left grip dots to reorder leads, add leads with <strong>+ Channel</strong>, or multi-select epochs via <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click and <code>Shift</code> + Drag.</p>" +
-          "</div>" +
-          "<div class='how-tip'><strong>Tips:</strong> Press <code>↑</code> / <code>↓</code> to adjust EEG/EOG amplitude scale quickly, <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo, <code>X</code> to unselect, and <strong>Full Screen</strong> for maximum trace height.</div>";
+          "<div class='how-tip'><strong>Quick tip:</strong> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click or <code>Shift</code> + Drag on the hypnogram to score several epochs at once.</div>";
       } else if (sess && sess.is_consensus_mode) {
         var cons = sess.consensus || {};
         var s1Lbl = escHtml(cons.scorer1_label || "Scorer 1");
         var s2Lbl = escHtml(cons.scorer2_label || "Scorer 2");
-        var yasaBlock = sess.has_yasa
-          ? "<p><strong>YASA 3rd Opinion is active:</strong> the right sidebar displays YASA's 5-stage probabilities alongside " + s1Lbl + " and " + s2Lbl + " calls. Epochs resolved automatically by YASA turn sage green; remaining ties stay flagged in coral rose.</p>"
-          : "<p>Both scorers' stages appear in the sidebar and epoch tooltip. Epochs where stages agree keep union <code>+MA</code> automatically when either scorer marked a micro-arousal.</p>";
         titleEl.textContent = "How Two-Scorer Consensus Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Side-by-Side Comparison &amp; Overlay</div>" +
-            "<p>The hypnogram plots the active consensus stage as a solid line (defaulting to <strong>" + s1Lbl + "</strong> on unresolved conflicts) with a dashed lavender ghost line wherever <strong>" + s2Lbl + "</strong> differs, alongside live Agreement % and Cohen's κ.</p>" +
+            "<div class='how-item-title'>What this step does</div>" +
+            "<p>Compares <strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> epoch-by-epoch so you can review disagreements and create one final hypnogram.</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Resolving Disagreements</div>" +
-            "<p>Click <strong>Prev / Next Flag</strong> to step through unresolved conflicts, then click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong> in the right sidebar—or press any stage key (<code>0–3</code>, <code>5</code>, <code>F</code>, <code>G</code>) to override directly with Auto-Advance.</p>" +
+            "<div class='how-item-title'>How to use it</div>" +
+            "<ol class='how-modes-list'>" +
+              "<li>Click <strong>Prev Flag</strong> / <strong>Next Flag</strong> to jump straight to each disagreement.</li>" +
+              "<li>Inspect the waveforms and both scorers' labels in the right panel" + (sess.has_yasa ? " (along with YASA's probabilities)." : ".") + "</li>" +
+              "<li>Click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong>, or press a stage key (<code>0</code>–<code>3</code>, <code>5</code>, <code>F</code>, <code>G</code>) to set the final stage.</li>" +
+              "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
+            "</ol>" +
           "</div>" +
-          "<div class='how-item'>" +
-            "<div class='how-item-title'>Context &amp; Micro-Arousals (+MA)</div>" +
-            yasaBlock +
-          "</div>" +
-          "<div class='how-tip'><strong>Tips:</strong> On export, any remaining unresolved conflicts default to <strong>" + s1Lbl + "</strong> (with a warning count). Use <code>60s</code>/<code>90s</code> view for transition context, <code>↑</code>/<code>↓</code> for amplitude, and <code>Backspace</code> to undo.</div>";
+          "<div class='how-tip'><strong>Quick tip:</strong> Any unresolved epochs default to <strong>" + s1Lbl + "</strong> on export, and you can undo anytime with <code>Backspace</code>.</div>";
       } else {
-        var hasConsensusYasa = Boolean(sess && sess.consensus_mode && sess.consensus_mode.enabled);
-        var yasaVotesNote = hasConsensusYasa
-          ? " In Multi-Electrode Consensus mode, the sidebar also shows how many EEG leads voted for the predicted stage."
-          : "";
         var resumedAutoName = (sess && sess.resumed_from) ? (sess.resumed_from.filename || sess.resumed_from) : "";
-        var resumedAuto = resumedAutoName ? (" Imported annotations from <code>" + escHtml(resumedAutoName) + "</code> are overlaid onto YASA's probabilities.") : "";
+        var resumedAuto = resumedAutoName ? (" Loaded annotations from <code>" + escHtml(resumedAutoName) + "</code> are shown alongside YASA's predictions.") : "";
         titleEl.textContent = "How Automated Sleep Scoring Works";
         bodyEl.innerHTML =
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Confidence-Guided Triage</div>" +
-            "<p>Epochs below your Confidence Threshold (plus Wake overrides and <code>ART</code>) are flagged with coral rose dots. Click <strong>Prev / Next Flag</strong> to inspect only uncertain epochs, or enable <strong>Show All Epochs</strong> to edit any epoch in the night." + resumedAuto + "</p>" +
+            "<div class='how-item-title'>What this step does</div>" +
+            "<p>The YASA model has scored the entire night. Now you can manually review and edit the flagged (red) epochs that fall under the selected confidence threshold." + resumedAuto + "</p>" +
           "</div>" +
           "<div class='how-item'>" +
-            "<div class='how-item-title'>Reading YASA Probabilities</div>" +
-            "<p>The right sidebar plots YASA's 5-stage probability distribution against the dashed confidence threshold line, with delta (<code>±37.5 µV</code>) dashed reference lines on EEG waveform tracks." + yasaVotesNote + "</p>" +
+            "<div class='how-item-title'>How to use it</div>" +
+            "<ol class='how-modes-list'>" +
+              "<li>Click <strong>Prev Flag</strong> / <strong>Next Flag</strong> to jump to uncertain epochs (or check <strong>Show All Epochs</strong> to browse the whole night).</li>" +
+              "<li>Inspect the EEG, EOG, and EMG traces alongside the stage probabilities on the right.</li>" +
+              "<li>Assign a stage using the buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA).</li>" +
+              "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
+            "</ol>" +
           "</div>" +
-          "<div class='how-item'>" +
-            "<div class='how-item-title'>Rapid Stage Correction</div>" +
-            "<p>Press <code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, or <code>G</code>=+MA. With <strong>Auto-Advance</strong> active, editing jumps straight to the next unreviewed flagged epoch; use <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click or <code>Shift</code> + Drag for batch edits.</p>" +
-          "</div>" +
-          "<div class='how-tip'><strong>Tips:</strong> Switch to <code>60s</code> or <code>90s</code> waveforms to check flanking N1/N2/REM transitions, drag traces to pan continuously, press <code>↑</code>/<code>↓</code> for amplitude scaling, and <code>Backspace</code> or <code>Ctrl/Cmd+Z</code> to undo.</div>";
+          "<div class='how-tip'><strong>Quick tip:</strong> Use the <strong>Full Screen</strong> mode for a better viewing experience. Score with the <strong>keyboard shortcuts</strong>! You can also <strong>Show All Epochs</strong> and edit what YASA scored, and select multiple epochs by holding <strong>Shift</strong>.</div>" +
+        "</div>";
       }
     }
 
@@ -1777,8 +2026,19 @@
       body.classList.toggle("hidden", hide);
       $("toggle_config_btn").textContent = hide ? "▸ Expand" : "▾ Collapse";
     };
+    if ($("consensus_toggle_btn")) {
+      $("consensus_toggle_btn").onclick = function () {
+        var card = $("consensus_mode_card");
+        var isCollapsed = card ? card.classList.contains("is-collapsed") : true;
+        setConsensusExpanded(isCollapsed);
+      };
+      setConsensusExpanded(hasSelectedConsensusFiles() || Boolean(state.session && state.session.is_consensus_mode));
+    }
 
     $("scan_dirs_btn").onclick = scanDirectories;
+    if ($("lightsoff_select")) {
+      $("lightsoff_select").onchange = updateRecordingMarkerPills;
+    }
     $("add_ignore_pair_btn").onclick = function () {
       state.ignorePairs.push(["", ""]);
       renderIgnorePairs();
@@ -1789,24 +2049,52 @@
         renderIgnorePairs();
       }
     };
-    function syncConfidenceSliderTrack() {
-      var sl = $("confidence_slider");
-      if (!sl) return;
-      var min = Number(sl.min || 0), max = Number(sl.max || 100), val = Number(sl.value || 60);
-      var pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
-      sl.style.setProperty("--slider-pct", pct.toFixed(1) + "%");
-    }
     $("confidence_slider").oninput = function () {
       $("confidence_val").textContent = $("confidence_slider").value + "%";
       syncConfidenceSliderTrack();
     };
     syncConfidenceSliderTrack();
+    if ($("resume_saved_select")) {
+      $("resume_saved_select").onchange = function () {
+        state.resumeFile = null;
+        if ($("resume_file_input")) $("resume_file_input").value = "";
+        if ($("resume_file_name")) {
+          $("resume_file_name").textContent = RESUME_DROP_HINT;
+          $("resume_file_name").title = "";
+        }
+        syncResumeSelectedUI(true);
+      };
+    }
+    if ($("resume_restore_cfg_btn")) {
+      $("resume_restore_cfg_btn").onclick = function () {
+        syncResumeSelectedUI(true);
+      };
+    }
     $("resume_file_input").onchange = function () {
       var f = $("resume_file_input").files && $("resume_file_input").files[0];
-      var nameEl = $("resume_file_name");
-      nameEl.textContent = f ? f.name : "No file selected";
-      nameEl.title = f ? f.name : "";
+      setExternalResumeFile(f || null);
     };
+    var resumeDrop = $("resume_dropzone");
+    if (resumeDrop) {
+      ["dragenter", "dragover"].forEach(function (evName) {
+        resumeDrop.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          resumeDrop.classList.add("is-dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach(function (evName) {
+        resumeDrop.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          resumeDrop.classList.remove("is-dragover");
+        });
+      });
+      resumeDrop.addEventListener("drop", function (e) {
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0]) setExternalResumeFile(files[0]);
+      });
+    }
 
     $("cons_s1_file_input").onchange = function () {
       var f = $("cons_s1_file_input").files && $("cons_s1_file_input").files[0];
@@ -1814,6 +2102,7 @@
       el.textContent = f ? f.name : "No file selected";
       el.title = f ? f.name : "";
       syncConsensusLabelsFromFiles();
+      if (hasSelectedConsensusFiles()) setConsensusExpanded(true);
     };
     $("cons_s2_file_input").onchange = function () {
       var f = $("cons_s2_file_input").files && $("cons_s2_file_input").files[0];
@@ -1821,6 +2110,7 @@
       el.textContent = f ? f.name : "No file selected";
       el.title = f ? f.name : "";
       syncConsensusLabelsFromFiles();
+      if (hasSelectedConsensusFiles()) setConsensusExpanded(true);
     };
     ["cons_s1_label_input", "cons_s2_label_input"].forEach(function (id) {
       $(id).addEventListener("input", function () {
@@ -1995,6 +2285,10 @@
         $("export_download_btn").classList.remove("hidden");
         $("export_preview_pre").textContent = res.preview;
         $("export_preview_pre").classList.remove("hidden");
+        if (Array.isArray(res.saved_scorings) && state.recMeta) {
+          state.recMeta.saved_scorings = res.saved_scorings;
+          renderSavedScorings(res.saved_scorings);
+        }
       }).catch(function (err) {
         var st = $("export_status_callout");
         st.className = "onera-callout is-danger";
@@ -2021,6 +2315,10 @@
         st.classList.remove("hidden");
         $("export_preview_pre").textContent = res.preview;
         $("export_preview_pre").classList.remove("hidden");
+        if (Array.isArray(res.saved_scorings) && state.recMeta) {
+          state.recMeta.saved_scorings = res.saved_scorings;
+          renderSavedScorings(res.saved_scorings);
+        }
       }).catch(function (err) {
         var st = $("export_status_callout");
         st.className = "onera-callout is-danger";
@@ -2070,6 +2368,10 @@
         var selKey = initSt.selected_recording ? initSt.selected_recording.recording_key : initSt.recordings[0];
         recCombo.setOptions(initSt.recordings, selKey);
         if (initSt.selected_recording) renderRecordingMeta(initSt.selected_recording);
+        else if (selKey) selectRecording(selKey);
+      } else if (initSt.saved_path_missing) {
+        $("scan_callout").className = "onera-callout";
+        $("scan_callout").textContent = "Saved folder was not found on disk. Update the paths above and click Scan & Load Directories.";
       }
       if (initSt.has_session) {
         apiJson("/api/session").then(applySession).catch(function () {});

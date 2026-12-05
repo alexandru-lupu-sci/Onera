@@ -44,6 +44,7 @@ PRESERVED_NAMES = frozenset(
         ".git",
         ".github",
         ".onera_sessions",
+        ".onera_prefs.json",
         "demo_data",
         "__pycache__",
         "gemini.md",

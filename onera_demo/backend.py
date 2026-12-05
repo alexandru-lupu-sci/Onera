@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from onera_prefs import get_pref, set_prefs  # noqa: E402
 from scripts.generate_demo_data import (  # noqa: E402
     CH_NAMES,
     DEFAULT_DEMO_DIR,
@@ -286,9 +287,11 @@ async def stream_lifecycle(request: Request) -> StreamingResponse:
 
 @app.get("/api/defaults")
 def get_defaults() -> dict[str, Any]:
+    saved_out = get_pref("demo", "out_dir")
     return {
         "version": APP_VERSION,
         "default_out_dir": str(DEFAULT_DEMO_DIR),
+        "saved_out_dir": saved_out or str(DEFAULT_DEMO_DIR),
         "os_name": os.name,
         "drive_hint": "C:\\" if os.name == "nt" else "/",
         "channels": list(CH_NAMES),
@@ -321,6 +324,8 @@ def validate_path(req: ValidatePathRequest) -> dict[str, Any]:
     anchor = resolved.anchor
     if os.name == "nt" and anchor:
         parent_ok = Path(anchor).exists()
+    if parent_ok and raw_dir:
+        set_prefs("demo", {"out_dir": str(resolved)})
 
     n_rec = max(1, min(5, int(req.recordings)))
     sfreq = max(100, min(1000, int(req.sfreq)))
@@ -514,6 +519,7 @@ def start_generate(req: GenerateRequest) -> dict[str, str]:
             sessions = generate_custom_dataset(cfg, progress_cb=_on_prog)
             total_bytes = sum(p.stat().st_size for s in sessions for p in s.values())
             resolved_out = str(out_dir.resolve())
+            set_prefs("demo", {"out_dir": resolved_out})
             files_out = []
             for idx, s in enumerate(sessions, start=1):
                 eeg_mb = s["eeg"].stat().st_size / (1024.0 * 1024.0)

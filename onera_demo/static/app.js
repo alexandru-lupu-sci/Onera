@@ -547,7 +547,7 @@
       $("export_est_summary").textContent = recCount + " recording" + (recCount > 1 ? "s" : "") + " · ~" + res.est_mb.toFixed(1) + " MB (" + res.file_count + " files)";
 
       var pills = [];
-      pills.push('<span class="meta-pill is-sky">Est. ~' + res.est_mb.toFixed(1) + ' MB · ' + res.file_count + ' files</span>');
+      pills.push('<span class="meta-pill">Est. ~' + res.est_mb.toFixed(1) + ' MB · ' + res.file_count + ' files</span>');
       pills.push('<span class="meta-pill">' + escHtml(res.planned_files.join(", ")) + '</span>');
       $("path_status_pills").innerHTML = pills.join("");
 
@@ -1166,7 +1166,7 @@
 
     apiJson("/api/defaults").then(function (defaults) {
       state.defaultOutDir = defaults.default_out_dir || "";
-      state.outDir = state.defaultOutDir;
+      state.outDir = defaults.saved_out_dir || state.defaultOutDir;
       state.driveHint = defaults.drive_hint || "C:\\";
       state.allChannels = defaults.channels || [];
       state.presets = defaults.presets || [];

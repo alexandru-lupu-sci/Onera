@@ -15,6 +15,8 @@ import numpy as np
 import pandas as pd
 import yasa
 
+from onera_prefs import get_pref, set_prefs
+
 from .analysis import (
     DEFAULT_REF_CANDIDATES,
     analyze_sleep_stages,
@@ -77,8 +79,10 @@ class PreAwakeningManager:
         self._lock = threading.RLock()
         self._jobs_lock = threading.Lock()
         default_dir = _default_start_dir()
-        self.data_dir: str = default_dir
-        self.markers_dir: str = default_dir
+        saved_data_dir = get_pref("preawakening", "data_dir")
+        saved_markers_dir = get_pref("preawakening", "markers_dir")
+        self.data_dir: str = saved_data_dir or default_dir
+        self.markers_dir: str = saved_markers_dir or saved_data_dir or default_dir
         self.scanned: bool = False
         self.recording_catalog: dict[str, dict[str, Any]] = {}
         self.all_unique_labels: list[str] = []
@@ -127,6 +131,15 @@ class PreAwakeningManager:
         self.preprocessed_stale: bool = False
         self.preprocess_meta: dict[str, Any] | None = None
         self.filter_val_psd: dict[str, Any] | None = None
+
+        if saved_data_dir:
+            try:
+                raw_p = _normalize_user_path(saved_data_dir, fallback=".")
+                m_p = _normalize_user_path(self.markers_dir, fallback=str(raw_p)) if self.markers_dir else raw_p
+                if raw_p.is_dir() and m_p.is_dir():
+                    self.scan_directories(self.data_dir, self.markers_dir, persist=False)
+            except Exception:
+                pass
 
         self.active_segment_idx: int | None = None
         self.epoch_len: float = 4.0
@@ -678,12 +691,17 @@ class PreAwakeningManager:
             state["has_batch"] = not self.master_export_df.empty
             return state
 
-    def scan_directories(self, data_dir: str, markers_dir: str) -> dict[str, Any]:
+    def scan_directories(self, data_dir: str, markers_dir: str, persist: bool = True) -> dict[str, Any]:
         raw_path = _normalize_user_path(data_dir, fallback=".")
         m_str = str(markers_dir or "").strip()
         marker_path = _normalize_user_path(m_str, fallback=str(raw_path)) if m_str else raw_path
 
         catalog = scan_sessions(raw_path, marker_path)
+        if persist and raw_path.is_dir():
+            set_prefs(
+                "preawakening",
+                {"data_dir": str(raw_path), "markers_dir": str(marker_path)},
+            )
         unique_labels: set[str] = set()
         for sess in catalog.values():
             _, lbls = scan_marker_file_fast(sess["marker_path"])

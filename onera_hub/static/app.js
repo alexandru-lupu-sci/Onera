@@ -21,6 +21,12 @@
     });
   }
 
+  var THEME_ICONS = {
+    light: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>',
+    night: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/></svg>',
+    dark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+  };
+
   function applyTheme(theme, persist) {
     currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
     document.documentElement.dataset.theme = currentTheme;
@@ -32,13 +38,13 @@
     var btn = $("theme_toggle_btn");
     if (btn) {
       if (currentTheme === "light") {
-        btn.textContent = "🌑 Night";
+        btn.innerHTML = THEME_ICONS.light + "<span>Night</span>";
         btn.title = "Theme: Light · Click for Night";
       } else if (currentTheme === "night") {
-        btn.textContent = "🌙 Dark";
+        btn.innerHTML = THEME_ICONS.night + "<span>Dark</span>";
         btn.title = "Theme: Night · Click for Dark (OLED)";
       } else {
-        btn.textContent = "☀️ Light";
+        btn.innerHTML = THEME_ICONS.dark + "<span>Light</span>";
         btn.title = "Theme: Dark (OLED) · Click for Light";
       }
     }
@@ -61,7 +67,7 @@
       if (!card || !pill || !text) return;
 
       card.classList.toggle("is-running", app.status === "running");
-      pill.classList.remove("is-stopped", "is-starting", "is-running", "is-error");
+      pill.classList.remove("is-stopped", "is-starting", "is-running", "is-error", "hidden");
 
       if (app.status === "starting") {
         pill.classList.add("is-starting");
@@ -73,8 +79,8 @@
         pill.classList.add("is-error");
         text.textContent = "Error";
       } else {
-        pill.classList.add("is-stopped");
-        text.textContent = "Stopped";
+        pill.classList.add("hidden");
+        text.textContent = "";
       }
 
       if (errBox) {
@@ -86,6 +92,8 @@
           errBox.classList.add("hidden");
         }
       }
+
+      var canStop = app.status === "running" || app.status === "starting";
 
       if (btnApp) {
         btnApp.classList.toggle("hidden", !nativeMode);
@@ -99,11 +107,11 @@
 
       if (btnBrowser) {
         btnBrowser.disabled = updating || app.status === "starting";
-        btnBrowser.textContent = "Open in Browser";
+        btnBrowser.textContent = (canStop && nativeMode) ? "Browser" : "Open in Browser";
+        btnBrowser.title = "Open in Browser";
       }
 
       if (btnStop) {
-        var canStop = app.status === "running" || app.status === "starting";
         btnStop.classList.toggle("hidden", !canStop);
         btnStop.disabled = updating;
       }

@@ -30,48 +30,37 @@
       </div>
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Local, native-rate polysomnography workstation combining YASA automated sleep staging, Two-Scorer Consensus adjudication, and 60 FPS HTML5 canvas review.
+          Score whole-night sleep recordings automatically, manually, or by comparing two scorers.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-
-              <span class="about-card-title">Universal EEG/PSG Import</span>
+              <span class="about-card-title">Open Your Recordings</span>
             </div>
-            <p>Reads <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, and <code>.gdf</code> via chunked streaming, auto-extracting <code>.vmrk</code>, MNE, and BIDS <code>*_events.tsv</code> markers.</p>
+            <p>Load standard EEG/PSG files (<code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, <code>.gdf</code>) along with their event markers.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-
-              <span class="about-card-title">Four Scoring Workflows</span>
+              <span class="about-card-title">Four Ways to Score</span>
             </div>
-            <ul class="about-workflow-list">
-              <li><span class="about-wf-tag is-sage">Automated</span> 100 Hz YASA + Multi-Electrode</li>
-              <li><span class="about-wf-tag is-sky">Manual</span> Score 30s epochs from scratch</li>
-              <li><span class="about-wf-tag is-amber">Resume</span> Reload saved edits &amp; <code>+MA</code></li>
-              <li><span class="about-wf-tag is-lavender">Consensus</span> Two-scorer κ &amp; YASA tie-break</li>
-            </ul>
+            <p>Run automated scoring (YASA), score manually from scratch, resume a saved session or edit any scored file, or compare two scorers (Consensus).</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-
-              <span class="about-card-title">Crisp Signal Review</span>
+              <span class="about-card-title">Review &amp; Edit Quickly</span>
             </div>
-            <p>Native-rate <code>30s / 60s / 90s</code> traces, <code>1 / 2 Col</code> grids, Wake interval overrides, confidence triage, and Full-Screen keyboard shortcuts.</p>
+            <p>Inspect the hypnogram and EEG traces, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score with keyboard shortcuts.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-
-              <span class="about-card-title">6-Format Export</span>
+              <span class="about-card-title">Export Your Hypnogram</span>
             </div>
-            <p>Exports to <code>.Markers</code>, <code>.vmrk</code>, <code>.txt</code>, BIDS <code>*_events.tsv</code>, MNE <code>*_annotations.csv</code>, or Rich CSV alongside <code>.onera.json</code> session state.</p>
+            <p>Save finished scorings in AASM or R&amp;K format for BrainVision, BIDS, MNE, or spreadsheet/CSV analysis.</p>
           </div>
         </div>
         <div class="about-footer">
           <span id="about_version_pill" class="about-pill hidden"></span>
           <span class="about-pill">100% Local &amp; Private</span>
-
-          <span class="about-pill">Light · Night · Dark OLED themes</span>
         </div>
       </div>
     </header>
@@ -91,7 +80,7 @@
           <label class="field-label" for="output_dir_input">📂 Output Directory for Scored Files:</label>
           <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/scored_outputs" />
         </div>
-        <button type="button" id="scan_dirs_btn" class="btn btn-sky">Scan &amp; Load Directories</button>
+        <button type="button" id="scan_dirs_btn" class="btn">Scan &amp; Load Directories</button>
       </div>
 
       <div id="scan_callout" class="onera-callout is-info">
@@ -121,7 +110,7 @@
       <div class="section-header">
         <h2>Configuration</h2>
         <div class="section-header-actions">
-          <button type="button" id="how_it_works_btn" class="btn btn-sky">? How It Works</button>
+          <button type="button" id="how_it_works_btn" class="btn">? How It Works</button>
           <button type="button" id="toggle_config_btn" class="btn">▾ Collapse</button>
         </div>
       </div>
@@ -234,80 +223,101 @@
             <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">▶ Start Manual Sleep Scoring</button>
           </div>
 
-          <!-- Mode Card 3: Resume Saved Session -->
+          <!-- Mode Card 3: Resume Session / Edit Scored File -->
           <div class="mode-card">
             <div class="mode-card-body">
-              <div class="section-sub">Resume Saved Session</div>
-              <div class="resume-picker-row">
-                <label class="btn btn-sky" style="margin:0;">
-                  📂 Select Saved Scoring (.Markers/.txt/.tsv/.csv/.vmrk/.json)
+              <div class="section-sub">Resume Session / Edit Scored File</div>
+              <div id="resume_detected_wrap" class="resume-detected-wrap hidden">
+                <label class="field-label" for="resume_saved_select">Detected for this recording:</label>
+                <select id="resume_saved_select" class="select-input"></select>
+                <div class="resume-meta-row">
+                  <span id="resume_saved_meta" class="resume-meta-hint"></span>
+                  <button type="button" id="resume_restore_cfg_btn" class="btn resume-restore-btn hidden">Restore saved YASA channels</button>
+                </div>
+              </div>
+              <div id="resume_dropzone" class="resume-dropzone">
+                <label class="btn" style="margin:0;">
+                  📂 Browse File…
                   <input id="resume_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
                 </label>
-                <span id="resume_file_name" class="resume-file-name">No file selected</span>
+                <span id="resume_file_name" class="resume-file-name">Or drop .Markers / .vmrk / .tsv / .csv / .txt / .json</span>
               </div>
-              <label class="check-label">
-                <input type="checkbox" id="resume_yasa_chk" />
-                Overlay onto YASA probabilities (Automated mode)
-              </label>
+              <div class="resume-mode-group" role="radiogroup" aria-label="Resume or edit scoring mode">
+                <label class="check-label">
+                  <input type="radio" name="resume_mode" id="resume_mode_manual" value="manual" checked />
+                  Edit file directly (Manual)
+                </label>
+                <label class="check-label">
+                  <input type="radio" name="resume_mode" id="resume_mode_yasa" value="yasa" />
+                  Overlay onto YASA probabilities (Automated)
+                </label>
+              </div>
             </div>
-            <button type="button" id="resume_btn" class="btn btn-sage mode-action-btn">▶ Resume Saved Scoring</button>
+            <button type="button" id="resume_btn" class="btn btn-sage mode-action-btn">▶ Resume / Edit Scoring</button>
           </div>
         </div>
 
-        <!-- Mode Card 4: Two-Scorer Consensus Mode -->
-        <div class="consensus-mode-card">
-          <div class="consensus-mode-header">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div class="section-sub" style="margin:0;">Two-Scorer Consensus Mode</div>
+        <!-- Mode Card 4: Two-Scorer Consensus Mode (Collapsible, Secondary) -->
+        <div class="consensus-section-sep">
+          <div id="consensus_mode_card" class="consensus-mode-card is-collapsed">
+            <button type="button" id="consensus_toggle_btn" class="consensus-toggle-row" aria-expanded="false" aria-controls="consensus_card_body">
+              <span class="consensus-toggle-title-wrap">
+                <span class="consensus-chevron" aria-hidden="true">▸</span>
+                <span class="consensus-toggle-title">Two-Scorer Consensus Mode</span>
+              </span>
+              <span class="consensus-toggle-sub">Compare &amp; adjudicate two scored files</span>
+            </button>
 
-            </div>
-          </div>
+            <div id="consensus_card_body" class="consensus-card-body" aria-hidden="true" inert>
+              <div class="consensus-card-body-inner">
+                <div class="consensus-mode-grid">
+                  <div class="consensus-scorer-slot">
+                    <div class="consensus-slot-head">
+                      <label class="btn" style="margin:0;">
+                        Scorer 1 File
+                        <input id="cons_s1_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
+                      </label>
+                      <span id="cons_s1_file_name" class="resume-file-name">No file selected</span>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="cons_s1_label_input">Short Label (Scorer 1 / defaults for unresolved):</label>
+                      <input id="cons_s1_label_input" type="text" class="text-input" value="" placeholder="Scorer 1" maxlength="32" />
+                    </div>
+                  </div>
 
-          <div class="consensus-mode-grid">
-            <div class="consensus-scorer-slot">
-              <div class="consensus-slot-head">
-                <label class="btn btn-sky" style="margin:0;">
-                  Scorer 1 File
-                  <input id="cons_s1_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
-                </label>
-                <span id="cons_s1_file_name" class="resume-file-name">No file selected</span>
-              </div>
-              <div class="field">
-                <label class="field-label" for="cons_s1_label_input">Short Label (Scorer 1 / defaults for unresolved):</label>
-                <input id="cons_s1_label_input" type="text" class="text-input" value="" placeholder="Scorer 1" maxlength="32" />
-              </div>
-            </div>
+                  <div class="consensus-scorer-slot">
+                    <div class="consensus-slot-head">
+                      <label class="btn" style="margin:0;">
+                        Scorer 2 File
+                        <input id="cons_s2_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
+                      </label>
+                      <span id="cons_s2_file_name" class="resume-file-name">No file selected</span>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="cons_s2_label_input">Short Label (Scorer 2):</label>
+                      <input id="cons_s2_label_input" type="text" class="text-input" value="" placeholder="Scorer 2" maxlength="32" />
+                    </div>
+                  </div>
 
-            <div class="consensus-scorer-slot">
-              <div class="consensus-slot-head">
-                <label class="btn btn-sky" style="margin:0;">
-                  Scorer 2 File
-                  <input id="cons_s2_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
-                </label>
-                <span id="cons_s2_file_name" class="resume-file-name">No file selected</span>
+                  <div class="consensus-options-col">
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      <label class="check-label">
+                        <input type="checkbox" id="cons_flag_ma_chk" />
+                        Flag <code>+MA</code> differences (stage agrees, +MA differs)
+                      </label>
+                      <label class="check-label">
+                        <input type="checkbox" id="cons_with_yasa_chk" />
+                        Run YASA as 3rd opinion (show probabilities in sidebar)
+                      </label>
+                      <label class="check-label">
+                        <input type="checkbox" id="cons_auto_resolve_chk" disabled />
+                        Auto-resolve ties with YASA (≥ Confidence Threshold)
+                      </label>
+                    </div>
+                    <button type="button" id="run_consensus_btn" class="btn mode-action-btn">▶ Run Consensus Comparison</button>
+                  </div>
+                </div>
               </div>
-              <div class="field">
-                <label class="field-label" for="cons_s2_label_input">Short Label (Scorer 2):</label>
-                <input id="cons_s2_label_input" type="text" class="text-input" value="" placeholder="Scorer 2" maxlength="32" />
-              </div>
-            </div>
-
-            <div class="consensus-options-col">
-              <div style="display:flex;flex-direction:column;gap:6px;">
-                <label class="check-label">
-                  <input type="checkbox" id="cons_flag_ma_chk" />
-                  Flag <code>+MA</code> differences (stage agrees, +MA differs)
-                </label>
-                <label class="check-label">
-                  <input type="checkbox" id="cons_with_yasa_chk" />
-                  Run YASA as 3rd opinion (show probabilities in sidebar)
-                </label>
-                <label class="check-label">
-                  <input type="checkbox" id="cons_auto_resolve_chk" disabled />
-                  Auto-resolve ties with YASA (≥ Confidence Threshold)
-                </label>
-              </div>
-              <button type="button" id="run_consensus_btn" class="btn btn-sage mode-action-btn">▶ Run Consensus Comparison</button>
             </div>
           </div>
         </div>
@@ -334,7 +344,7 @@
       <div class="section-header workspace-section-header">
         <h2>Sleep Scoring</h2>
         <div class="section-header-actions">
-          <button type="button" id="scoring_how_btn" class="btn btn-sky" title="How this scoring mode works &amp; tips">? How It Works</button>
+          <button type="button" id="scoring_how_btn" class="btn" title="How this scoring mode works &amp; tips">? How It Works</button>
         </div>
       </div>
 
@@ -394,7 +404,7 @@
           <div class="hypno-controls">
             <button type="button" id="onera_hyp_tog_conf" class="onera-ctrl-btn is-pill">Confidence %</button>
             <button type="button" id="onera_hyp_tog_lbl" class="onera-ctrl-btn is-pill is-active">Epoch #</button>
-            <button type="button" id="onera_hyp_tog_ev" class="onera-ctrl-btn is-pill is-active-lavender" title="Toggle recording event lines &amp; markers">Events</button>
+            <button type="button" id="onera_hyp_tog_ev" class="onera-ctrl-btn is-pill is-active" title="Toggle recording event lines &amp; markers">Events</button>
             <div class="onera-ctrl-grp">
               <button type="button" id="onera_hyp_mode_pan" class="onera-ctrl-btn is-active">Pan</button>
               <button type="button" id="onera_hyp_mode_box" class="onera-ctrl-btn" title="Box Select (or Shift+Drag; Ctrl/Cmd+Click to multi-select)">Box Select</button>
@@ -525,7 +535,7 @@
         </label>
         <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
         <button type="button" id="export_preview_btn" class="btn">Preview</button>
-        <button type="button" id="export_download_btn" class="btn btn-sky hidden">⬇Browser Download</button>
+        <button type="button" id="export_download_btn" class="btn hidden">⬇Browser Download</button>
       </div>
 
       <div id="export_conflict_callout" class="onera-callout is-warn hidden"></div>
@@ -544,31 +554,26 @@
       </div>
       <div class="onera-modal-body">
         <div class="how-item">
-          <div class="how-item-title">Automated Scoring (YASA)</div>
-          <p>Runs YASA's pretrained LightGBM classifier at 100 Hz on your selected EEG (+ optional EOG/EMG) channels re-referenced to mastoids, producing 30s sleep stages and per-stage probabilities while display waveforms stay at native rate.</p>
+          <div class="how-item-title">What this step does</div>
+          <p>Sets up your recording, markers, and channels so you can start automated, manual, resumed, or two-scorer consensus sleep scoring.</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">Confidence Threshold (Default 60%)</div>
-          <p>Epochs whose top stage probability falls below the threshold are flagged for quick manual review (~8–12% of a typical night at 60%; raise to 70–75% for stricter triage).</p>
+          <div class="how-item-title">How to use it</div>
+          <ol class="how-modes-list">
+            <li>Choose your raw EEG folder, output folder, and recording at the top.</li>
+            <li>Set a <code>LightsOff</code> marker or ignore intervals if your recording has wake periods before sleep or during dream reports.</li>
+            <li>Review the auto-selected EEG, EOG, EMG, and reference channels (the defaults work for most setups).</li>
+            <li>Click <strong>Run Automated Sleep Scoring</strong>, <strong>Start Manual Sleep Scoring</strong>, <strong>Resume / Edit Scoring</strong>, or <strong>Run Consensus Comparison</strong>.</li>
+          </ol>
         </div>
         <div class="how-item">
-          <div class="how-item-title">Multi-Electrode Consensus</div>
-          <p>Optionally runs YASA across multiple EEG leads and averages their stage probabilities to suppress single-channel artifacts and improve staging stability.</p>
-        </div>
-        <div class="how-item">
-          <div class="how-item-title">Wake Overrides &amp; Ignore Intervals</div>
-          <p>Forces epochs before <code>LightsOff</code> and inside matched Start/Stop marker intervals (e.g. dream report awakenings) to Wake (<code>W</code>), optionally excluded from review flags.</p>
-        </div>
-        <div class="how-item">
-          <div class="how-item-title">Modes at a Glance</div>
+          <div class="how-item-title">Key options</div>
           <ul class="how-modes-list">
-            <li><strong>Automated:</strong> YASA scoring + confidence triage across your shared Waveform Display Montage.</li>
-            <li><strong>Manual:</strong> Score 30s epochs from scratch on the shared display montage with zero ML wait.</li>
-            <li><strong>Resume Saved Session:</strong> Reload <code>.Markers</code>, <code>.vmrk</code>, <code>.txt</code>, BIDS <code>.tsv</code>, MNE <code>.csv</code>, or <code>.onera.json</code> edits &amp; <code>+MA</code> tags.</li>
-            <li><strong>Two-Scorer Consensus:</strong> Compare two scorers epoch-by-epoch (agreement %, Cohen's κ, union <code>+MA</code>, Scorer 2 overlay, optional YASA 3rd opinion).</li>
+            <li><strong>Confidence Threshold:</strong> Epochs where the model is less sure than this percentage get flagged for quick review; 60% is a good default.</li>
+            <li><strong>Multi-Electrode Consensus:</strong> Optional: averages predictions across multiple EEG electrodes for steadier results.</li>
           </ul>
         </div>
-        <div class="how-tip">Use <strong>Prev / Next Flag</strong> to jump straight to uncertain or conflicting epochs, and click <strong>Keys</strong> in Full Screen for single-key stage shortcuts.</div>
+        <div class="how-tip"><strong>Quick tip:</strong> Leaving the default settings works well for most nights.</div>
       </div>
       <div class="how-support-footer">
         Onera is free and open-source. Enjoying it? Support the project on <a href="https://ko-fi.com/alexandrulupusci" target="_blank" rel="noopener noreferrer">Ko-fi</a>.
@@ -614,7 +619,7 @@
           </ol>
         </div>
         <div class="update-modal-footer">
-          <a id="update_release_link" class="btn btn-sky" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
+          <a id="update_release_link" class="btn" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
           <span class="update-preserve-note">Keeps your <code>.venv</code>, sessions, and EEG folders intact.</span>
         </div>
       </div>
