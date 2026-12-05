@@ -37,6 +37,7 @@ jobs:
             --exclude='.onera_prefs.json' \
             --exclude='demo_data/' \
             --exclude='GEMINI.md' \
+            --exclude='*.log' \
             --exclude='.DS_Store' \
             --exclude='Thumbs.db' \
             --exclude='desktop.ini' \

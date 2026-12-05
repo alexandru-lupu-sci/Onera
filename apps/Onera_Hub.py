@@ -8,13 +8,13 @@ import atexit
 import ctypes
 import inspect
 import os
-from pathlib import Path
 import signal
 import socket
 import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -46,6 +46,7 @@ _ensure_stdio()
 
 if os.name == "nt":
     try:
+        # Pin Windows taskbar grouping and icon to Onera rather than pythonw.exe.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Onera.SleepEEGSuite")
     except Exception:
         pass
@@ -182,10 +183,12 @@ def main(argv: list[str] | None = None) -> int:
             resizable=True,
         )
         hub_manager.set_hub_window(hub_win)
+        # WinForms ignores webview.start(icon=...), so apply the .ico once the HWND exists.
         hub_win.events.shown += lambda: apply_window_icon(hub_win, ICON_PATH)
         hub_win.events.loaded += lambda: apply_window_icon(hub_win, ICON_PATH)
         hub_win.events.closed += lambda: hub_manager.shutdown_all()
 
+        # Persist WebView2/WebKit localStorage (theme choice) across restarts.
         storage_dir = _REPO_ROOT / ".onera_sessions" / "webview_cache"
         storage_dir.mkdir(parents=True, exist_ok=True)
 

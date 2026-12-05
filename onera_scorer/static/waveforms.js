@@ -88,9 +88,9 @@
     var inFlightEpochs = new Set();
     var activePrefetchCount = 0;
     var lastPanDir = 0;
+    var prefetchTargets = [];
 
     var sessionMeta = null;
-    var eventsByEp = {};
     var allEvents = [];
     var hasAnyEvents = false;
     var viewStates = {};
@@ -115,10 +115,21 @@
     };
 
     var snapAnimId = null, drawRafId = null, wheelSnapTimer = null, trackBoxes = [];
-    var lastLayout = null, prebakeHandle = null, prebakeIsIdle = false;
+    var lastLayout = null, prebakeHandle = null, prebakeIsIdle = false, idleBakeQueue = null;
     var winAnim = null, colAnim = null, colSnapCv = null, colTargetCv = null;
+    var isGlideAnim = false, jumpAnim = null, jumpSnapCv = null;
     var activeBakeQueue = null;
     var ampPreviewActive = false, ampRebakeTimer = null;
+    var cachedWrapW = 0, cachedWrapH = 0, cachedIsFS = false, cachedDpr = 1, lastStyleHeight = "";
+
+    function refreshCanvasMetrics() {
+      cachedIsFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+      cachedDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+      var w = (wrapEl && wrapEl.clientWidth) || (cv && cv.clientWidth) || (cv && cv.parentElement && cv.parentElement.clientWidth) || 0;
+      var h = (wrapEl && Math.floor(wrapEl.clientHeight)) || 0;
+      if (w > 0) cachedWrapW = w;
+      if (h > 0) cachedWrapH = h;
+    }
 
     function easeInOutCubic(p) {
       return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
@@ -148,7 +159,7 @@
         var yTop = padT + rowIdx * (chH + gapY);
         boxes.push({ colIdx: colIdx, rowIdx: rowIdx, xBase: xBase, xPlot: xBase + padL, yTop: yTop, colW: colW, plotW: plotW, chH: chH });
       }
-      return { cols: cols, nRows: nRows, padL: padL, padR: padR, colGap: colGap, colW: colW, colOrigins: colOrigins, plotW: plotW, chH: chH, boxes: boxes };
+      return { cols: cols, nRows: nRows, padL: padL, padR: padR, colW: colW, colOrigins: colOrigins, plotW: plotW, chH: chH, boxes: boxes };
     }
 
     function triggerAmpScaleChange(nv) {
@@ -167,6 +178,10 @@
     }
 
     function cancelPrebake() {
+      if (idleBakeQueue) {
+        idleBakeQueue.abort();
+        idleBakeQueue = null;
+      }
       if (prebakeHandle !== null) {
         if (prebakeIsIdle && typeof window.cancelIdleCallback === "function") {
           window.cancelIdleCallback(prebakeHandle);
@@ -178,39 +193,113 @@
       }
     }
 
+    function windowSpanEpochs(epIdx) {
+      if (!sessionMeta) return [];
+      var nEp = sessionMeta.nEp || 1;
+      var ep = Math.max(0, Math.min(nEp - 1, epIdx));
+      var vs = alignedViewSec(ep, st.winSec);
+      var ve = vs + st.winSec;
+      var k0 = Math.max(0, Math.floor(vs / 30.0));
+      var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
+      var out = [];
+      for (var k = k0; k <= k1; k++) out.push(k);
+      return out;
+    }
+
+    function isEpochCachedAllCh(ep, chList) {
+      for (var ci = 0; ci < chList.length; ci++) {
+        if (!epochCache.has(epochCacheKey(chList[ci].name, ep))) return false;
+      }
+      return true;
+    }
+
+    function isEpochMissingAnyCh(ep, chList) {
+      for (var ci = 0; ci < chList.length; ci++) {
+        var ck = epochCacheKey(chList[ci].name, ep);
+        if (!epochCache.has(ck) && !inFlightEpochs.has(ck)) return true;
+      }
+      return false;
+    }
+
+    function hasPendingVisibleEpochs(k0, k1, chList) {
+      for (var ep = k0; ep <= k1; ep++) {
+        if (!isEpochCachedAllCh(ep, chList)) return true;
+      }
+      return false;
+    }
+
+    function isAnyEpochVisible(epList) {
+      if (!sessionMeta || !epList || !epList.length) return false;
+      var vs = st.viewStartSec;
+      var ve = vs + st.winSec;
+      var k0 = Math.max(0, Math.floor(vs / 30.0));
+      var k1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
+      for (var i = 0; i < epList.length; i++) {
+        if (epList[i] >= k0 && epList[i] <= k1) return true;
+      }
+      return false;
+    }
+
     function schedulePrebakeNeighbors() {
       if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || prebakeHandle !== null) {
         return;
       }
-      var runSlice = function () {
+      var runSlice = function (deadline) {
         prebakeHandle = null;
         prebakeIsIdle = false;
         if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId) return;
         ensureTileConfig(lastLayout);
-        var reach = st.winSec >= 90 ? 4 : (st.winSec >= 60 ? 3 : 2);
-        var offsets = [];
-        for (var d = 1; d <= reach; d++) {
-          if (lastPanDir < 0) {
-            offsets.push(-d, d);
-          } else {
-            offsets.push(d, -d);
-          }
-        }
         var nEp = sessionMeta.nEp || 1;
         var baseEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
-        for (var oi = 0; oi < offsets.length; oi++) {
-          var candEp = baseEp + offsets[oi];
-          if (candEp < 0 || candEp >= nEp) continue;
-          for (var colB = 0; colB < lastLayout.cols; colB++) {
-            var tileKey = candEp + "|" + colB + "|" + st.ampScale + "|" + st.winSec;
-            if (tileCache.has(tileKey)) continue;
-            var baked = getOrBakeTile(candEp, colB, lastLayout);
-            if (baked) {
-              schedulePrebakeNeighbors();
-              return;
+
+        if (!idleBakeQueue) {
+          var specs = [];
+          var seenSpecEp = new Set();
+          var pushWinForEp = function (targetEp) {
+            var spanEps = windowSpanEpochs(targetEp);
+            for (var si = 0; si < spanEps.length; si++) {
+              var ep = spanEps[si];
+              if (seenSpecEp.has(ep)) continue;
+              seenSpecEp.add(ep);
+              if (!isEpochCachedAllCh(ep, st.chs)) continue;
+              for (var colB = 0; colB < lastLayout.cols; colB++) {
+                var tileKey = ep + "|" + colB + "|" + st.ampScale + "|" + st.winSec;
+                if (!tileCache.has(tileKey)) specs.push({ ep: ep, col: colB });
+              }
             }
+          };
+
+          // Priority 1: immediate +/-1 neighbors (pan-direction first)
+          pushWinForEp(baseEp + (lastPanDir < 0 ? -1 : 1));
+          pushWinForEp(baseEp + (lastPanDir < 0 ? 1 : -1));
+          // Priority 2: top 4 upcoming jump targets (flagged/unresolved epochs)
+          for (var ti = 0; ti < Math.min(4, prefetchTargets.length); ti++) {
+            pushWinForEp(prefetchTargets[ti]);
+          }
+          // Priority 3: further adjacent neighbors
+          var reach = st.winSec >= 90 ? 4 : (st.winSec >= 60 ? 3 : 2);
+          for (var d = 2; d <= reach; d++) {
+            pushWinForEp(baseEp + (lastPanDir < 0 ? -d : d));
+            pushWinForEp(baseEp + (lastPanDir < 0 ? d : -d));
+          }
+
+          if (specs.length > 0) {
+            idleBakeQueue = createIncrementalTileQueue(specs, lastLayout, st.winSec);
           }
         }
+
+        if (idleBakeQueue) {
+          var budget = (deadline && typeof deadline.timeRemaining === "function")
+            ? Math.min(4.0, Math.max(1.5, deadline.timeRemaining() - 1.0))
+            : 3.0;
+          var done = idleBakeQueue.step(budget);
+          if (!done) {
+            schedulePrebakeNeighbors();
+            return;
+          }
+          idleBakeQueue = null;
+        }
+
         var altWins = [30, 60, 90];
         for (var ai = 0; ai < altWins.length; ai++) {
           var altWin = altWins[ai];
@@ -236,13 +325,15 @@
         prebakeHandle = window.requestIdleCallback(runSlice, { timeout: 120 });
       } else {
         prebakeIsIdle = false;
-        prebakeHandle = setTimeout(runSlice, 16);
+        prebakeHandle = setTimeout(function () { runSlice(null); }, 16);
       }
     }
 
     function stopSnapAnim() {
       winAnim = null;
       colAnim = null;
+      isGlideAnim = false;
+      jumpAnim = null;
       if (activeBakeQueue) {
         activeBakeQueue.abort();
         activeBakeQueue = null;
@@ -365,6 +456,7 @@
       var tot = sessionMeta ? sessionMeta.totalSec : 30;
       var mx = Math.max(0, nEp - 1);
       var maxTot = Math.max(0, tot - st.winSec);
+      // 60s views clamp at the edges so their midpoint never enters epoch 0 or maxEp without 7.5s hysteresis.
       if (st.winSec === 60 && mx >= 1) {
         if (vs <= 7.5) return 0;
         if (vs >= maxTot - 7.5) return mx;
@@ -378,9 +470,7 @@
         chs: st.chs.slice(),
         cols: st.cols,
         winSec: st.winSec,
-        ampScale: st.ampScale,
-        viewStartSec: st.viewStartSec,
-        hlEp: st.hlEp
+        ampScale: st.ampScale
       };
     }
 
@@ -407,30 +497,27 @@
       return chName + "\u0000" + epIdx;
     }
 
-    function isEpochComplete(epIdx, chList) {
-      for (var i = 0; i < chList.length; i++) {
-        if (!epochCache.has(epochCacheKey(chList[i].name, epIdx))) return false;
-      }
-      return true;
-    }
-
+    // Decode [uint32 LE hdrLen][4B-padded UTF-8 JSON][4B-aligned Int16 LE payloads] matching session.py.
     function decodeBinaryFrame(buf) {
-      if (!buf || buf.byteLength < 8) return;
+      var decodedEps = [];
+      if (!buf || buf.byteLength < 8) return decodedEps;
       var view = new DataView(buf);
       var hdrLen = view.getUint32(0, true);
-      if (4 + hdrLen > buf.byteLength) return;
+      if (4 + hdrLen > buf.byteLength) return decodedEps;
       var hdrText = new TextDecoder("utf-8").decode(new Uint8Array(buf, 4, hdrLen));
       var hdr = JSON.parse(hdrText);
       var payloadBase = 4 + hdrLen;
-      var nEps = hdr.endEp - hdr.startEp;
+      var epList = Array.isArray(hdr.epochs) ? hdr.epochs : null;
+      var nEps = epList ? epList.length : (hdr.endEp - hdr.startEp);
       var chs = hdr.channels || [];
       for (var ci = 0; ci < chs.length; ci++) {
         var cm = chs[ci];
         var pts = cm.ptsPerEp;
         for (var bi = 0; bi < nEps; bi++) {
-          var ep = hdr.startEp + bi;
+          var ep = epList ? epList[bi] : (hdr.startEp + bi);
           var byteStart = payloadBase + cm.byteOffset + bi * pts * 2;
           if (byteStart + pts * 2 > buf.byteLength) continue;
+          // Copy each epoch out of the batch buffer so LRU eviction can GC individual batch allocations.
           var copied = new Int16Array(buf, byteStart, pts).slice();
           epochCache.set(epochCacheKey(cm.name, ep), {
             i16: copied,
@@ -439,8 +526,10 @@
             ylim: Number(cm.ylim),
             type: cm.type
           });
+          if (ci === 0) decodedEps.push(ep);
         }
       }
+      return decodedEps;
     }
 
     function fetchEpochBatch(startEp, endEp, chList, isPrefetch) {
@@ -468,8 +557,8 @@
         })
         .then(function (buf) {
           if (myGen !== sessionGen) return;
-          decodeBinaryFrame(buf);
-          scheduleDraw();
+          var decodedEps = decodeBinaryFrame(buf);
+          if (isAnyEpochVisible(decodedEps)) scheduleDraw();
           if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
         })
         .catch(function () {
@@ -477,10 +566,57 @@
         })
         .finally(function () {
           for (var k = 0; k < keys.length; k++) inFlightEpochs.delete(keys[k]);
-          if (isPrefetch) {
-            activePrefetchCount = Math.max(0, activePrefetchCount - 1);
-            if (myGen === sessionGen) requestWindowEpochs(st.viewStartSec, lastPanDir);
-          }
+          if (isPrefetch) activePrefetchCount = Math.max(0, activePrefetchCount - 1);
+          if (myGen === sessionGen) requestWindowEpochs(st.viewStartSec, lastPanDir);
+        });
+    }
+
+    function fetchEpochList(epIndices, chList, isPrefetch) {
+      if (!sessionMeta || !epIndices.length || !chList.length) return;
+      var uniq = [];
+      var seen = new Set();
+      for (var i = 0; i < epIndices.length && uniq.length < 16; i++) {
+        var epVal = epIndices[i];
+        if (epVal < 0 || epVal >= (sessionMeta.nEp || 1) || seen.has(epVal)) continue;
+        if (!isEpochMissingAnyCh(epVal, chList)) continue;
+        seen.add(epVal);
+        uniq.push(epVal);
+      }
+      if (!uniq.length) return;
+      var myGen = sessionGen;
+      var keys = [];
+      for (var ui = 0; ui < uniq.length; ui++) {
+        var uEp = uniq[ui];
+        for (var ci = 0; ci < chList.length; ci++) {
+          var fk = chList[ci].name + "\u0000" + uEp;
+          keys.push(fk);
+          inFlightEpochs.add(fk);
+        }
+      }
+      if (isPrefetch) activePrefetchCount++;
+      var qs = new URLSearchParams();
+      qs.set("epochs", uniq.join(","));
+      for (var j = 0; j < chList.length; j++) {
+        qs.append("channels", chList[j].name);
+      }
+      fetch("/api/waveforms?" + qs.toString())
+        .then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.arrayBuffer();
+        })
+        .then(function (buf) {
+          if (myGen !== sessionGen) return;
+          var decodedEps = decodeBinaryFrame(buf);
+          if (isAnyEpochVisible(decodedEps)) scheduleDraw();
+          if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
+        })
+        .catch(function () {
+          // Non-fatal network/abort error; next view tick retries cleanly
+        })
+        .finally(function () {
+          for (var k = 0; k < keys.length; k++) inFlightEpochs.delete(keys[k]);
+          if (isPrefetch) activePrefetchCount = Math.max(0, activePrefetchCount - 1);
+          if (myGen === sessionGen) requestWindowEpochs(st.viewStartSec, lastPanDir);
         });
     }
 
@@ -488,14 +624,7 @@
       var runs = [];
       var runStart = -1;
       for (var ep = ep0; ep <= ep1; ep++) {
-        var need = false;
-        for (var ci = 0; ci < chList.length; ci++) {
-          var ck = epochCacheKey(chList[ci].name, ep);
-          if (!epochCache.has(ck) && !inFlightEpochs.has(ck)) {
-            need = true;
-            break;
-          }
-        }
+        var need = isEpochMissingAnyCh(ep, chList);
         if (need) {
           if (runStart < 0) runStart = ep;
           if (ep - runStart + 1 >= 16) {
@@ -511,6 +640,59 @@
       return runs;
     }
 
+    function scheduleBackgroundPrefetch(k0Opt, k1Opt, panDirOpt) {
+      if (!sessionMeta || !st.chs.length || activePrefetchCount >= 1) return;
+      var nEp = sessionMeta.nEp || 1;
+      var vs = st.viewStartSec;
+      var k0 = (k0Opt !== undefined) ? k0Opt : Math.max(0, Math.floor(vs / 30.0));
+      var k1 = (k1Opt !== undefined) ? k1Opt : Math.min(nEp - 1, Math.floor(Math.max(vs, vs + st.winSec - 1e-4) / 30.0));
+      if (hasPendingVisibleEpochs(k0, k1, st.chs)) return;
+
+      var dir = (panDirOpt !== undefined) ? panDirOpt : lastPanDir;
+      var batch = [];
+      var seen = new Set();
+      var pushEp = function (ep) {
+        if (batch.length >= 16) return;
+        if (ep < 0 || ep >= nEp || seen.has(ep)) return;
+        if (!isEpochMissingAnyCh(ep, st.chs)) return;
+        seen.add(ep);
+        batch.push(ep);
+      };
+
+      var back = dir < 0 ? 8 : 3;
+      var fwd = dir > 0 ? 8 : 4;
+      if (st.dragMode === "pan") {
+        var d0 = Math.max(0, k0 - back);
+        var d1 = Math.min(nEp - 1, k1 + fwd);
+        if (dir < 0) {
+          for (var de = k0 - 1; de >= d0 && batch.length < 16; de--) pushEp(de);
+          for (var de2 = k1 + 1; de2 <= d1 && batch.length < 16; de2++) pushEp(de2);
+        } else {
+          for (var de3 = k1 + 1; de3 <= d1 && batch.length < 16; de3++) pushEp(de3);
+          for (var de4 = k0 - 1; de4 >= d0 && batch.length < 16; de4--) pushEp(de4);
+        }
+      } else {
+        // 1. Immediate +/-1 windows around active epoch
+        var adj1 = windowSpanEpochs(st.hlEp + (dir < 0 ? -1 : 1));
+        for (var a1 = 0; a1 < adj1.length && batch.length < 16; a1++) pushEp(adj1[a1]);
+        var adj2 = windowSpanEpochs(st.hlEp + (dir < 0 ? 1 : -1));
+        for (var a2 = 0; a2 < adj2.length && batch.length < 16; a2++) pushEp(adj2[a2]);
+        // 2. Upcoming flagged/unresolved jump targets (sparse single batch)
+        for (var ti = 0; ti < Math.min(12, prefetchTargets.length) && batch.length < 16; ti++) {
+          var tSpan = windowSpanEpochs(prefetchTargets[ti]);
+          for (var ts = 0; ts < tSpan.length && batch.length < 16; ts++) pushEp(tSpan[ts]);
+        }
+        // 3. Contiguous pan buffer around current window
+        var pf0 = Math.max(0, k0 - back);
+        var pf1 = Math.min(nEp - 1, k1 + fwd);
+        for (var pf = pf0; pf <= pf1 && batch.length < 16; pf++) pushEp(pf);
+      }
+
+      if (batch.length > 0) {
+        fetchEpochList(batch, st.chs, true);
+      }
+    }
+
     function requestWindowEpochs(vs, panDir) {
       if (!sessionMeta || !st.chs.length) return;
       var nEp = sessionMeta.nEp;
@@ -518,20 +700,14 @@
       var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, vs + st.winSec - 1e-4) / 30.0));
 
       var visRuns = findMissingRuns(k0, k1, st.chs);
-      for (var ri = 0; ri < visRuns.length; ri++) {
-        fetchEpochBatch(visRuns[ri][0], visRuns[ri][1], st.chs, false);
-      }
-
-      if (activePrefetchCount < 2) {
-        var back = panDir < 0 ? 8 : 3;
-        var fwd = panDir > 0 ? 8 : 4;
-        var pf0 = Math.max(0, k0 - back);
-        var pf1 = Math.min(nEp - 1, k1 + fwd);
-        var pfRuns = findMissingRuns(pf0, pf1, st.chs);
-        for (var pi = 0; pi < pfRuns.length && activePrefetchCount < 2; pi++) {
-          fetchEpochBatch(pfRuns[pi][0], pfRuns[pi][1], st.chs, true);
+      if (visRuns.length) {
+        for (var ri = 0; ri < visRuns.length; ri++) {
+          fetchEpochBatch(visRuns[ri][0], visRuns[ri][1], st.chs, false);
         }
+        return;
       }
+      if (hasPendingVisibleEpochs(k0, k1, st.chs)) return;
+      scheduleBackgroundPrefetch(k0, k1, panDir);
     }
 
     function ensureTileConfig(layout) {
@@ -547,6 +723,10 @@
         chOrder
       ].join("|");
       if (key !== lastTileConfigKey) {
+        if (idleBakeQueue) {
+          idleBakeQueue.abort();
+          idleBakeQueue = null;
+        }
         tileCache.clear();
         latestTileBySlot.clear();
         clearCanvasPool();
@@ -607,6 +787,7 @@
       var isAmpScaled = (c.type === "eeg" || c.type === "eog");
       var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (entData.ylim || c.ylim || 100);
       var encMax = Number(entData.encodeMax || c.encodeMax || yl);
+      // De-quantize Int16 samples back to uV and map +-yl to half-track height.
       var yScale = ((layout.chH / 2) / Math.max(1e-12, yl)) * (encMax / 32767.0);
       var cCol = wt.traces[c.type] || c.color || wt.traces.misc;
       var arr = entData.i16;
@@ -624,6 +805,7 @@
         tctx.lineCap = "butt";
         tctx.beginPath();
         if (entData.isMinMax) {
+          // Fold interleaved [min, max] EMG pairs per device pixel column to preserve muscle burst envelopes.
           tctx.lineWidth = devLwEmg / layout.dpr;
           var nPairs = Math.floor(arr.length / 2);
           var nCols = Math.max(1, targetW_dev);
@@ -664,6 +846,7 @@
           var denomS = Math.max(1, ns - 1);
           var nColsS = Math.max(1, targetW_dev);
           if (ns > nColsS * 1.25) {
+            // Preserve spikes above 0.30/0.65 px overshoot in chronological order while avoiding clutter on flat spans.
             var ptsPerCol = ns / nColsS;
             var pxFactor = yScale * layout.dpr;
             tctx.moveTo(0, yMid - arr[0] * yScale);
@@ -904,21 +1087,22 @@
         tw = Math.round(W * dpr);
         th = Math.round(H * dpr);
       } else {
-        isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+        if (cachedWrapW <= 0 || (cachedIsFS && cachedWrapH <= 0)) refreshCanvasMetrics();
+        isFS = cachedIsFS;
         gapY = isFS ? 2 : 3;
         var trackH = cols === 2 ? (nRows <= 4 ? 92 : Math.max(68, Math.floor(420 / nRows))) : (nRows <= 6 ? 70 : Math.max(56, Math.floor(420 / nRows)));
         var targetH = nCh > 0 ? Math.max(220, nRows * trackH + Math.max(0, nRows - 1) * gapY + padT + padB) : 220;
-        var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
+        var availFS = isFS ? cachedWrapH : 0;
         if (isFS && availFS > 60) {
-          if (cv.style.height !== "") cv.style.height = "";
+          if (lastStyleHeight !== "") { cv.style.height = ""; lastStyleHeight = ""; }
         } else {
           var tgtStr = targetH + "px";
-          if (cv.style.height !== tgtStr) cv.style.height = tgtStr;
+          if (lastStyleHeight !== tgtStr) { cv.style.height = tgtStr; lastStyleHeight = tgtStr; }
         }
-        W = cv.clientWidth || (wrapEl && wrapEl.clientWidth) || (cv.parentElement && cv.parentElement.clientWidth) || 0;
-        H = (isFS && availFS > 60) ? availFS : (cv.clientHeight || targetH);
+        W = cachedWrapW;
+        H = (isFS && availFS > 60) ? availFS : targetH;
         if (W <= 0 || H <= 0) return false;
-        dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+        dpr = cachedDpr;
         tw = Math.round(W * dpr);
         th = Math.round(H * dpr);
       }
@@ -948,20 +1132,18 @@
         H: H,
         isFS: isFS,
         cols: cols,
-        nRows: nRows,
         padT: padT,
         gapY: gapY,
         chH: chH,
         dpr: dpr,
         plotW_dev: plotW_dev,
-        tileW_dev: tileW_dev,
         H_dev: th
       };
       ensureTileConfig(layout);
       lastLayout = layout;
 
-      // Ensure visible + prefetch epochs are requested (skip during winAnim/ampPreview frames)
-      if (!winAnim && !ampPreviewActive) {
+      // Ensure visible + prefetch epochs are requested (skip during winAnim/ampPreview/glide/jump frames)
+      if (!winAnim && !ampPreviewActive && !isGlideAnim && !jumpAnim) {
         requestWindowEpochs(vs, lastPanDir);
       }
 
@@ -972,7 +1154,7 @@
         if (bs >= vs - 1e-6 && bs <= ve + 1e-6) epLineBnds.push(bs);
       }
 
-      // Pass 1: Track backgrounds, active-epoch highlight tint, gridlines, zero & delta lines
+      // Draw track backgrounds, active-epoch highlight tint, gridlines, zero & delta lines
       for (var i = 0; i < nCh; i++) {
         var colIdx = cols === 2 ? (i % 2) : 0, rowIdx = cols === 2 ? Math.floor(i / 2) : i;
         var xBase = colOrigins[colIdx], xPlot = xBase + padL;
@@ -1009,7 +1191,6 @@
         }
         ctx.setLineDash([]);
 
-        // 30s epoch boundaries
         if (epLineBnds.length) {
           ctx.strokeStyle = wt.epBound; ctx.lineWidth = 1.2;
           for (var ebi = 0; ebi < epLineBnds.length; ebi++) {
@@ -1019,7 +1200,7 @@
           }
         }
 
-        // Zero & ±37.5µV delta reference lines
+        // Zero baseline and +-37.5 uV guides (AASM 75 uV peak-to-peak slow-wave threshold)
         var yMidSnap = snapHalf(yMid);
         ctx.strokeStyle = wt.zero; ctx.lineWidth = 0.8;
         ctx.beginPath(); ctx.moveTo(xPlot, yMidSnap); ctx.lineTo(xPlot + plotW, yMidSnap); ctx.stroke();
@@ -1033,7 +1214,7 @@
         ctx.restore();
       }
 
-      // Pass 2: Blit 1–3 cached offscreen epoch tiles per column snapped to device pixels
+      // Blit 1-3 cached device-pixel epoch tiles per column (imageSmoothingEnabled=false prevents seams)
       var k0 = Math.max(0, Math.floor(vs / 30.0));
       var k1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
       for (var colB = 0; colB < cols; colB++) {
@@ -1090,14 +1271,28 @@
           }
         } else {
           var baseTileXDev = Math.round((cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr);
+          var easeJump = jumpAnim ? easeInOutCubic(jumpAnim.pFrac) : 1.0;
+          if (jumpAnim && jumpSnapCv && jumpSnapCv.width === tw && jumpSnapCv.height === th) {
+            ctx.save();
+            ctx.globalAlpha = (1.0 - easeJump) * 0.65;
+            ctx.imageSmoothingEnabled = true;
+            var oldShiftDev = -jumpAnim.dir * 12.0 * easeJump * dpr;
+            ctx.drawImage(jumpSnapCv, clipX0, clipY0, clipW, clipH, clipX0 + oldShiftDev, clipY0, clipW, clipH);
+            ctx.restore();
+          }
+          var jumpNewShiftDev = jumpAnim ? (jumpAnim.dir * 14.0 * (1.0 - easeJump) * dpr) : 0;
+          var jumpNewAlpha = jumpAnim ? (0.35 + 0.65 * easeJump) : 1.0;
           for (var ek = k0; ek <= k1; ek++) {
-            var dstX = baseTileXDev + (ek - k0) * tileW_dev;
+            var dstX = baseTileXDev + (ek - k0) * tileW_dev + jumpNewShiftDev;
             var exactTile = tileCache.get(ek + "|" + colB + "|" + st.ampScale + "|" + st.winSec);
             if (exactTile) {
-              ctx.imageSmoothingEnabled = false;
+              ctx.globalAlpha = jumpNewAlpha;
+              ctx.imageSmoothingEnabled = !jumpAnim;
               ctx.drawImage(exactTile, dstX, 0);
+              ctx.globalAlpha = 1.0;
               continue;
             }
+            // During the 75ms amplitude debounce, GPU-stretch the previous tile vertically for instant feedback.
             if (ampPreviewActive) {
               var slotPrev = latestTileBySlot.get(ek + "|" + colB + "|" + st.winSec);
               if (slotPrev && slotPrev.cv && slotPrev.tileW_dev === tileW_dev && slotPrev.H_dev === th) {
@@ -1132,20 +1327,35 @@
             }
             var tileCv = getOrBakeTile(ek, colB, layout);
             if (tileCv) {
-              ctx.imageSmoothingEnabled = false;
+              ctx.globalAlpha = jumpNewAlpha;
+              ctx.imageSmoothingEnabled = !jumpAnim;
               ctx.drawImage(tileCv, dstX, 0);
+              ctx.globalAlpha = 1.0;
+            } else {
+              // Subtle baseline placeholder while cold-fetching epoch from backend
+              ctx.save();
+              ctx.globalAlpha = 0.25;
+              ctx.fillStyle = wt.epMuted;
+              var barPad = Math.max(6, Math.round(12 * dpr));
+              var barW = Math.max(8, tileW_dev - barPad * 2);
+              var barH = Math.max(2, Math.round(2 * dpr));
+              for (var lbi = 0; lbi < nCh; lbi++) {
+                var tbL = trackBoxes[lbi];
+                if (tbL.colIdx !== colB) continue;
+                var midYDev = Math.round((tbL.yTop + tbL.chH * 0.5) * dpr - barH * 0.5);
+                ctx.fillRect(dstX + barPad, midYDev, barW, barH);
+              }
+              ctx.restore();
             }
           }
         }
         ctx.restore();
       }
 
-      // Pass 3: Borders, remove buttons, grips, Y-axis ticks & channel labels
       for (var j = 0; j < nCh; j++) {
         drawTrackChrome(j, trackBoxes[j], curChs[j], nCh, wt);
       }
 
-      // Reorder drop insertion bar
       if (st.dragMode === "reorder" && st.dropSlot >= 0) {
         if (cols === 1) {
           var insY = (st.dropSlot >= nCh)
@@ -1533,7 +1743,8 @@
 
       var animH = Math.max(fromH, toH);
       if (!(isFS && availFS > 60)) {
-        cv.style.height = animH + "px";
+        lastStyleHeight = animH + "px";
+        cv.style.height = lastStyleHeight;
       }
       var animWDev = Math.round(fromW * fromDpr), animHDev = Math.round(animH * fromDpr);
       if (cv.width !== animWDev || cv.height !== animHDev) {
@@ -1807,17 +2018,14 @@
         H: animH,
         dpr: animDpr,
         isFS: animIsFS,
-        fromWin: oldWin,
         toWin: nw,
-        fromVs: oldVs,
-        toVs: targetVs,
         srcWin: oldWin,
         curWin: oldWin,
         curVs: oldVs,
         pFrac: 0,
-        bakeQueue: bakeQueue,
         tileFadeStart: {}
       };
+      // Bake replacement zoom tiles incrementally within a 2.2 ms/frame budget during the 210 ms transition.
       activeBakeQueue = (bakeQueue.length && lastLayout) ? createIncrementalTileQueue(bakeQueue, lastLayout, nw) : null;
       var t0 = null, dur = 210;
       function animWinZoom(now) {
@@ -1869,20 +2077,21 @@
     }
 
     if (typeof ResizeObserver !== "undefined") {
-      var ro = new ResizeObserver(function () { scheduleDraw(); });
+      var ro = new ResizeObserver(function () { refreshCanvasMetrics(); scheduleDraw(); });
       if (wrapEl) ro.observe(wrapEl);
       else if (cv) ro.observe(cv);
     }
-    window.addEventListener("resize", function () { scheduleDraw(); });
+    window.addEventListener("resize", function () { refreshCanvasMetrics(); scheduleDraw(); });
 
     return {
       setSession: function (sessionData, activeEp) {
         stopSnapAnim();
         cancelAmpRebake();
-        cancelPrebake();
         lastLayout = null;
+        lastStyleHeight = "";
         if (colSnapCv) { colSnapCv.width = 0; colSnapCv.height = 0; }
         if (colTargetCv) { colTargetCv.width = 0; colTargetCv.height = 0; }
+        if (jumpSnapCv) { jumpSnapCv.width = 0; jumpSnapCv.height = 0; }
         sessionGen++;
         epochCache.clear();
         tileCache.clear();
@@ -1892,6 +2101,7 @@
         activePrefetchCount = 0;
         lastTileConfigKey = "";
         lastPanDir = 0;
+        prefetchTargets = [];
 
         sessionMeta = {
           sessionKey: sessionData.session_key,
@@ -1900,7 +2110,7 @@
           ep0ClockSec: sessionData.ep0_clock_sec || 0
         };
 
-        eventsByEp = sessionData.epoch_events || {};
+        var eventsByEp = sessionData.epoch_events || {};
         allEvents = [];
         var epKeys = Object.keys(eventsByEp);
         for (var ki = 0; ki < epKeys.length; ki++) {
@@ -1940,6 +2150,7 @@
         st.viewStartSec = alignedViewSec(st.hlEp, st.winSec);
         st.dragMode = null; st.hoverRemove = -1; st.hoverGrip = -1;
         saveSessionView();
+        refreshCanvasMetrics();
         drawCanvas();
       },
 
@@ -1952,23 +2163,26 @@
         lastPanDir = ep > prevEp ? 1 : (ep < prevEp ? -1 : 0);
         st.hlEp = ep;
         var targetVs = alignedViewSec(ep, st.winSec);
-        var shouldAnim = Boolean(jumpOpts && jumpOpts.animate) && Math.abs(ep - prevEp) === 1 && Math.abs(targetVs - fromVs) >= 0.05;
-        if (shouldAnim) {
+        var distSec = Math.abs(targetVs - fromVs);
+        var wantAnim = Boolean(jumpOpts && jumpOpts.animate);
+        var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
+        var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + st.winSec - 1e-4) / 30.0));
+
+        if (wantAnim && distSec >= 0.05 && distSec <= st.winSec * 1.5) {
           cancelPrebake();
           requestWindowEpochs(targetVs, lastPanDir);
           if (lastLayout) {
             ensureTileConfig(lastLayout);
-            var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
-            var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + st.winSec - 1e-4) / 30.0));
             for (var tek = tk0; tek <= tk1; tek++) {
               for (var tcol = 0; tcol < lastLayout.cols; tcol++) {
                 getOrBakeTile(tek, tcol, lastLayout);
               }
             }
           }
-          var t0 = null, dur = 165;
+          isGlideAnim = true;
+          var t0 = null, dur = 130;
           function animGlide(now) {
-            if (!sessionMeta) { snapAnimId = null; return; }
+            if (!sessionMeta || !isGlideAnim) { isGlideAnim = false; snapAnimId = null; return; }
             if (t0 === null) t0 = now;
             var pFrac = Math.min(1, (now - t0) / dur);
             var ease = 1 - Math.pow(1 - pFrac, 3);
@@ -1977,6 +2191,7 @@
             if (pFrac < 1) {
               snapAnimId = requestAnimationFrame(animGlide);
             } else {
+              isGlideAnim = false;
               snapAnimId = null;
               st.viewStartSec = targetVs;
               saveSessionView();
@@ -1986,9 +2201,78 @@
           snapAnimId = requestAnimationFrame(animGlide);
           return;
         }
+
+        if (wantAnim && distSec > st.winSec * 1.5 && cv && cv.width > 0 && lastLayout) {
+          var allCached = true;
+          for (var cek = tk0; cek <= tk1; cek++) {
+            if (!isEpochCachedAllCh(cek, st.chs)) { allCached = false; break; }
+          }
+          if (allCached) {
+            if (!jumpSnapCv) jumpSnapCv = document.createElement("canvas");
+            jumpSnapCv.width = cv.width;
+            jumpSnapCv.height = cv.height;
+            var jctx = jumpSnapCv.getContext("2d");
+            if (jctx) {
+              jctx.setTransform(1, 0, 0, 1, 0, 0);
+              jctx.clearRect(0, 0, jumpSnapCv.width, jumpSnapCv.height);
+              jctx.drawImage(cv, 0, 0);
+              cancelPrebake();
+              st.viewStartSec = targetVs;
+              saveSessionView();
+              ensureTileConfig(lastLayout);
+              for (var jek = tk0; jek <= tk1; jek++) {
+                for (var jcol = 0; jcol < lastLayout.cols; jcol++) {
+                  getOrBakeTile(jek, jcol, lastLayout);
+                }
+              }
+              jumpAnim = { dir: lastPanDir || 1, pFrac: 0 };
+              var jt0 = null, jDur = 80;
+              function animJump(now) {
+                if (!sessionMeta || !jumpAnim) { jumpAnim = null; snapAnimId = null; return; }
+                if (jt0 === null) jt0 = now;
+                var pFracJ = Math.min(1, (now - jt0) / jDur);
+                jumpAnim.pFrac = pFracJ;
+                drawCanvas();
+                if (pFracJ < 1) {
+                  snapAnimId = requestAnimationFrame(animJump);
+                } else {
+                  jumpAnim = null;
+                  snapAnimId = null;
+                  drawCanvas();
+                }
+              }
+              snapAnimId = requestAnimationFrame(animJump);
+              return;
+            }
+          }
+        }
+
         st.viewStartSec = targetVs;
         saveSessionView();
         drawCanvas();
+      },
+
+      setPrefetchTargets: function (epList) {
+        var next = [];
+        var seen = new Set();
+        var nEp = sessionMeta ? (sessionMeta.nEp || 1) : 0;
+        if (Array.isArray(epList)) {
+          for (var i = 0; i < epList.length; i++) {
+            var ep = Math.round(Number(epList[i]));
+            if (!isFinite(ep) || ep < 0 || (nEp > 0 && ep >= nEp) || seen.has(ep)) continue;
+            seen.add(ep);
+            next.push(ep);
+          }
+        }
+        prefetchTargets = next;
+        if (idleBakeQueue) {
+          idleBakeQueue.abort();
+          idleBakeQueue = null;
+        }
+        if (sessionMeta && !st.dragMode && !snapAnimId) {
+          scheduleBackgroundPrefetch();
+          schedulePrebakeNeighbors();
+        }
       },
 
       addChannel: function (chMeta) {
@@ -2031,6 +2315,7 @@
       },
 
       resizeAndDraw: function () {
+        refreshCanvasMetrics();
         scheduleDraw();
       }
     };

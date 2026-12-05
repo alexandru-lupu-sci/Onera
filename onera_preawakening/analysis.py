@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import datetime
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 import zipfile
 
+# Must be set before importing mne to avoid Numba JIT startup overhead and packaging issues.
 os.environ.setdefault("MNE_USE_NUMBA", "false")
 
 import mne
@@ -23,8 +26,33 @@ import pandas as pd
 from scipy import signal as scipy_signal
 import yasa
 
+from onera_scorer.eeg_io import (
+    SUPPORTED_EEG_EXTS,
+    _parse_stage_and_ma,
+    extract_recording_events,
+    get_recording_stem,
+    parse_onera_session_json,
+    read_raw_eeg,
+)
+
 _RE_MK_PREFIX = re.compile(r"^Mk\d+=")
 _RE_MARKER_FS = re.compile(r"Sampling rate:\s*([\d.]+)\s*Hz", re.IGNORECASE)
+_SKIP_ANNOT_SUFFIXES = (
+    "-hypnogram.edf",
+    "_hypnogram.edf",
+    "-annot.fif",
+    "_annot.fif",
+    "-annot.fif.gz",
+    "_annot.fif.gz",
+)
+_RAW_EXT_PRIORITY = {".vhdr": 0, ".edf": 1, ".bdf": 2, ".fif": 3, ".set": 4, ".gdf": 5}
+_SYMBOLIC_STAGE_TOKENS = {
+    "W", "WAKE", "N1", "S1", "N2", "S2", "N3", "S3", "S4", "REM", "R",
+    "ART", "MT", "MOVEMENT", "MOVEMENT TIME", "UNS", "UNSCORED", "?",
+}
+_SCORING_STATUS_TOKENS = {"auto", "manual", "wake override", "flagged", "imported", "unscored"}
+_STRIP_SCORING_SUFFIX_RE = re.compile(r"(?:_events|_annotations|_hypnogram|_scored|_scoring|_stages)$", re.IGNORECASE)
+_STRIP_BIDS_MODALITY_RE = re.compile(r"_(?:eeg|ieeg|meg|psg)$", re.IGNORECASE)
 
 STAGE_MAP: dict[str, str] = {
     "W": "W", "WAKE": "W",
@@ -59,43 +87,6 @@ MARKER_PALETTE: list[str] = [
     "#4a739e", "#3f7d5c", "#387c78", "#5a6778",
     "#5c7ea0", "#4d8a6a", "#4e8b87", "#6b7788",
 ]
-
-STAGE_COLORS: dict[str, str] = {
-    "W": "#64748b",
-    "N1": "#85c1e9",
-    "N2": "#2e86c1",
-    "N3": "#1b4f72",
-    "REM": "#5a9a74",
-    "ART": "#c44d56",
-    "UNS": "#bdc3c7",
-}
-
-THEME_PALETTES: dict[str, dict[str, Any]] = {
-    "light": {
-        "bg": "#ffffff",
-        "fg": "#1e242c",
-        "muted": "#5e6775",
-        "border": "#e3e6ec",
-        "warn": "#c44d56",
-        "is_dark": False,
-    },
-    "night": {
-        "bg": "#1d1f23",
-        "fg": "#e6e8ec",
-        "muted": "#9aa0aa",
-        "border": "#2d3037",
-        "warn": "#c96a72",
-        "is_dark": True,
-    },
-    "dark": {
-        "bg": "#000000",
-        "fg": "#d4d8de",
-        "muted": "#848b96",
-        "border": "#1f2228",
-        "warn": "#c96a72",
-        "is_dark": True,
-    },
-}
 
 
 def sanitize_json_value(val: Any) -> Any:
@@ -144,25 +135,144 @@ def natural_sort_key(text: Any) -> tuple[tuple[int, int, str], ...]:
 
 
 def _norm_fs_path(path_obj: Path | str) -> str:
+    """Resolve and normalize path casing for case-insensitive matching across OSes."""
     try:
         return os.path.normcase(str(Path(path_obj).resolve()))
     except Exception:
         return os.path.normcase(str(path_obj))
 
 
-def detect_marker_fs(filepath: Path | None) -> int | None:
-    """Read 'Sampling rate: X Hz' from the header of a .Markers or .vmrk file."""
-    if filepath is None or not Path(filepath).is_file():
+def _get_marker_stem(path: Path) -> str:
+    """Return marker filename stem, stripping compound .onera.json when present."""
+    name = path.name
+    if name.lower().endswith(".onera.json"):
+        return name[:-11]
+    return path.stem
+
+
+def _norm_pair_stem(stem: str) -> str:
+    """Normalize scoring/BIDS modality suffixes so scoring and raw stems pair cleanly."""
+    s = stem.lower()
+    s = _STRIP_SCORING_SUFFIX_RE.sub("", s)
+    s = _STRIP_BIDS_MODALITY_RE.sub("", s)
+    return s
+
+
+def _classify_stage_token(desc: str, status: str = "", allow_numeric: bool = False) -> tuple[str | None, bool]:
+    """Return (canonical_stage, has_ma) if token represents a sleep stage, else (None, False)."""
+    s = str(desc or "").strip()
+    if not s:
+        return None, False
+    st_low = str(status or "").strip().lower()
+    if st_low == "event":
+        return None, False
+    has_sleep_prefix = bool(re.match(r"^Sleep\s*stage\s*[:\s]+", s, flags=re.IGNORECASE))
+    if allow_numeric or has_sleep_prefix or st_low in _SCORING_STATUS_TOKENS:
+        return _parse_stage_and_ma(s)
+    base = re.sub(r"\s*\+\s*MA\s*$", "", s, flags=re.IGNORECASE).strip().upper()
+    if base in _SYMBOLIC_STAGE_TOKENS:
+        return _parse_stage_and_ma(s)
+    return None, False
+
+
+def _classify_marker_file(filepath: Path) -> str | None:
+    """Inspect extension and header to identify supported scoring/marker files."""
+    name_low = filepath.name.lower()
+    sfx = filepath.suffix.lower()
+    if sfx == ".markers":
+        return "markers"
+    if sfx == ".vmrk":
+        return "vmrk"
+    if name_low.endswith(".onera.json"):
+        return "onera_json"
+    if sfx not in (".tsv", ".csv", ".txt"):
         return None
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
-            for _ in range(15):
+            sample_lines: list[str] = []
+            for _ in range(30):
+                line = fh.readline()
+                if not line:
+                    break
+                ls = line.lstrip("\ufeff").strip()
+                if ls:
+                    sample_lines.append(ls)
+                    if sfx in (".tsv", ".csv"):
+                        break
+                    if len(sample_lines) >= 10:
+                        break
+    except Exception:
+        return None
+
+    if not sample_lines:
+        return None
+    first_low = sample_lines[0].lower()
+
+    if sfx == ".tsv":
+        if "\t" in sample_lines[0] and "onset" in first_low and any(
+            k in first_low for k in ("trial_type", "description", "stage", "value")
+        ):
+            return "bids_tsv"
+        return None
+
+    if sfx == ".csv":
+        if "," not in sample_lines[0]:
+            return None
+        if "epoch" in first_low and ("stage" in first_low or "stage_int" in first_low):
+            return "rich_csv"
+        if "onset" in first_low and ("description" in first_low or "trial_type" in first_low):
+            return "mne_csv"
+        return None
+
+    # .txt: skip documentation/meta files and verify numeric/symbolic stage rows
+    if filepath.stem.lower() in ("readme", "license", "requirements", "changelog", "notes"):
+        return None
+    checked = 0
+    for ls in sample_lines:
+        if ls.startswith(("#", ";", "//")):
+            continue
+        toks = [t for t in re.split(r"[\t,\s]+", ls) if t]
+        if not toks or len(toks) > 3:
+            return None
+        canon, _ = _parse_stage_and_ma(toks[0])
+        if canon is None:
+            return None
+        if len(toks) >= 2 and toks[1].strip().upper() not in ("0", "1", "TRUE", "FALSE", "YES", "NO", "MA", "+MA"):
+            return None
+        checked += 1
+    return "txt" if checked > 0 else None
+
+
+def detect_marker_fs(filepath: Path | None) -> int | None:
+    """Read sampling rate from a .Markers/.vmrk header or .onera.json sidecar."""
+    if filepath is None or not Path(filepath).is_file():
+        return None
+    p = Path(filepath)
+    if p.name.lower().endswith(".onera.json") or p.suffix.lower() == ".json":
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff"))
+            fs_val = data.get("fs") if isinstance(data, dict) else None
+            if fs_val and float(fs_val) > 0:
+                return int(round(float(fs_val)))
+        except Exception:
+            pass
+        return None
+    if p.suffix.lower() not in (".markers", ".vmrk"):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8", errors="ignore") as fh:
+            for _ in range(30):
                 line = fh.readline()
                 if not line:
                     break
                 match = _RE_MARKER_FS.search(line)
                 if match:
                     return int(round(float(match.group(1))))
+                ls = line.strip()
+                if ls.lower().startswith("samplinginterval="):
+                    val_us = float(ls.split("=", 1)[1].strip())
+                    if val_us > 0:
+                        return int(round(1_000_000.0 / val_us))
     except Exception:
         pass
     return None
@@ -179,6 +289,32 @@ def detect_vhdr_fs(vhdr_path: Path | None) -> int | None:
                     interval = float(line.split("=", 1)[1].strip())
                     if interval > 0:
                         return int(round(1_000_000.0 / interval))
+    except Exception:
+        pass
+    return None
+
+
+def detect_raw_fs(raw_path: Path | None, raw_hdr: Any = None) -> int | None:
+    """Detect sampling rate from an open MNE Raw header or any supported EEG recording file."""
+    if raw_hdr is not None:
+        try:
+            sf = float(raw_hdr.info["sfreq"])
+            if sf > 0:
+                return int(round(sf))
+        except Exception:
+            pass
+    if raw_path is None or not Path(raw_path).is_file():
+        return None
+    rp = Path(raw_path)
+    if rp.suffix.lower() == ".vhdr":
+        vh_fs = detect_vhdr_fs(rp)
+        if vh_fs is not None:
+            return vh_fs
+    try:
+        hdr = read_raw_eeg(rp, preload=False)
+        sf = float(hdr.info["sfreq"])
+        if sf > 0:
+            return int(round(sf))
     except Exception:
         pass
     return None
@@ -216,14 +352,55 @@ def resolve_raw_vmrk(vhdr_path: Path | None) -> Path | None:
     return None
 
 
-def scan_marker_file_fast(filepath: Path) -> tuple[int | None, set[str]]:
-    """Extract sampling rate and unique non-stage marker descriptions in pure Python (no DataFrame)."""
+def resolve_raw_events_companion(raw_path: Path | None) -> Path | None:
+    """Resolve companion .vmrk (for .vhdr) or BIDS *_events.tsv (for other EEG formats)."""
+    if raw_path is None:
+        return None
+    rp = Path(raw_path)
+    if rp.suffix.lower() == ".vhdr":
+        return resolve_raw_vmrk(rp)
+    rec_stem = get_recording_stem(rp)
+    bids_base = _STRIP_BIDS_MODALITY_RE.sub("", rec_stem)
+    for cand_name in (f"{bids_base}_events.tsv", f"{rec_stem}_events.tsv"):
+        cp = rp.parent / cand_name
+        if cp.is_file():
+            return cp
+    return None
+
+
+def _scan_tsv_or_csv_labels(filepath: Path, delimiter: str) -> set[str]:
+    """Collect unique non-stage event descriptions from a BIDS .tsv or MNE .csv file."""
+    labels: set[str] = set()
+    try:
+        with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
+            text = fh.read().lstrip("\ufeff")
+        reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+        fmap = {str(f).strip().lower(): f for f in (reader.fieldnames or [])}
+        desc_col = fmap.get("trial_type") or fmap.get("description") or fmap.get("value")
+        status_col = fmap.get("status")
+        if not desc_col:
+            return labels
+        for row in reader:
+            dval = str(row.get(desc_col, "")).strip()
+            if not dval or dval.lower() == "n/a":
+                continue
+            sval = str(row.get(status_col, "")).strip() if status_col else ""
+            canon, _ = _classify_stage_token(dval, status=sval, allow_numeric=False)
+            if canon is None:
+                labels.add(dval)
+    except Exception:
+        pass
+    return labels
+
+
+def _scan_bv_labels(filepath: Path) -> tuple[int | None, set[str]]:
+    """Fast line scan of a .Markers or .vmrk file for sampling rate and non-stage descriptions."""
     fs_val: int | None = None
     labels: set[str] = set()
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
             for lno, line in enumerate(fh):
-                if fs_val is None and lno < 10:
+                if fs_val is None and lno < 15:
                     m_fs = _RE_MARKER_FS.search(line)
                     if m_fs:
                         fs_val = int(round(float(m_fs.group(1))))
@@ -244,6 +421,62 @@ def scan_marker_file_fast(filepath: Path) -> tuple[int | None, set[str]]:
                         labels.add(desc)
     except Exception:
         pass
+    return fs_val, labels
+
+
+def scan_marker_file_fast(
+    filepath: Path | None,
+    raw_path: Path | None = None,
+    vmrk_path: Path | None = None,
+) -> tuple[int | None, set[str]]:
+    """Extract sampling rate and unique non-stage marker descriptions across all supported formats."""
+    fs_val: int | None = detect_marker_fs(filepath) if filepath is not None else None
+    labels: set[str] = set()
+
+    if filepath is not None and Path(filepath).is_file():
+        fp = Path(filepath)
+        fmt = _classify_marker_file(fp)
+        if fmt in ("markers", "vmrk"):
+            bv_fs, bv_lbls = _scan_bv_labels(fp)
+            if fs_val is None:
+                fs_val = bv_fs
+            labels.update(bv_lbls)
+        elif fmt == "bids_tsv":
+            labels.update(_scan_tsv_or_csv_labels(fp, "\t"))
+        elif fmt == "mne_csv":
+            labels.update(_scan_tsv_or_csv_labels(fp, ","))
+
+    # Stage-only files (.txt, rich_csv, .onera.json) or marker-less raw files fall back to companion/embedded events.
+    if not labels and vmrk_path is not None and Path(vmrk_path).is_file():
+        vp = Path(vmrk_path)
+        if filepath is None or _norm_fs_path(vp) != _norm_fs_path(filepath):
+            if vp.suffix.lower() == ".tsv":
+                labels.update(_scan_tsv_or_csv_labels(vp, "\t"))
+            else:
+                bv_fs, bv_lbls = _scan_bv_labels(vp)
+                if fs_val is None:
+                    fs_val = bv_fs
+                labels.update(bv_lbls)
+
+    if not labels and raw_path is not None and Path(raw_path).is_file():
+        rp = Path(raw_path)
+        if rp.suffix.lower() != ".vhdr":
+            try:
+                raw_hdr = read_raw_eeg(rp, preload=False)
+                if fs_val is None:
+                    sf = float(raw_hdr.info["sfreq"])
+                    if sf > 0:
+                        fs_val = int(round(sf))
+                for ann in (getattr(raw_hdr, "annotations", None) or []):
+                    desc = str(ann.get("description", "")).strip()
+                    if not desc:
+                        continue
+                    canon, _ = _classify_stage_token(desc, allow_numeric=False)
+                    if canon is None:
+                        labels.add(desc)
+            except Exception:
+                pass
+
     return fs_val, labels
 
 
@@ -271,6 +504,307 @@ def read_brainvision_markers(filepath: Path) -> pd.DataFrame:
     return df.dropna(subset=["Position"]).sort_values("Position").reset_index(drop=True)
 
 
+def _extract_raw_non_stage_events(
+    raw_path: Path | None,
+    raw_hdr: Any,
+    fs: float,
+) -> pd.DataFrame:
+    """Extract non-stage experimental/event rows from a raw recording (embedded annotations, .vmrk, or *_events.tsv)."""
+    empty = pd.DataFrame(columns=["Type", "Description", "Position", "Length", "Channel", "Date"])
+    if raw_path is None or not Path(raw_path).is_file():
+        return empty
+    rp = Path(raw_path)
+    hdr = raw_hdr
+    if hdr is None:
+        try:
+            hdr = read_raw_eeg(rp, preload=False)
+        except Exception:
+            return empty
+    try:
+        ev_df, _ = extract_recording_events(rp, hdr, float(fs))
+    except Exception:
+        return empty
+    if ev_df.empty:
+        return empty
+
+    keep_rows: list[dict[str, Any]] = []
+    for _, r in ev_df.iterrows():
+        rtype = str(r.get("Type", "")).strip()
+        desc = str(r.get("Description", "")).strip()
+        if not desc or "sleep stage" in rtype.lower() or "new segment" in rtype.lower():
+            continue
+        canon, _ = _classify_stage_token(desc, allow_numeric=False)
+        if canon is not None:
+            continue
+        keep_rows.append(dict(r))
+    if not keep_rows:
+        return empty
+    return pd.DataFrame(keep_rows, columns=["Type", "Description", "Position", "Length", "Channel", "Date"])
+
+
+def _stage_rows_from_list(
+    stages: list[str],
+    ma_indices: set[int],
+    fs: float,
+) -> list[list[Any]]:
+    """Build 30 s Sleep Stage marker rows from an epoch list."""
+    fs_f = float(fs) if fs > 0 else 500.0
+    ep_len = max(1, int(round(30.0 * fs_f)))
+    rows: list[list[Any]] = []
+    for ep_idx, st in enumerate(stages):
+        lbl = f"{st}+MA" if ep_idx in ma_indices else st
+        pos = max(1, int(round(ep_idx * 30.0 * fs_f)) + 1)
+        rows.append(["Sleep Stage", lbl, pos, ep_len, "All", ""])
+    return rows
+
+
+def read_session_markers(
+    marker_path: Path | None,
+    raw_path: Path | None = None,
+    fs: float = 500.0,
+    raw_hdr: Any = None,
+) -> pd.DataFrame:
+    """Parse any supported scoring/marker file and merge raw recording events when needed."""
+    cols = ["Type", "Description", "Position", "Length", "Channel", "Date"]
+    fs_f = float(fs) if fs and float(fs) > 0 else 500.0
+
+    if marker_path is not None and Path(marker_path).is_file():
+        mp = Path(marker_path)
+        fmt = _classify_marker_file(mp)
+
+        if fmt in ("markers", "vmrk"):
+            df = read_brainvision_markers(mp)
+            if "Date" not in df.columns:
+                df["Date"] = ""
+            has_non_stage = not df.empty and (
+                ~df["Type"].str.contains("Sleep Stage|New Segment", case=False, na=False)
+            ).any()
+            if not has_non_stage and raw_path is not None:
+                raw_ev = _extract_raw_non_stage_events(raw_path, raw_hdr, fs_f)
+                if not raw_ev.empty:
+                    df = pd.concat([df, raw_ev], ignore_index=True)
+            return (
+                df.dropna(subset=["Position"])
+                .sort_values("Position", kind="stable")
+                .reset_index(drop=True)
+            )
+
+        rows: list[list[Any]] = []
+        need_raw_events = False
+
+        if fmt == "bids_tsv":
+            text = mp.read_bytes().decode("utf-8", errors="ignore").lstrip("\ufeff")
+            reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+            fmap = {str(f).strip().lower(): f for f in (reader.fieldnames or [])}
+            on_c = fmap.get("onset")
+            dur_c = fmap.get("duration")
+            desc_c = fmap.get("trial_type") or fmap.get("description") or fmap.get("stage") or fmap.get("value")
+            ma_c = fmap.get("micro_arousal") or fmap.get("has_ma") or fmap.get("ma")
+            stat_c = fmap.get("status")
+            has_event_rows = False
+            ep_fallback = 0
+            for row in reader:
+                dval = str(row.get(desc_c, "")).strip() if desc_c else ""
+                if not dval or dval.lower() == "n/a":
+                    continue
+                sval = str(row.get(stat_c, "")).strip() if stat_c else ""
+                ons = None
+                if on_c:
+                    try:
+                        ons = float(str(row.get(on_c, "")).strip())
+                    except Exception:
+                        ons = None
+                try:
+                    durs = float(str(row.get(dur_c, "0")).strip()) if dur_c else 30.0
+                except Exception:
+                    durs = 30.0
+                canon, has_ma0 = _classify_stage_token(dval, status=sval, allow_numeric=False)
+                if canon is not None:
+                    if ons is None:
+                        ons = ep_fallback * 30.0
+                    ep_fallback += 1
+                    has_ma1 = bool(ma_c and str(row.get(ma_c, "")).strip().upper() in ("1", "TRUE", "YES", "MA", "+MA"))
+                    lbl = f"{canon}+MA" if (has_ma0 or has_ma1) else canon
+                    pos = max(1, int(round(ons * fs_f)) + 1)
+                    length = max(1, int(round((durs if durs > 0 else 30.0) * fs_f)))
+                    rows.append(["Sleep Stage", lbl, pos, length, "All", ""])
+                else:
+                    if ons is None:
+                        continue
+                    has_event_rows = True
+                    pos = max(1, int(round(ons * fs_f)) + 1)
+                    length = max(1, int(round(max(0.0, durs) * fs_f)))
+                    rows.append(["Event", dval, pos, length, "All", ""])
+            need_raw_events = not has_event_rows
+
+        elif fmt == "mne_csv":
+            text = mp.read_bytes().decode("utf-8", errors="ignore").lstrip("\ufeff")
+            reader = csv.DictReader(io.StringIO(text))
+            fmap = {str(f).strip().lower(): f for f in (reader.fieldnames or [])}
+            rows_list = list(reader)
+            on_c = fmap.get("onset")
+            dur_c = fmap.get("duration")
+            desc_c = fmap.get("description") or fmap.get("trial_type")
+            parsed_onsets: list[tuple[str, Any]] = []
+            for row in rows_list:
+                raw_on = str(row.get(on_c, "")).strip() if on_c else ""
+                try:
+                    parsed_onsets.append(("float", float(raw_on)))
+                except Exception:
+                    try:
+                        parsed_onsets.append(("ts", datetime.datetime.fromisoformat(raw_on.replace("Z", "+00:00"))))
+                    except Exception:
+                        parsed_onsets.append(("none", 0.0))
+            ts_vals = [v for k, v in parsed_onsets if k == "ts"]
+            t0 = min(ts_vals) if ts_vals else None
+            has_event_rows = False
+            for row, (okind, oval) in zip(rows_list, parsed_onsets):
+                if okind == "none" or not desc_c:
+                    continue
+                dval = str(row.get(desc_c, "")).strip()
+                if not dval:
+                    continue
+                sec = float(oval) if okind == "float" else (oval - t0).total_seconds()
+                try:
+                    durs = float(str(row.get(dur_c, "0")).strip()) if dur_c else 30.0
+                except Exception:
+                    durs = 30.0
+                canon, has_ma = _classify_stage_token(dval, allow_numeric=False)
+                if canon is not None:
+                    lbl = f"{canon}+MA" if has_ma else canon
+                    pos = max(1, int(round(sec * fs_f)) + 1)
+                    length = max(1, int(round((durs if durs > 0 else 30.0) * fs_f)))
+                    rows.append(["Sleep Stage", lbl, pos, length, "All", ""])
+                else:
+                    has_event_rows = True
+                    pos = max(1, int(round(sec * fs_f)) + 1)
+                    length = max(1, int(round(max(0.0, durs) * fs_f)))
+                    rows.append(["Event", dval, pos, length, "All", ""])
+            need_raw_events = not has_event_rows
+
+        elif fmt == "rich_csv":
+            text = mp.read_bytes().decode("utf-8", errors="ignore").lstrip("\ufeff")
+            reader = csv.DictReader(io.StringIO(text))
+            fmap = {str(f).strip().lower(): f for f in (reader.fieldnames or [])}
+            ep_c = fmap.get("epoch")
+            st_c = fmap.get("stage") or fmap.get("stage_int")
+            ma_c = fmap.get("has_ma") or fmap.get("micro_arousal") or fmap.get("ma")
+            ep_len = max(1, int(round(30.0 * fs_f)))
+            for ri, row in enumerate(reader):
+                if not st_c:
+                    continue
+                canon, has_ma0 = _classify_stage_token(str(row.get(st_c, "")), allow_numeric=True)
+                if canon is None:
+                    continue
+                try:
+                    ep_idx = int(float(str(row.get(ep_c, ri + 1)).strip())) - 1 if ep_c else ri
+                except Exception:
+                    ep_idx = ri
+                if ep_idx < 0:
+                    continue
+                has_ma1 = bool(ma_c and str(row.get(ma_c, "")).strip().upper() in ("1", "TRUE", "YES", "MA", "+MA"))
+                lbl = f"{canon}+MA" if (has_ma0 or has_ma1) else canon
+                pos = max(1, int(round(ep_idx * 30.0 * fs_f)) + 1)
+                rows.append(["Sleep Stage", lbl, pos, ep_len, "All", ""])
+            need_raw_events = True
+
+        elif fmt == "txt":
+            text = mp.read_bytes().decode("utf-8", errors="ignore").lstrip("\ufeff")
+            stages_list: list[str] = []
+            ma_set: set[int] = set()
+            for line in text.splitlines():
+                ls = line.strip()
+                if not ls or ls.startswith(("#", ";", "//")):
+                    continue
+                toks = [t for t in re.split(r"[\t,\s]+", ls) if t]
+                if not toks:
+                    continue
+                canon, has_ma0 = _parse_stage_and_ma(toks[0])
+                if canon is None:
+                    continue
+                has_ma1 = len(toks) >= 2 and toks[1].strip().upper() in ("1", "TRUE", "YES", "MA", "+MA")
+                idx_ep = len(stages_list)
+                stages_list.append(canon)
+                if has_ma0 or has_ma1:
+                    ma_set.add(idx_ep)
+
+            # Restore UNS vs W from companion .onera.json sidecar when available.
+            sidecar_cands = [mp.parent / ".onera_sessions" / f"{mp.stem}.onera.json"]
+            if raw_path is not None:
+                sidecar_cands.append(Path(raw_path).parent / ".onera_sessions" / f"{mp.stem}.onera.json")
+            for sc_path in sidecar_cands:
+                if sc_path.is_file():
+                    try:
+                        sc = parse_onera_session_json(sc_path.read_bytes(), len(stages_list))
+                        sc_finals = sc.get("final_stages")
+                        if isinstance(sc_finals, list):
+                            for si in range(min(len(stages_list), len(sc_finals))):
+                                if stages_list[si] == "W" and sc_finals[si] == "UNS":
+                                    stages_list[si] = "UNS"
+                        break
+                    except Exception:
+                        pass
+            rows.extend(_stage_rows_from_list(stages_list, ma_set, fs_f))
+            need_raw_events = True
+
+        elif fmt == "onera_json":
+            raw_bytes = mp.read_bytes()
+            data_peek = json.loads(raw_bytes.decode("utf-8", errors="ignore").lstrip("\ufeff"))
+            n_est = max(
+                len(data_peek.get("final_stages") or []),
+                int(data_peek.get("n_epochs") or 0),
+                max((int(k) + 1 for k in (data_peek.get("manual_edits") or {}).keys() if str(k).isdigit()), default=0),
+            )
+            sc = parse_onera_session_json(raw_bytes, max(1, n_est))
+            sc_finals = sc.get("final_stages")
+            stages_list = list(sc_finals) if isinstance(sc_finals, list) else ["UNS"] * max(1, n_est)
+            for ek, ev in dict(sc.get("manual_edits") or {}).items():
+                if 0 <= int(ek) < len(stages_list):
+                    stages_list[int(ek)] = str(ev)
+            ma_set = set(int(i) for i in (sc.get("ma_flags") or set()))
+            rows.extend(_stage_rows_from_list(stages_list, ma_set, fs_f))
+            need_raw_events = True
+
+        df = pd.DataFrame(rows, columns=cols)
+        if need_raw_events and raw_path is not None:
+            raw_ev = _extract_raw_non_stage_events(raw_path, raw_hdr, fs_f)
+            if not raw_ev.empty:
+                df = pd.concat([df, raw_ev], ignore_index=True)
+        if df.empty:
+            return pd.DataFrame(columns=cols)
+        df["Position"] = pd.to_numeric(df["Position"], errors="coerce")
+        df["Length"] = pd.to_numeric(df["Length"], errors="coerce").fillna(1)
+        df["Type"] = df["Type"].astype(str).str.strip()
+        df["Description"] = df["Description"].astype(str).str.strip()
+        return df.dropna(subset=["Position"]).sort_values("Position", kind="stable").reset_index(drop=True)
+
+    # Raw-only recording: extract embedded MNE annotations and companion events directly.
+    if raw_path is not None and Path(raw_path).is_file():
+        hdr = raw_hdr if raw_hdr is not None else read_raw_eeg(raw_path, preload=False)
+        ev_df, _ = extract_recording_events(raw_path, hdr, fs_f)
+        if ev_df.empty:
+            return pd.DataFrame(columns=cols)
+        out_rows: list[dict[str, Any]] = []
+        for _, r in ev_df.iterrows():
+            row_d = dict(r)
+            desc = str(row_d.get("Description", "")).strip()
+            rtype = str(row_d.get("Type", "")).strip()
+            canon, has_ma = _classify_stage_token(desc, allow_numeric=False)
+            if canon is not None or "sleep stage" in rtype.lower():
+                if canon is None:
+                    canon, has_ma = _parse_stage_and_ma(desc)
+                if canon is not None:
+                    row_d["Type"] = "Sleep Stage"
+                    row_d["Description"] = f"{canon}+MA" if has_ma else canon
+            out_rows.append(row_d)
+        df = pd.DataFrame(out_rows, columns=cols)
+        df["Position"] = pd.to_numeric(df["Position"], errors="coerce")
+        df["Length"] = pd.to_numeric(df["Length"], errors="coerce").fillna(1)
+        return df.dropna(subset=["Position"]).sort_values("Position", kind="stable").reset_index(drop=True)
+
+    return pd.DataFrame(columns=cols)
+
+
 def get_raw_marker_offset_sec(
     df_markers: pd.DataFrame,
     raw_vmrk_path: Path | None,
@@ -281,10 +815,12 @@ def get_raw_marker_offset_sec(
     """Compute time offset (s) between a cropped .Markers file and the uncropped raw .vmrk/.eeg recording."""
     if df_markers.empty or raw_vmrk_path is None:
         return 0.0
-    vmrk_p = Path(raw_vmrk_path)
-    if not vmrk_p.is_file():
+    if marker_path is None or Path(marker_path).suffix.lower() != ".markers":
         return 0.0
-    if marker_path is not None and _norm_fs_path(marker_path) == _norm_fs_path(vmrk_p):
+    vmrk_p = Path(raw_vmrk_path)
+    if not vmrk_p.is_file() or vmrk_p.suffix.lower() != ".vmrk":
+        return 0.0
+    if _norm_fs_path(marker_path) == _norm_fs_path(vmrk_p):
         return 0.0
     try:
         df_vmrk = read_brainvision_markers(vmrk_p)
@@ -300,6 +836,8 @@ def get_raw_marker_offset_sec(
     if m_non_stage.empty or v_non_stage.empty:
         return 0.0
 
+    # BrainVision Analyzer exports often crop .Markers at LightsOff while raw .vmrk remains uncropped.
+    # Match the first shared normalized non-stage anchor (1-based positions) in O(N + M) to recover the shift.
     v_norms = v_non_stage["Description"].str.lower().str.replace(r"[\s_\-]+", "", regex=True)
     first_vmrk_pos: dict[str, float] = {}
     for vn, vp in zip(v_norms, v_non_stage["Position"]):
@@ -313,132 +851,230 @@ def get_raw_marker_offset_sec(
         if mn in first_vmrk_pos:
             t_m = (float(mp_pos) - 1.0) / m_fs
             t_v = (first_vmrk_pos[mn] - 1.0) / r_fs
-            return max(0.0, float(t_v - t_m))
+            return max(0.0, float(t_v - t_m))  # Guard against mismatched anchors producing negative shifts.
     return 0.0
 
 
 def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]]:
-    """Recursively scan raw .vhdr and .Markers/.vmrk folders, pair them automatically, and sort naturally."""
+    """Recursively scan supported raw EEG and scoring/marker folders, pair them automatically, and sort naturally."""
     raw_root = Path(raw_root)
     marker_root = Path(marker_root)
 
-    vhdr_entries: list[tuple[str, str, Path, Path | None, str]] = []
-    vhdr_by_rel_stem: dict[tuple[str, str], tuple[str, str, Path, Path | None, str]] = {}
-    vhdr_by_stem: dict[str, list[tuple[str, str, Path, Path | None, str]]] = {}
-
+    raw_candidates: list[tuple[int, str, Path]] = []
     if raw_root.exists():
         for dp, dnames, fnames in os.walk(raw_root):
             dnames[:] = sorted(d for d in dnames if not d.startswith("."))
-            rel_dir_path = Path(dp).relative_to(raw_root)
-            rel_dir_key = "" if rel_dir_path == Path(".") else rel_dir_path.as_posix().lower()
             for fn in sorted(fnames):
                 if fn.startswith("."):
                     continue
+                low = fn.lower()
+                if low.endswith(_SKIP_ANNOT_SUFFIXES):
+                    continue
                 vp = Path(dp) / fn
-                if vp.suffix.lower() == ".vhdr":
-                    stem_low = vp.stem.lower()
-                    rel_posix = vp.relative_to(raw_root).as_posix()
-                    ent = (rel_dir_key, stem_low, vp, resolve_raw_vmrk(vp), rel_posix)
-                    vhdr_entries.append(ent)
-                    vhdr_by_rel_stem[(rel_dir_key, stem_low)] = ent
-                    vhdr_by_stem.setdefault(stem_low, []).append(ent)
+                ext = ".fif" if low.endswith(".fif.gz") else vp.suffix.lower()
+                if low.endswith(".fif.gz") or ext in SUPPORTED_EEG_EXTS:
+                    prio = _RAW_EXT_PRIORITY.get(ext, 9)
+                    raw_candidates.append((prio, low, vp))
 
-    marker_raw: list[tuple[int, str, Path]] = []
+    raw_dedup: dict[tuple[str, str], Path] = {}
+    for _prio, _fl, vp in sorted(raw_candidates, key=lambda x: (x[0], x[1])):
+        dk = (os.path.normcase(str(vp.parent)), get_recording_stem(vp).lower())
+        raw_dedup.setdefault(dk, vp)
+
+    # Entry tuple: (rel_dir_key, stem_low, norm_stem, raw_path, companion_events_path, rel_posix)
+    raw_entries: list[tuple[str, str, str, Path, Path | None, str]] = []
+    raw_by_rel_stem: dict[tuple[str, str], tuple[str, str, str, Path, Path | None, str]] = {}
+    raw_by_rel_norm: dict[tuple[str, str], list[tuple[str, str, str, Path, Path | None, str]]] = {}
+    raw_by_stem: dict[str, list[tuple[str, str, str, Path, Path | None, str]]] = {}
+    raw_by_norm: dict[str, list[tuple[str, str, str, Path, Path | None, str]]] = {}
+
+    for vp in sorted(raw_dedup.values(), key=lambda p: natural_sort_key(p.as_posix())):
+        rel_dir_path = vp.parent.relative_to(raw_root)
+        rel_dir_key = "" if rel_dir_path == Path(".") else rel_dir_path.as_posix().lower()
+        stem_low = get_recording_stem(vp).lower()
+        norm_s = _norm_pair_stem(stem_low)
+        rel_posix = vp.relative_to(raw_root).as_posix()
+        ent = (rel_dir_key, stem_low, norm_s, vp, resolve_raw_events_companion(vp), rel_posix)
+        raw_entries.append(ent)
+        raw_by_rel_stem[(rel_dir_key, stem_low)] = ent
+        raw_by_rel_norm.setdefault((rel_dir_key, norm_s), []).append(ent)
+        raw_by_stem.setdefault(stem_low, []).append(ent)
+        raw_by_norm.setdefault(norm_s, []).append(ent)
+
+    fmt_priority = {
+        "markers": 0,
+        "bids_tsv": 1,
+        "mne_csv": 2,
+        "rich_csv": 3,
+        "txt": 4,
+        "vmrk": 5,
+        "onera_json": 6,
+    }
+    marker_raw: list[tuple[int, str, Path, str]] = []
+    primary_stems: set[tuple[str, str]] = set()
+
     if marker_root.exists():
         for dp, dnames, fnames in os.walk(marker_root):
-            dnames[:] = sorted(d for d in dnames if not d.startswith("."))
+            dnames[:] = sorted(d for d in dnames if not d.startswith(".") or d == ".onera_sessions")
+            is_sidecar_dir = Path(dp).name == ".onera_sessions"
             for fn in fnames:
                 if fn.startswith("."):
                     continue
                 mp = Path(dp) / fn
-                sfx = mp.suffix.lower()
-                if sfx in (".markers", ".vmrk"):
-                    prio = 0 if sfx == ".markers" else 1
-                    marker_raw.append((prio, fn.lower(), mp))
+                fmt = _classify_marker_file(mp)
+                if fmt is None:
+                    continue
+                if fmt != "onera_json" and not is_sidecar_dir:
+                    primary_stems.add((os.path.normcase(str(mp.parent)), _get_marker_stem(mp).lower()))
+                marker_raw.append((fmt_priority.get(fmt, 9), fn.lower(), mp, fmt))
 
-    marker_dedup: dict[tuple[str, str], Path] = {}
-    for _prio, _fl, mp in sorted(marker_raw, key=lambda x: (x[0], x[1])):
-        dk = (os.path.normcase(str(mp.parent)), mp.stem.lower())
-        marker_dedup.setdefault(dk, mp)
+    marker_dedup: dict[tuple[str, str], tuple[Path, str]] = {}
+    for _prio, _fl, mp, fmt in sorted(marker_raw, key=lambda x: (x[0], x[1])):
+        # Skip .onera_sessions/<stem>.onera.json when a primary scoring file exists in the parent directory.
+        if fmt == "onera_json" and mp.parent.name == ".onera_sessions":
+            if (os.path.normcase(str(mp.parent.parent)), _get_marker_stem(mp).lower()) in primary_stems:
+                continue
+        dk = (os.path.normcase(str(mp.parent)), _get_marker_stem(mp).lower())
+        marker_dedup.setdefault(dk, (mp, fmt))
 
     seps = ("_", "-", ".", " ")
 
-    def _pair_vhdr(m_path: Path):
-        if not vhdr_entries:
+    def _pair_raw(m_path: Path):
+        """Pair a marker/scoring file to its raw EEG across rel+stem, rel+norm, stem/norm, prefix, and 2-token tiers."""
+        if not raw_entries:
             return None
         m_rel = m_path.relative_to(marker_root)
         m_rel_dir = "" if m_rel.parent == Path(".") else m_rel.parent.as_posix().lower()
-        m_stem = m_path.stem.lower()
-        m_parent = m_path.parent.name.lower()
+        if m_path.parent.name == ".onera_sessions" and m_rel.parent != Path("."):
+            parent_rel = m_rel.parent.parent
+            m_rel_dir = "" if parent_rel == Path(".") else parent_rel.as_posix().lower()
+        m_stem = _get_marker_stem(m_path).lower()
+        m_norm = _norm_pair_stem(m_stem)
+        m_parent = (m_path.parent.parent if m_path.parent.name == ".onera_sessions" else m_path.parent).name.lower()
 
-        if (m_rel_dir, m_stem) in vhdr_by_rel_stem:
-            return vhdr_by_rel_stem[(m_rel_dir, m_stem)]
+        if (m_rel_dir, m_stem) in raw_by_rel_stem:
+            return raw_by_rel_stem[(m_rel_dir, m_stem)]
 
-        if m_stem in vhdr_by_stem:
-            cands = vhdr_by_stem[m_stem]
+        if (m_rel_dir, m_norm) in raw_by_rel_norm:
+            cands = raw_by_rel_norm[(m_rel_dir, m_norm)]
+            return min(cands, key=lambda v: (natural_sort_key(v[5]), v[5]))
+
+        if m_stem in raw_by_stem:
+            cands = raw_by_stem[m_stem]
             return min(
                 cands,
-                key=lambda v: (0 if v[2].parent.name.lower() == m_parent else 1, natural_sort_key(v[4]), v[4]),
+                key=lambda v: (0 if v[3].parent.name.lower() == m_parent else 1, natural_sort_key(v[5]), v[5]),
+            )
+
+        if m_norm in raw_by_norm:
+            cands = raw_by_norm[m_norm]
+            return min(
+                cands,
+                key=lambda v: (
+                    0 if v[0] == m_rel_dir else 1,
+                    0 if v[3].parent.name.lower() == m_parent else 1,
+                    natural_sort_key(v[5]),
+                    v[5],
+                ),
             )
 
         t2 = [
-            v for v in vhdr_entries
+            v for v in raw_entries
             if any(m_stem.startswith(v[1] + s) for s in seps)
             or any(v[1].startswith(m_stem + s) for s in seps)
+            or any(m_norm.startswith(v[2] + s) for s in seps)
+            or any(v[2].startswith(m_norm + s) for s in seps)
         ]
         if t2:
             return min(
                 t2,
                 key=lambda v: (
                     0 if v[0] == m_rel_dir else 1,
-                    -min(len(m_stem), len(v[1])),
-                    0 if v[2].parent.name.lower() == m_parent else 1,
-                    natural_sort_key(v[4]),
-                    v[4],
+                    -min(len(m_norm), len(v[2])),
+                    0 if v[3].parent.name.lower() == m_parent else 1,
+                    natural_sort_key(v[5]),
+                    v[5],
                 ),
             )
 
-        m_p = m_stem.split("_", 2)
+        m_p = m_norm.split("_", 2)
         if len(m_p) >= 2 and m_p[0] and m_p[1]:
             t3 = [
-                v for v in vhdr_entries
-                if len(v[1].split("_", 2)) >= 2 and v[1].split("_", 2)[:2] == m_p[:2]
+                v for v in raw_entries
+                if len(v[2].split("_", 2)) >= 2 and v[2].split("_", 2)[:2] == m_p[:2]
             ]
             if t3:
                 return min(
                     t3,
                     key=lambda v: (
                         0 if v[0] == m_rel_dir else 1,
-                        0 if v[2].parent.name.lower() == m_parent else 1,
-                        natural_sort_key(v[4]),
-                        v[4],
+                        0 if v[3].parent.name.lower() == m_parent else 1,
+                        natural_sort_key(v[5]),
+                        v[5],
                     ),
                 )
         return None
 
-    paired_list: list[tuple[Path, tuple[str, str, Path, Path | None, str] | None]] = []
-    claimed_raw_vmrks: set[str] = set()
-    for mp in marker_dedup.values():
-        mv = _pair_vhdr(mp)
-        paired_list.append((mp, mv))
-        if mp.suffix.lower() == ".markers" and mv is not None and mv[3] is not None:
-            claimed_raw_vmrks.add(_norm_fs_path(mv[3]))
+    # Suppress companion raw .vmrk / *_events.tsv once another primary scoring file claims the same raw recording.
+    paired_list: list[tuple[Path, str, tuple[str, str, str, Path, Path | None, str] | None]] = []
+    claimed_companions: set[str] = set()
+    claimed_raw_paths: set[str] = set()
+    for mp, fmt in marker_dedup.values():
+        mv = _pair_raw(mp)
+        paired_list.append((mp, fmt, mv))
+        if mv is not None:
+            claimed_raw_paths.add(_norm_fs_path(mv[3]))
+            if mv[4] is not None and _norm_fs_path(mp) != _norm_fs_path(mv[4]):
+                claimed_companions.add(_norm_fs_path(mv[4]))
 
     catalog_items: list[tuple[str, dict[str, Any]]] = []
-    for mp, mv in paired_list:
-        if mp.suffix.lower() == ".vmrk" and _norm_fs_path(mp) in claimed_raw_vmrks:
+    for mp, fmt, mv in paired_list:
+        if fmt in ("vmrk", "bids_tsv") and _norm_fs_path(mp) in claimed_companions:
             continue
         rel = mp.relative_to(marker_root)
         rec_id = mp.name if rel.parent == Path(".") else rel.as_posix()
-        disp = mp.stem if rel.parent == Path(".") else rel.with_suffix("").as_posix()
+        disp = _get_marker_stem(mp) if rel.parent == Path(".") else rel.with_suffix("").as_posix()
+        if disp.lower().endswith(".onera"):
+            disp = disp[:-6]
+        raw_p = mv[3] if mv is not None else None
+        comp_p = mv[4] if mv is not None else None
         catalog_items.append((
             rec_id,
             {
                 "id": rec_id,
                 "label": disp,
                 "marker_path": mp,
-                "vhdr_path": mv[2] if mv is not None else None,
-                "vmrk_path": mv[3] if mv is not None else None,
+                "marker_format": fmt,
+                "raw_path": raw_p,
+                "vhdr_path": raw_p,  # backward-compatible alias
+                "vmrk_path": comp_p,
+            },
+        ))
+
+    # Expose unclaimed raw recordings (e.g., EDF/FIF/BDF/SET/GDF with embedded annotations) as direct sessions.
+    same_root = _norm_fs_path(raw_root) == _norm_fs_path(marker_root)
+    no_external_markers = len(paired_list) == 0
+    for ent in raw_entries:
+        raw_p = ent[3]
+        if _norm_fs_path(raw_p) in claimed_raw_paths:
+            continue
+        if not (same_root or no_external_markers):
+            continue
+        rec_id = ent[5]
+        disp = get_recording_stem(raw_p)
+        if raw_p.parent != raw_root:
+            rel_p = raw_p.parent.relative_to(raw_root).as_posix()
+            disp = f"{rel_p}/{disp}"
+        catalog_items.append((
+            rec_id,
+            {
+                "id": rec_id,
+                "label": disp,
+                "marker_path": None,
+                "marker_format": "embedded",
+                "raw_path": raw_p,
+                "vhdr_path": raw_p,
+                "vmrk_path": ent[4],
             },
         ))
 
@@ -482,26 +1118,33 @@ def parse_recording_start_time(
     marker_path: Path | None,
     offset_hours: float,
     raw_offset_sec: float,
+    meas_date: datetime.datetime | None = None,
 ) -> tuple[str | None, float | None]:
-    """Read 'New Segment' timestamp from raw .vmrk/.Markers and return (ISO string, seconds since midnight)."""
+    """Read 'New Segment' timestamp or MNE meas_date and return (ISO string, seconds since midnight)."""
     vmrk_file = raw_vmrk_path or marker_path
-    if vmrk_file is None or not Path(vmrk_file).is_file():
-        return None, None
-    try:
-        with open(vmrk_file, "r", encoding="utf-8", errors="ignore") as f_vmrk:
-            for line in f_vmrk:
-                if "New Segment" in line:
-                    parts = line.split(",")
-                    if len(parts) >= 6:
-                        time_str = parts[5].strip()
-                        if len(time_str) >= 14:
-                            dt = datetime.datetime.strptime(time_str[:14], "%Y%m%d%H%M%S")
-                            dt += datetime.timedelta(hours=offset_hours + (raw_offset_sec / 3600.0))
-                            sec_midnight = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1e6
-                            return dt.isoformat(), float(sec_midnight)
-                    break
-    except Exception:
-        pass
+    if vmrk_file is not None and Path(vmrk_file).is_file() and Path(vmrk_file).suffix.lower() in (".vmrk", ".markers"):
+        try:
+            with open(vmrk_file, "r", encoding="utf-8", errors="ignore") as f_vmrk:
+                for line in f_vmrk:
+                    if "New Segment" in line:
+                        parts = line.split(",")
+                        if len(parts) >= 6:
+                            time_str = parts[5].strip()
+                            if len(time_str) >= 14:
+                                dt = datetime.datetime.strptime(time_str[:14], "%Y%m%d%H%M%S")
+                                dt += datetime.timedelta(hours=offset_hours + (raw_offset_sec / 3600.0))
+                                sec_midnight = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1e6
+                                return dt.isoformat(), float(sec_midnight)
+                        break
+        except Exception:
+            pass
+    if isinstance(meas_date, datetime.datetime):
+        try:
+            dt = meas_date + datetime.timedelta(hours=offset_hours + (raw_offset_sec / 3600.0))
+            sec_midnight = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1e6
+            return dt.isoformat(), float(sec_midnight)
+        except Exception:
+            pass
     return None, None
 
 
@@ -602,15 +1245,22 @@ def analyze_sleep_stages(
     event_markers: list[str],
     snap_to_wake: bool = False,
     snap_wake_tol_sec: float = 60.0,
+    raw_path: Path | None = None,
+    raw_hdr: Any = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Extract pre-awakening sleep stages and event latencies for a given recording."""
-    if marker_path is None:
+    if marker_path is None and raw_path is None:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-    if not Path(marker_path).exists():
+    if marker_path is not None and not Path(marker_path).exists():
         raise FileNotFoundError(f"Marker file not found: {marker_path}")
 
     fs_f = float(fs)
-    df_markers = read_brainvision_markers(Path(marker_path))
+    df_markers = read_session_markers(
+        Path(marker_path) if marker_path is not None else None,
+        raw_path=Path(raw_path) if raw_path is not None else None,
+        fs=fs_f,
+        raw_hdr=raw_hdr,
+    )
 
     awakenings = df_markers[df_markers["Description"] == awake_marker].copy()
     active_events = df_markers[df_markers["Description"].isin(event_markers or [])].copy()
@@ -657,6 +1307,7 @@ def analyze_sleep_stages(
         total_seconds = int(round(pos_awake / fs_f))
         time_str = f"{total_seconds // 3600:02d}:{(total_seconds % 3600) // 60:02d}:{total_seconds % 60:02d}"
 
+        # Include 30s epochs whose 15s midpoint falls inside (pos_start, pos_awake] to skip partial edges.
         epochs_window = stages[
             (stages["Position"] + half_epoch_pts > pos_start) &
             (stages["Position"] + half_epoch_pts <= pos_awake)
@@ -664,7 +1315,8 @@ def analyze_sleep_stages(
         if epochs_window.empty:
             epochs_window = stages[(stages["Position"] >= pos_start) & (stages["Position"] < pos_awake)].copy()
 
-        # Boundary protection against post-awakening Wake/ART/UNS contamination
+        # Drop a final epoch straddling the awakening trigger if scored W/ART/UNS (reflects report/movement,
+        # not pre-awakening sleep), keeping at least one epoch when len == 1.
         if len(epochs_window) > 1:
             last_ep_pos = float(epochs_window.iloc[-1]["Position"])
             last_ep_stage = str(epochs_window.iloc[-1]["Stage_YASA"])
@@ -692,7 +1344,7 @@ def analyze_sleep_stages(
             "N3": int(counts.get("N3", 0)),
             "REM": int(counts.get("REM", 0)),
         }
-        max_val = max(stage_counts.values()) if stage_counts else 0
+        max_val = max(stage_counts.values())
         if max_val > 0:
             top_stages = [k for k, v in stage_counts.items() if v == max_val]
             dominant_stage = " / ".join(top_stages)
@@ -741,6 +1393,7 @@ def compute_whole_night_hypnogram_payload(
     marker_path: Path | None,
     awakenings: pd.DataFrame | None = None,
     snap_to_wake: bool = False,
+    meas_date: datetime.datetime | None = None,
 ) -> tuple[dict[str, Any] | None, pd.DataFrame]:
     """Build JSON payload for the HTML5 whole-night hypnogram and YASA sleep_statistics DataFrame."""
     if df_stages.empty:
@@ -753,7 +1406,7 @@ def compute_whole_night_hypnogram_payload(
     stats_df.insert(0, "Recording", current_recording_label or "")
 
     fs_f = float(fs)
-    first_stage_pos = float(df_stages["Position"].iloc[0]) if not df_stages.empty else 1.0
+    first_stage_pos = float(df_stages["Position"].iloc[0])
     offset_hours = max(0.0, (first_stage_pos - 1.0) / fs_f / 3600.0)
     win_hours = (float(window_min) * 60.0) / 3600.0
 
@@ -815,7 +1468,7 @@ def compute_whole_night_hypnogram_payload(
         df_markers, raw_vmrk_path, fs_f, marker_path=marker_path
     )
     start_iso, start_sec_midnight = parse_recording_start_time(
-        raw_vmrk_path, marker_path, offset_hours, raw_offset_sec
+        raw_vmrk_path, marker_path, offset_hours, raw_offset_sec, meas_date=meas_date
     )
 
     duration_hr = len(stages_list) * 30.0 / 3600.0
@@ -857,6 +1510,7 @@ def classify_sleep_channels(ch_names: list[str], ref_chs: list[str] | None = Non
 
 
 def get_worker_count() -> int:
+    """Cap worker threads at 8 to avoid SciPy/FFT oversubscription."""
     return min(os.cpu_count() or 4, 8)
 
 
@@ -879,6 +1533,8 @@ def design_composite_fir_kernel(
     if nf > 0:
         notches = np.arange(nf, nyq, nf)
         if len(notches) > 0:
+            # Match MNE's default notch_filter stopband geometry so convolving bandpass + notch
+            # yields a single equivalent odd-length linear-phase FIR kernel.
             nw = notches / 200.0
             tb = 1.0
             lf_n = notches + nw / 2.0 + tb / 2.0
@@ -917,6 +1573,7 @@ def apply_fir_oaconvolve_mt(
         n_t = data_2d.shape[1]
 
         def _run_chunk(xc: np.ndarray) -> np.ndarray:
+            # Reflect padding cancels edge ringing; slicing at (pad - half) removes linear group delay.
             xp = np.pad(xc, ((0, 0), (pad, pad)), mode="reflect")
             y = scipy_signal.oaconvolve(xp, kernel[None, :], mode="valid", axes=-1)
             start = pad - half
@@ -929,6 +1586,7 @@ def apply_fir_oaconvolve_mt(
                 return np.vstack(list(ex.map(_run_chunk, chunks)))
         return _run_chunk(data_2d)
 
+    # Arrays shorter than the FIR kernel fall back to MNE (reflect padding cannot exceed signal length).
     out = np.array(data_2d, dtype=np.float64, copy=True)
     nyq = sf / 2.0
     lf = float(l_freq) if (l_freq is not None and float(l_freq) > 0) else None
@@ -1002,6 +1660,7 @@ def extract_epoch_metrics(seg_raw: mne.io.BaseRaw, ep_dur_sec: float):
 
     raw_data = seg_raw.get_data()
     if len(eeg_picks) > 0:
+        # Pack into contiguous (n_ep, n_eeg, ep_samps) so each epoch fits L2 cache and feeds Welch PSD directly.
         eeg_ep = np.ascontiguousarray(
             raw_data[eeg_picks, :n_used].reshape(len(eeg_picks), n_ep, ep_samps).transpose(1, 0, 2)
         )
@@ -1064,6 +1723,7 @@ def evaluate_artifact_masks(
 
     flat_lim = float(flat_uv) * 1e-6
     ptp_lim = float(ptp_uv) * 1e-6
+    # Convert uV/ms slope threshold to V/sample.
     step_lim = float(step_uv_ms) * (1000.0 / float(sfreq)) * 1e-6
     emg_lim = float(emg_uv) * 1e-6
 
@@ -1089,6 +1749,7 @@ def evaluate_artifact_masks(
         emg_fail_counts = np.zeros(0, dtype=int)
         ep_emg = np.zeros(n_ep, dtype=bool)
 
+    # Assign each rejected epoch one primary criterion in fixed priority order for summary counts.
     r_flat = ep_flat
     r_ptp = (~r_flat) & ep_ptp
     r_step = (~r_flat) & (~r_ptp) & ep_step
@@ -1217,6 +1878,8 @@ def compute_stft_spectrogram(
     nperseg = max(2, min(int(round(float(win_sec) * actual_sfreq)), int(data_nd_uv.shape[1])))
     noverlap = min(int(round(nperseg * 0.875)), max(0, nperseg - 1))
 
+    # Average STFT power densities across channels in linear units (uV^2/Hz) before dB conversion
+    # to avoid phase cancellation and geometric-mean bias, then clip at 5th-95th pct to preserve contrast.
     if data_nd_uv.shape[0] > 1:
         def _run_spec(row: np.ndarray):
             return scipy_signal.spectrogram(
@@ -1340,7 +2003,7 @@ def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
         cells_xml: list[str] = []
         for ci, val in enumerate(row_vals):
             ref = f"{_xl_col_name(ci)}{ri}"
-            if val is None or (isinstance(val, float) and not math.isfinite(val)):
+            if val is None:
                 continue
             if isinstance(val, (bool, np.bool_)):
                 cells_xml.append(f'<c r="{ref}" t="b"><v>{1 if val else 0}</v></c>')
@@ -1533,7 +2196,7 @@ def compute_whole_window_topomap_data(
     recording_label: str = "",
     cached_interp: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute exact MNE spherical-spline topomap grids for whole-window canvas rendering."""
+    """Compute MNE 2D cubic-interpolated topomap grids for whole-window canvas rendering."""
     if (
         bp_df is None
         or bp_df.empty
@@ -1649,6 +2312,8 @@ def build_topo_precomp(
     ep_center_min = 0.5 * (ep_t0_min + ep_t1_min)
     sub_win_min = float(sub_win_sec) / 60.0
 
+    # Sample 15 evenly spaced sub-windows and lock Fixed Scale colorbars to 2nd-98th percentiles
+    # so color intensity stays comparable while scrubbing across the pre-awakening period.
     vlim_map: dict[str, tuple[float, float]] = {}
     if use_fixed_scale:
         step_grid = np.linspace(-total_dur_min, max(-total_dur_min + 0.01, -sub_win_min), 15)
@@ -1725,7 +2390,6 @@ def build_topo_precomp(
                         target_stim_name = m_desc
 
     return {
-        "info_sub": info_sub,
         "topo_interp": topo_interp,
         "ch_order": ch_order,
         "psd_all_uv": psd_all_uv,
@@ -1798,6 +2462,7 @@ def compute_dynamic_topomap_data(
         t_low_post = target_stim_min
         t_high_post = min(0.0, target_stim_min + post_min)
 
+        # Strictly exclude stimulus-straddling epochs so pre/post windows do not leak across onset.
         mask_pre = (ep_center_min >= t_low_pre) & (ep_t1_min <= t_high_pre)
         if not np.any(mask_pre):
             mask_pre = (ep_t0_min < t_high_pre) & (ep_t1_min <= t_high_pre)
@@ -1849,6 +2514,7 @@ def compute_dynamic_topomap_data(
         else:
             w_item["bp_df"] = None
 
+    # Pair-lock Baseline and Stimulation colorbars in Dynamic Scale so side-by-side maps share one scale.
     if not use_fixed_scale and len(windows_to_plot) == 2:
         for _, _, b_name in selected_bands:
             pair_vals = [

@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass, field
 import ctypes
-from ctypes import wintypes
 import json
 import os
-from pathlib import Path
 import queue
 import socket
 import subprocess
@@ -19,6 +15,10 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections import deque
+from ctypes import wintypes
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from scripts.update_onera import (
@@ -84,6 +84,7 @@ class ManagedApp:
     pending_mode: str = "app"
     error: str | None = None
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=60))
+    # Monotonic generation token guards async log/probe/close callbacks against stop/restart races.
     generation: int = 0
 
 
@@ -94,6 +95,7 @@ def _pick_free_port(host: str = "127.0.0.1") -> int:
 
 
 def _resolve_child_python() -> str:
+    """Use console python.exe on Windows so child stdout/stderr pipes work under CREATE_NO_WINDOW."""
     exe = Path(sys.executable)
     if os.name == "nt" and exe.name.lower() == "pythonw.exe":
         console_py = exe.with_name("python.exe")
@@ -103,7 +105,7 @@ def _resolve_child_python() -> str:
 
 
 def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
-    """Apply the Onera .ico icon to a pywebview WinForms window safely."""
+    """Apply the Onera .ico icon via WinForms Form.Icon and Win32 WM_SETICON."""
     if os.name != "nt" or window is None or not Path(icon_path).is_file():
         return
     try:
@@ -123,6 +125,7 @@ def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
             def _set_winforms_icon() -> None:
                 native.Icon = Icon(icon_str)
 
+            # WinForms controls must be mutated on the UI thread that created the form.
             if getattr(native, "InvokeRequired", False):
                 native.Invoke(Action(_set_winforms_icon))
             else:
@@ -162,6 +165,7 @@ def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
         cx_big = user32.GetSystemMetrics(11) or 32
         cy_big = user32.GetSystemMetrics(12) or 32
 
+        # Also push native HICON handles via WM_SETICON (0=small titlebar, 1=large Alt-Tab/taskbar).
         h_small = user32.LoadImageW(None, icon_str, 1, cx_sm, cy_sm, 0x00000010)
         if h_small:
             user32.SendMessageW(hwnd, 0x0080, 0, h_small)
@@ -171,9 +175,6 @@ def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
             user32.SendMessageW(hwnd, 0x0080, 1, h_big)
     except Exception:
         pass
-
-
-apply_windows_icon = apply_window_icon
 
 
 def focus_native_window(window: Any) -> None:
@@ -203,6 +204,7 @@ def focus_native_window(window: Any) -> None:
         except Exception:
             pass
 
+    # Brief on_top toggle nudges Z-order forward when Windows focus-stealing rules block SetForegroundWindow.
     try:
         window.on_top = True
         window.on_top = False
@@ -291,9 +293,6 @@ class HubManager:
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._monitor_thread.start()
 
-    # ------------------------------------------------------------------
-    # Configuration & Lifecycle Wiring
-    # ------------------------------------------------------------------
     def set_native_mode(self, native: bool) -> None:
         with self._lock:
             self._native_mode = bool(native)
@@ -357,9 +356,6 @@ class HubManager:
         self._broadcast_state()
         return {"theme": cleaned}
 
-    # ------------------------------------------------------------------
-    # State Snapshot & SSE Subscribers
-    # ------------------------------------------------------------------
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             apps_payload = []
@@ -414,9 +410,6 @@ class HubManager:
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------
-    # Child App Launching & Lifecycle
-    # ------------------------------------------------------------------
     def launch_app(self, app_id: str, mode: str = "app") -> dict[str, Any]:
         if app_id not in self._apps:
             raise KeyError(f"Unknown app: {app_id}")
@@ -774,9 +767,6 @@ class HubManager:
         except Exception:
             pass
 
-    # ------------------------------------------------------------------
-    # Update Checker & In-App Updater
-    # ------------------------------------------------------------------
     def check_updates_now(self) -> dict[str, Any]:
         with self._lock:
             self._update_check["status"] = "checking"
@@ -862,6 +852,7 @@ class HubManager:
                 pass
 
     def _spawn_relaunch_helper(self, need_sync: bool) -> None:
+        """Spawn a detached helper that waits for Hub exit before running uv sync and relaunching."""
         hub_pid = os.getpid()
         uv_bin = find_uv_executable() or ""
         hub_script = self.repo_root / "apps" / "Onera_Hub.py"

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
 import tomllib
 import uuid
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+# Allow importing sibling onera_prefs and scripts.* when executed directly with package = false.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -128,6 +129,7 @@ class LifecycleManager:
                 self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
 
     async def _grace_shutdown_loop(self) -> None:
+        """Wait out the refresh grace window and any active export jobs before exiting."""
         try:
             await asyncio.sleep(self.grace_seconds)
             if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
@@ -153,9 +155,6 @@ class LifecycleManager:
 lifecycle = LifecycleManager()
 
 
-# ------------------------------------------------------------------
-# Request Models
-# ------------------------------------------------------------------
 class ValidatePathRequest(BaseModel):
     out_dir: str = ""
     recordings: int = 2
@@ -236,9 +235,6 @@ class GenerateRequest(BaseModel):
     custom_events: list[CustomEventItem] = Field(default_factory=list)
 
 
-# ------------------------------------------------------------------
-# Core Shell & Lifecycle Routes
-# ------------------------------------------------------------------
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(
@@ -269,6 +265,7 @@ async def stream_lifecycle(request: Request) -> StreamingResponse:
             while not lifecycle.is_shutting_down:
                 if await request.is_disconnected():
                     break
+                # Poll every 0.25s for prompt disconnect detection; ping every 5s to keep SSE alive.
                 await asyncio.sleep(0.25)
                 tick += 1
                 if tick % 20 == 0:
@@ -287,6 +284,7 @@ async def stream_lifecycle(request: Request) -> StreamingResponse:
 
 @app.get("/api/defaults")
 def get_defaults() -> dict[str, Any]:
+    # Restore last-used demo export folder from .onera_prefs.json.
     saved_out = get_pref("demo", "out_dir")
     return {
         "version": APP_VERSION,
@@ -299,9 +297,6 @@ def get_defaults() -> dict[str, Any]:
     }
 
 
-# ------------------------------------------------------------------
-# Path Validation & Folder Picker
-# ------------------------------------------------------------------
 @app.post("/api/validate-path")
 def validate_path(req: ValidatePathRequest) -> dict[str, Any]:
     raw_dir = (req.out_dir or "").strip().strip('"').strip("'")
@@ -325,6 +320,7 @@ def validate_path(req: ValidatePathRequest) -> dict[str, Any]:
     if os.name == "nt" and anchor:
         parent_ok = Path(anchor).exists()
     if parent_ok and raw_dir:
+        # Persist the validated export destination immediately so it survives restarts even before export.
         set_prefs("demo", {"out_dir": str(resolved)})
 
     n_rec = max(1, min(5, int(req.recordings)))
@@ -360,11 +356,12 @@ def validate_path(req: ValidatePathRequest) -> dict[str, Any]:
         "existing_vhdr": existing_vhdr,
         "est_mb": round(est_mb, 2),
         "planned_files": planned_files,
-        "file_count": len(planned_files) * 4,
+        "file_count": len(planned_files) * 4,  # .vhdr, .vmrk, .eeg, and .Markers per recording
     }
 
 
 def _open_folder_dialog_subprocess(initial_dir: str) -> dict[str, Any]:
+    """Open a native Tk folder picker in an isolated process to avoid event-loop conflicts."""
     script = (
         "import sys, tkinter as tk; from tkinter import filedialog; "
         "root = tk.Tk(); root.withdraw(); "
@@ -381,6 +378,7 @@ def _open_folder_dialog_subprocess(initial_dir: str) -> dict[str, Any]:
         elif candidate.parent.exists():
             init_arg = str(candidate.parent)
     try:
+        # Suppress flashing console window on Windows when launching the Tk helper.
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         proc = subprocess.run(
             [sys.executable, "-c", script, init_arg],
@@ -404,9 +402,6 @@ async def browse_folder(req: BrowseFolderRequest) -> dict[str, Any]:
     return await asyncio.to_thread(_open_folder_dialog_subprocess, req.initial_dir)
 
 
-# ------------------------------------------------------------------
-# Stage Plan Builder & Live Epoch Preview
-# ------------------------------------------------------------------
 @app.post("/api/plan/generate")
 def generate_plan(req: PlanGenerateRequest) -> dict[str, Any]:
     dur = max(1, min(240, int(req.duration_min)))
@@ -428,13 +423,14 @@ def generate_plan(req: PlanGenerateRequest) -> dict[str, Any]:
 
 
 def _resolve_events_for_preview(req: PreviewRequest) -> dict[str, Any]:
+    """Resolve events/artifacts for preview, matching canonical quick_demo timestamps when unmodified."""
     if req.preset_id == "quick_demo" and not req.is_modified and len(req.stage_plan) == 120:
         spec = _build_recording_spec(1, 60, "mixed", "Demo", True, True)
         return {
-            "exp_events": list(spec["exp_events"]),  # type: ignore[arg-type]
-            "stim_intervals": list(spec["stim_intervals"]),  # type: ignore[arg-type]
-            "ma_epochs": set(req.ma_epochs) if req.ma_epochs else set(spec["ma_epochs"]),  # type: ignore[arg-type]
-            "artifact_times": {k: [float(v)] for k, v in spec["artifact_times"].items()},  # type: ignore[union-attr]
+            "exp_events": list(spec["exp_events"]),
+            "stim_intervals": list(spec["stim_intervals"]),
+            "ma_epochs": set(req.ma_epochs) if req.ma_epochs else set(spec["ma_epochs"]),
+            "artifact_times": {k: [float(v)] for k, v in spec["artifact_times"].items()},
         }
 
     custom_ev = [(e.name, float(e.t_sec)) for e in req.custom_events]
@@ -449,6 +445,7 @@ def _resolve_events_for_preview(req: PreviewRequest) -> dict[str, Any]:
         seed=int(req.seed),
         custom_events=custom_ev,
     )
+    # Keep user-painted +MA tags alongside auto-generated ones when events are enabled.
     ma_set = set(req.ma_epochs)
     if req.include_events:
         ma_set |= ev["ma_epochs"]
@@ -485,9 +482,6 @@ def preview_epoch(req: PreviewRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# ------------------------------------------------------------------
-# Dataset Export & Progress SSE
-# ------------------------------------------------------------------
 @app.post("/api/generate")
 def start_generate(req: GenerateRequest) -> dict[str, str]:
     raw_dir = (req.out_dir or "").strip().strip('"').strip("'")

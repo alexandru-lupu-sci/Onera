@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import datetime
 import html as html_lib
 import json
-import os
-from pathlib import Path
 import struct
 import sys
 import threading
 import time
 import uuid
+from collections import Counter
+from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -20,6 +20,7 @@ from scipy import signal as scipy_signal
 
 from onera_prefs import get_pref, set_prefs
 
+# Import eeg_io before mne so MNE_USE_NUMBA=false is applied first.
 from .eeg_io import (
     EMG_BINS_PER_EP,
     MAX_SMOOTH_PTS_PER_EP,
@@ -52,6 +53,7 @@ from .eeg_io import (
     resolve_preset_channels,
     scan_recordings,
 )
+import mne
 
 
 def _default_start_dir() -> str:
@@ -99,7 +101,12 @@ class SessionManager:
             "wave_cache_key": None,
             "wave_cache": None,
             "disp_channels": {},
+            "disp_finite": {},
         }
+        self._wave_grid_cache: dict[
+            int,
+            tuple[bool, np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None],
+        ] = {}
 
         self.scored_bundle: dict[str, object] | None = None
         self.manual_edits: dict[str, dict[int, str]] = {}
@@ -108,6 +115,7 @@ class SessionManager:
         self.undo_history: dict[str, list[tuple[str, dict]]] = {}
         self.jobs: dict[str, dict[str, object]] = {}
 
+        # Restore last-used folders from .onera_prefs.json; flag missing drives without failing boot.
         if saved_data_dir:
             try:
                 saved_path = _normalize_user_path(saved_data_dir, ".")
@@ -125,6 +133,7 @@ class SessionManager:
         self.data_cache["channels"].clear()  # type: ignore[union-attr]
         self.data_cache["yasa_passes"].clear()  # type: ignore[union-attr]
         self.data_cache["disp_channels"].clear()  # type: ignore[union-attr]
+        self.data_cache["disp_finite"].clear()  # type: ignore[union-attr]
         self.data_cache["wave_cache_key"] = None
         self.data_cache["wave_cache"] = None
 
@@ -166,6 +175,7 @@ class SessionManager:
             if not catalog:
                 self.selected_recording = None
 
+        # Persist only existing raw directories so typos or unmounted drives do not overwrite prefs.
         if persist and exists:
             set_prefs("scorer", {"data_dir": str(data_dir), "output_dir": str(output_dir)})
 
@@ -241,7 +251,7 @@ class SessionManager:
             detected_fs = int(round(mne_sf)) if mne_sf > 0 else 500
         meas_date = raw_hdr.info.get("meas_date")
 
-        df_vmrk, events_path = extract_recording_events(eeg_path, raw_hdr, detected_fs)
+        df_vmrk, _ = extract_recording_events(eeg_path, raw_hdr, detected_fs)
         marker_labels: list[str] = []
         if not df_vmrk.empty:
             non_stage = df_vmrk[
@@ -274,7 +284,6 @@ class SessionManager:
             "meas_date": meas_date,
             "df_vmrk": df_vmrk,
             "marker_labels": marker_labels,
-            "events_path": events_path,
             "defaults": defaults,
         }
         rec_info["saved_scorings"] = self._refresh_discovered_scorings(rec_info)
@@ -301,8 +310,12 @@ class SessionManager:
             fk = bundle.get("committed_file_key")
             ck = (ch_name, ctype, round(disp_sf, 3), ref_key)
             disp_cache: dict = self.data_cache.setdefault("disp_channels", {})  # type: ignore[assignment]
+            disp_finite: dict = self.data_cache.setdefault("disp_finite", {})  # type: ignore[assignment]
             if self.data_cache.get("file_key") == fk and ck in disp_cache:
                 w1, y1 = disp_cache[ck]
+                if ck not in disp_finite:
+                    disp_finite[ck] = bool(np.isfinite(w1).all())
+                # Reserve at least +-300 uV Int16 range for EEG/EOG so UI amplitude zoom never clips.
                 enc = max(float(y1), 300.0) if ctype in ("eeg", "eog") else max(float(y1), 1e-12)
                 return {
                     "name": ch_name,
@@ -312,6 +325,7 @@ class SessionManager:
                     "ylim": float(y1),
                     "encodeMax": float(enc),
                     "wave": w1,
+                    "all_finite": bool(disp_finite[ck]),
                 }
 
             base_chs = list(bundle.get("display_chs") or [])  # type: ignore[arg-type]
@@ -324,8 +338,11 @@ class SessionManager:
                     b_type = str(types_arr[bi]).lower() if bi < len(types_arr) else ctype  # type: ignore[index]
                     b_ylim = float(ylims_arr[bi]) if bi < len(ylims_arr) else 100.0  # type: ignore[index]
                     w1 = w_uv_arr[bi]  # type: ignore[index]
+                    b_ck = (ch_name, b_type, round(disp_sf, 3), ref_key)
+                    is_fin = bool(np.isfinite(w1).all())
                     if fk is not None and self.data_cache.get("file_key") == fk:
-                        disp_cache[(ch_name, b_type, round(disp_sf, 3), ref_key)] = (w1, b_ylim)
+                        disp_cache[b_ck] = (w1, b_ylim)
+                        disp_finite[b_ck] = is_fin
                     enc = max(b_ylim, 300.0) if b_type in ("eeg", "eog") else max(b_ylim, 1e-12)
                     return {
                         "name": ch_name,
@@ -335,6 +352,7 @@ class SessionManager:
                         "ylim": b_ylim,
                         "encodeMax": float(enc),
                         "wave": w1,
+                        "all_finite": is_fin,
                     }
 
             eeg_path_str = bundle.get("committed_eeg_path")
@@ -362,6 +380,7 @@ class SessionManager:
 
             need_raw = [ch_name] + (refs if ctype == "eeg" else [])
             need_raw = list(dict.fromkeys(c for c in need_raw if not all_names or c in all_names))
+            # Stream 10-min float32 chunks directly to avoid MNE preload float64 RAM spikes.
             miss = [c for c in need_raw if c not in raw_channels]
             if miss:
                 raw = read_raw_eeg(eeg_path, preload=False)
@@ -389,8 +408,6 @@ class SessionManager:
                 data_1[0] = src
 
             if abs(disp_sf - raw_sf) > 0.05 and raw_sf > 0.0:
-                from fractions import Fraction
-
                 if abs(disp_sf - round(disp_sf)) < 1e-3 and abs(raw_sf - round(raw_sf)) < 1e-3:
                     frac = Fraction(int(round(disp_sf)), int(round(raw_sf)))
                 else:
@@ -402,7 +419,9 @@ class SessionManager:
             w_arr, _, _, _, y_arr = prepare_display_waveforms(data_1, disp_sf, [ctype], ch_names=[ch_name])
             w1 = w_arr[0]
             y1 = float(y_arr[0])
+            is_fin = bool(np.isfinite(w1).all())
             disp_cache[ck] = (w1, y1)
+            disp_finite[ck] = is_fin
             enc = max(y1, 300.0) if ctype in ("eeg", "eog") else max(y1, 1e-12)
             return {
                 "name": ch_name,
@@ -412,6 +431,7 @@ class SessionManager:
                 "ylim": y1,
                 "encodeMax": float(enc),
                 "wave": w1,
+                "all_finite": is_fin,
             }
 
     def start_scoring_job(
@@ -572,7 +592,7 @@ class SessionManager:
             meas_date = rec.get("meas_date")
 
             with self._lock:
-                # 1. Single-session header & chunked disk streaming (0% -> 50%)
+                # Single-session header & 10-minute chunked disk streaming (0% -> 50%)
                 t0 = time.perf_counter()
                 rec_stat = eeg_path.stat()
                 file_key = f"{eeg_path}|{rec_stat.st_mtime_ns}|{rec_stat.st_size}"
@@ -687,6 +707,7 @@ class SessionManager:
                     ch_types_out = [types_map.get(c, "eeg") for c in ch_list]
                     ref_sig = None
                     if ref_chs:
+                        # Accumulate reference mean in float64 to avoid precision loss, then subtract from EEG only.
                         ref_acc = np.zeros(n_times, dtype=np.float64)
                         for rc in ref_chs:
                             ref_acc += raw_channels[rc]
@@ -810,8 +831,8 @@ class SessionManager:
                         if missing_yasa_eegs:
                             _advance_bar(58, "Preparing 100 Hz copy for YASA...")
                             n_yasa = len(yasa_chs)
+                            # YASA requires 100 Hz float64 RawArray inputs while display waveforms stay at native rate.
                             data_100, _ = fast_resample_to_100(needed_data_v[:n_yasa], raw_sf)
-                            import mne
 
                             info_100 = mne.create_info(
                                 ch_names=yasa_chs, sfreq=100.0, ch_types=needed_types[:n_yasa]
@@ -836,8 +857,10 @@ class SessionManager:
                     pass_preds = []
                     n_passes_tot = len(active_eegs)
                     if missing_yasa_eegs:
+                        # Lazy import keeps Manual/Consensus startup fast when YASA is not needed.
                         import yasa
                     for pi, eeg_ch in enumerate(active_eegs):
+                        # Cache each single-derivation pass so threshold/preset tweaks reuse predictions.
                         y_key = (eeg_ch, eog_ch, emg_ch, ref_key)
                         cached_pass = yasa_passes.get(y_key)
                         if cached_pass is not None:
@@ -863,6 +886,8 @@ class SessionManager:
                         del raw_100
                     t_yasa = time.perf_counter() - t_yasa0
 
+                    # Soft-vote consensus averages class probabilities across active EEG passes;
+                    # top2_idx handles tied probabilities safely when computing runner-up margin.
                     n_epochs = min(p.shape[0] for p in pass_probas)
                     proba_stack = np.stack([p[:n_epochs] for p in pass_probas], axis=0)
                     avg_proba = np.mean(proba_stack, axis=0)
@@ -935,6 +960,7 @@ class SessionManager:
                     auto_resolve_yasa = bool(config.get("auto_resolve_yasa", False)) and consensus_with_yasa
                     irr = compute_inter_rater_metrics(s1_stages, s2_stages, s1_ma, s2_ma)
 
+                    # Initialize consensus +MA as the union of both scorers; stage conflicts default to Scorer 1 unless resolved.
                     resume_base_ma = sorted(s1_ma | s2_ma)
                     auto_stages: list[str] = []
                     is_flagged: list[bool] = []
@@ -952,7 +978,6 @@ class SessionManager:
                         s2_st = s2_stages[i]
                         s1_has_ma = i in s1_ma
                         s2_has_ma = i in s2_ma
-                        has_ma_i = s1_has_ma or s2_has_ma
                         st_diff = s1_st != s2_st
                         ma_diff = s1_has_ma != s2_has_ma
                         s1_ma_list.append(s1_has_ma)
@@ -964,6 +989,7 @@ class SessionManager:
                         y_conf = float(confidence_pcts[i]) if consensus_with_yasa else float("nan")
                         y_tie_break = False
 
+                        # YASA auto tie-break only settles a disagreement when confident AND matching Scorer 1 or 2.
                         if not st_diff:
                             init_st = s1_st
                         elif (
@@ -1328,11 +1354,14 @@ class SessionManager:
                     committed_data_file = eeg_path.name
 
                 disp_ch_cache: dict = self.data_cache.setdefault("disp_channels", {})  # type: ignore[assignment]
+                disp_fin_cache: dict = self.data_cache.setdefault("disp_finite", {})  # type: ignore[assignment]
                 for di, (dch, dt) in enumerate(zip(display_chs, disp_types)):
-                    disp_ch_cache[(dch, str(dt).lower(), round(float(disp_sfreq), 3), ref_key)] = (
+                    dck = (dch, str(dt).lower(), round(float(disp_sfreq), 3), ref_key)
+                    disp_ch_cache[dck] = (
                         wave_uv[di],
                         float(ch_ylims[di]),
                     )
+                    disp_fin_cache[dck] = bool(np.isfinite(wave_uv[di]).all())
 
                 session_key = f"{recording_id}__{scoring_mode}"
                 if is_consensus_run:
@@ -1409,6 +1438,40 @@ class SessionManager:
         mas = self.ma_flags.get(sk, set())
         return bundle, sk, edits, mas
 
+    def _get_base_df_cols_locked(self, bundle: dict[str, object]) -> dict[str, list[object]]:
+        base_df: pd.DataFrame = bundle["base_epochs_df"]  # type: ignore[assignment]
+        cached = bundle.get("_base_cols_cache")
+        if isinstance(cached, dict) and cached.get("_df_id") == id(base_df):
+            return cached["cols"]  # type: ignore[return-value]
+        n_ep = len(base_df)
+        is_consensus_mode = str(bundle.get("scoring_mode", "auto")) == "consensus"
+        cols: dict[str, list[object]] = {
+            "Auto_Stage": base_df["Auto_Stage"].tolist(),
+            "Base_Status": base_df["Base_Status"].tolist(),
+            "Base_Hover": base_df["Base_Hover"].tolist(),
+            "Time_Start": base_df["Time_Start"].tolist(),
+            "Time_End": base_df["Time_End"].tolist(),
+            "Confidence_Pct": base_df["Confidence_Pct"].tolist(),
+            "Agreement_Pct": base_df["Agreement_Pct"].tolist(),
+            "Flag_Reason": base_df["Flag_Reason"].tolist(),
+            "Raw_YASA_Stage": (
+                base_df["Raw_YASA_Stage"].tolist() if "Raw_YASA_Stage" in base_df.columns else [""] * n_ep
+            ),
+        }
+        if is_consensus_mode:
+            cols["Scorer1_Stage"] = base_df["Scorer1_Stage"].tolist()
+            cols["Scorer2_Stage"] = base_df["Scorer2_Stage"].tolist()
+            cols["Scorer1_MA"] = base_df["Scorer1_MA"].tolist()
+            cols["Scorer2_MA"] = base_df["Scorer2_MA"].tolist()
+            cols["Stage_Diff"] = (
+                base_df["Stage_Diff"].tolist() if "Stage_Diff" in base_df.columns else [False] * n_ep
+            )
+            cols["MA_Diff"] = (
+                base_df["MA_Diff"].tolist() if "MA_Diff" in base_df.columns else [False] * n_ep
+            )
+        bundle["_base_cols_cache"] = {"_df_id": id(base_df), "cols": cols}
+        return cols
+
     def _compute_consensus_counts_locked(
         self,
         bundle: dict[str, object],
@@ -1417,11 +1480,11 @@ class SessionManager:
     ) -> dict[str, object] | None:
         if bundle.get("scoring_mode") != "consensus":
             return None
-        base_df: pd.DataFrame = bundle["base_epochs_df"]  # type: ignore[assignment]
+        cols = self._get_base_df_cols_locked(bundle)
         cmeta: dict[str, object] = dict(bundle.get("consensus_meta") or {})  # type: ignore[arg-type]
         flagged = list(bundle.get("flagged_indices") or [])  # type: ignore[arg-type]
-        stage_diffs = base_df["Stage_Diff"].tolist() if "Stage_Diff" in base_df.columns else [False] * len(base_df)
-        ma_diffs = base_df["MA_Diff"].tolist() if "MA_Diff" in base_df.columns else [False] * len(base_df)
+        stage_diffs = cols["Stage_Diff"]
+        ma_diffs = cols["MA_Diff"]
         flag_ma_diffs = bool(cmeta.get("flag_ma_diffs", False))
         rev_set = ma_rev or set()
 
@@ -1620,19 +1683,20 @@ class SessionManager:
         show_agr = len(bundle.get("active_eegs_used") or []) > 1  # type: ignore[arg-type]
 
         patches: list[dict[str, object]] = []
-        auto_all = base_df["Auto_Stage"].tolist()
-        base_status_col = base_df["Base_Status"].tolist()
-        base_hover_col = base_df["Base_Hover"].tolist()
-        t_starts_col = base_df["Time_Start"].tolist()
-        t_ends_col = base_df["Time_End"].tolist()
-        confs_col = base_df["Confidence_Pct"].tolist()
-        agrs_col = base_df["Agreement_Pct"].tolist()
-        reasons_col = base_df["Flag_Reason"].tolist()
-        raw_yasa_col = base_df["Raw_YASA_Stage"].tolist() if "Raw_YASA_Stage" in base_df.columns else [""] * n_ep
-        s1_st_col = base_df["Scorer1_Stage"].tolist() if is_consensus_mode else []
-        s2_st_col = base_df["Scorer2_Stage"].tolist() if is_consensus_mode else []
-        s1_ma_col = base_df["Scorer1_MA"].tolist() if is_consensus_mode else []
-        s2_ma_col = base_df["Scorer2_MA"].tolist() if is_consensus_mode else []
+        cols = self._get_base_df_cols_locked(bundle)
+        auto_all = cols["Auto_Stage"]
+        base_status_col = cols["Base_Status"]
+        base_hover_col = cols["Base_Hover"]
+        t_starts_col = cols["Time_Start"]
+        t_ends_col = cols["Time_End"]
+        confs_col = cols["Confidence_Pct"]
+        agrs_col = cols["Agreement_Pct"]
+        reasons_col = cols["Flag_Reason"]
+        raw_yasa_col = cols["Raw_YASA_Stage"]
+        s1_st_col = cols["Scorer1_Stage"] if is_consensus_mode else []
+        s2_st_col = cols["Scorer2_Stage"] if is_consensus_mode else []
+        s1_ma_col = cols["Scorer1_MA"] if is_consensus_mode else []
+        s2_ma_col = cols["Scorer2_MA"] if is_consensus_mode else []
 
         for idx in sorted(set(indices)):
             if not (0 <= idx < n_ep):
@@ -1880,31 +1944,13 @@ class SessionManager:
             mas = self.ma_flags.get(sk, set())
             return self._build_patch_rows_locked(bundle, edits, mas, list(range(n_ep)))
 
-    def build_waveforms_binary(self, start_ep: int, end_ep: int, channels: list[str]) -> bytes:
-        """Encode [start_ep, end_ep) waveforms for requested channels into a 4-byte-aligned Int16 binary frame."""
+    def _get_wave_grid(
+        self, ep_samps: int
+    ) -> tuple[bool, np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
         with self._lock:
-            bundle = self.scored_bundle
-            if bundle is None or bundle["base_epochs_df"].empty:  # type: ignore[union-attr]
-                raise ValueError("No active scoring session.")
-            n_ep = int(len(bundle["base_epochs_df"]))  # type: ignore[arg-type]
-            ep_samps = int(bundle["ep_samps"])  # type: ignore[arg-type]
-
-        s_ep = max(0, int(start_ep))
-        e_ep = min(n_ep, int(end_ep))
-        if e_ep <= s_ep:
-            raise ValueError(f"Empty or invalid epoch range [{start_ep}, {end_ep}).")
-        if (e_ep - s_ep) > 32:
-            e_ep = s_ep + 32
-        n_batch = e_ep - s_ep
-
-        ch_list = [str(c) for c in channels if str(c)]
-        if not ch_list:
-            raise ValueError("No channels requested.")
-
-        ch_meta_list: list[dict[str, object]] = []
-        ch_bytes_list: list[bytes] = []
-        byte_offset = 0
-
+            cached = self._wave_grid_cache.get(ep_samps)
+            if cached is not None:
+                return cached
         need_resample = ep_samps > MAX_SMOOTH_PTS_PER_EP
         rs_idx0: np.ndarray | None = None
         rs_idx1: np.ndarray | None = None
@@ -1914,31 +1960,107 @@ class SessionManager:
             rs_idx0 = np.floor(x_new).astype(np.intp)
             rs_idx1 = np.minimum(rs_idx0 + 1, ep_samps)
             rs_frac = (x_new - rs_idx0).astype(np.float32)
-
         emg_edges = (
             np.linspace(0, ep_samps, EMG_BINS_PER_EP + 1, dtype=int)
             if ep_samps >= EMG_BINS_PER_EP * 2
             else None
         )
+        grid = (need_resample, rs_idx0, rs_idx1, rs_frac, emg_edges)
+        with self._lock:
+            self._wave_grid_cache[ep_samps] = grid
+        return grid
+
+    def _build_waveforms_binary_for_epochs(
+        self,
+        epoch_indices: list[int],
+        channels: list[str],
+        start_ep: int | None = None,
+        end_ep: int | None = None,
+    ) -> bytes:
+        """Encode arbitrary or contiguous epoch indices into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        ch_list = [str(c) for c in channels if str(c)]
+        if not ch_list:
+            raise ValueError("No channels requested.")
+
+        resolved_chs: dict[str, dict[str, object]] = {}
+        missing_chs: list[str] = []
+
+        with self._lock:
+            bundle = self.scored_bundle
+            if bundle is None or bundle["base_epochs_df"].empty:  # type: ignore[union-attr]
+                raise ValueError("No active scoring session.")
+            n_ep = int(len(bundle["base_epochs_df"]))  # type: ignore[arg-type]
+            ep_samps = int(bundle["ep_samps"])  # type: ignore[arg-type]
+            fk = bundle.get("committed_file_key")
+            refs = list(bundle.get("committed_refs") or [])  # type: ignore[arg-type]
+            ref_key = tuple(sorted(refs))
+            disp_sf = float(bundle.get("disp_sfreq") or 200.0)  # type: ignore[arg-type]
+            overrides = bundle.get("committed_type_overrides") or {}
+            disp_cache: dict = self.data_cache.setdefault("disp_channels", {})  # type: ignore[assignment]
+            disp_finite: dict = self.data_cache.setdefault("disp_finite", {})  # type: ignore[assignment]
+            cache_valid = self.data_cache.get("file_key") == fk
+
+            for ch_name in ch_list:
+                if cache_valid:
+                    ctype = str(
+                        overrides.get(ch_name)  # type: ignore[union-attr]
+                        or classify_sleep_channels([ch_name], ref_chs=refs).get(ch_name, "eeg")
+                    ).lower()
+                    ck = (ch_name, ctype, round(disp_sf, 3), ref_key)
+                    if ck in disp_cache:
+                        w1, y1 = disp_cache[ck]
+                        if ck not in disp_finite:
+                            disp_finite[ck] = bool(np.isfinite(w1).all())
+                        enc = max(float(y1), 300.0) if ctype in ("eeg", "eog") else max(float(y1), 1e-12)
+                        resolved_chs[ch_name] = {
+                            "name": ch_name,
+                            "type": ctype,
+                            "ylim": float(y1),
+                            "encodeMax": float(enc),
+                            "wave": w1,
+                            "all_finite": bool(disp_finite[ck]),
+                        }
+                        continue
+                missing_chs.append(ch_name)
+
+        for ch_name in missing_chs:
+            loaded = self.ensure_display_channel(ch_name)
+            if loaded is not None:
+                resolved_chs[ch_name] = loaded
+
+        dedup_eps = list(dict.fromkeys(int(ep) for ep in epoch_indices if 0 <= int(ep) < n_ep))
+        if not dedup_eps:
+            raise ValueError("Empty or invalid epoch range.")
+        if len(dedup_eps) > 32:
+            dedup_eps = dedup_eps[:32]
+        n_batch = len(dedup_eps)
+
+        ch_meta_list: list[dict[str, object]] = []
+        ch_bytes_list: list[bytes] = []
+        byte_offset = 0
+
+        need_resample, rs_idx0, rs_idx1, rs_frac, emg_edges = self._get_wave_grid(ep_samps)
         ds_buf = np.empty(EMG_BINS_PER_EP * 2, dtype=np.float32) if emg_edges is not None else None
 
         for ch_name in ch_list:
-            loaded = self.ensure_display_channel(ch_name)
+            loaded = resolved_chs.get(ch_name)
             if loaded is None:
                 continue
             w1d: np.ndarray = loaded["wave"]  # type: ignore[assignment]
             ylim = float(loaded["ylim"])  # type: ignore[arg-type]
             ctype = str(loaded["type"])
             encode_max = float(loaded["encodeMax"])  # type: ignore[arg-type]
+            all_finite = bool(loaded.get("all_finite", False))
             w_len = int(w1d.shape[0])
             scale_q = np.float32(32767.0 / max(1e-12, encode_max))
 
+            # Pack EMG as interleaved [min, max] bins to preserve high-frequency tone; smooth leads include +1 overlap sample for seamless tile joins.
             is_emg_minmax = ctype == "emg" and emg_edges is not None
             if is_emg_minmax:
                 assert emg_edges is not None and ds_buf is not None
                 pts_per_ep = EMG_BINS_PER_EP * 2
                 out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
-                for bi, ep in enumerate(range(s_ep, e_ep)):
+                for bi, ep in enumerate(dedup_eps):
                     s0 = ep * ep_samps
                     s1 = s0 + ep_samps
                     if w_len == 0 or s0 >= w_len:
@@ -1949,7 +2071,7 @@ class SessionManager:
                         seg = np.zeros(ep_samps, dtype=np.float32)
                         avail = max(0, w_len - s0)
                         seg[:avail] = w1d[s0 : s0 + avail]
-                    if not np.all(np.isfinite(seg)):
+                    if not all_finite and not np.all(np.isfinite(seg)):
                         seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
                     ds_buf[0::2] = np.minimum.reduceat(seg, emg_edges[:-1])
                     ds_buf[1::2] = np.maximum.reduceat(seg, emg_edges[:-1])
@@ -1958,7 +2080,7 @@ class SessionManager:
                 pts_per_ep = (SMOOTH_RESAMPLE_PTS + 1) if need_resample else (ep_samps + 1)
                 out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
                 need_len = ep_samps + 1
-                for bi, ep in enumerate(range(s_ep, e_ep)):
+                for bi, ep in enumerate(dedup_eps):
                     s0 = ep * ep_samps
                     s1 = s0 + need_len
                     if w_len == 0 or s0 >= w_len:
@@ -1971,7 +2093,7 @@ class SessionManager:
                         seg[:avail] = w1d[s0 : s0 + avail]
                         if avail > 0 and avail < need_len:
                             seg[avail:] = seg[avail - 1]
-                    if not np.all(np.isfinite(seg)):
+                    if not all_finite and not np.all(np.isfinite(seg)):
                         seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
                     if need_resample:
                         assert rs_idx0 is not None and rs_idx1 is not None and rs_frac is not None
@@ -2000,10 +2122,13 @@ class SessionManager:
                 ch_bytes_list.append(b"\x00" * pad_n)
                 byte_offset += pad_n
 
+        hdr_start = dedup_eps[0] if start_ep is None else start_ep
+        hdr_end = (dedup_eps[-1] + 1) if end_ep is None else end_ep
         header_json = json.dumps(
             {
-                "startEp": s_ep,
-                "endEp": e_ep,
+                "startEp": hdr_start,
+                "endEp": hdr_end,
+                "epochs": dedup_eps,
                 "channels": ch_meta_list,
             },
             separators=(",", ":"),
@@ -2013,6 +2138,28 @@ class SessionManager:
             header_json += b" " * pad_hdr
 
         return struct.pack("<I", len(header_json)) + header_json + b"".join(ch_bytes_list)
+
+    def build_waveforms_binary(self, start_ep: int, end_ep: int, channels: list[str]) -> bytes:
+        """Encode contiguous [start_ep, end_ep) waveforms into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        with self._lock:
+            bundle = self.scored_bundle
+            if bundle is None or bundle["base_epochs_df"].empty:  # type: ignore[union-attr]
+                raise ValueError("No active scoring session.")
+            n_ep = int(len(bundle["base_epochs_df"]))  # type: ignore[arg-type]
+
+        s_ep = max(0, int(start_ep))
+        e_ep = min(n_ep, int(end_ep))
+        if e_ep <= s_ep:
+            raise ValueError(f"Empty or invalid epoch range [{start_ep}, {end_ep}).")
+        if (e_ep - s_ep) > 32:
+            e_ep = s_ep + 32
+        return self._build_waveforms_binary_for_epochs(
+            list(range(s_ep, e_ep)), channels, start_ep=s_ep, end_ep=e_ep
+        )
+
+    def build_waveforms_binary_epochs(self, epochs: list[int], channels: list[str]) -> bytes:
+        """Encode an arbitrary list of epoch indices into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        return self._build_waveforms_binary_for_epochs(epochs, channels)
 
     def _prepare_export(
         self, req: dict[str, object]

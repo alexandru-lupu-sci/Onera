@@ -16,3 +16,19 @@ GEMINI.md
 Thumbs.db
 desktop.ini
 .vscode/
+
+# Temporary logs
+*.log
+
+# Participant EEG/PSG recordings
+*.vhdr
+*.eeg
+*.vmrk
+*.edf
+*.bdf
+*.fif
+*.fif.gz
+*.set
+*.fdt
+*.gdf
+*.Markers

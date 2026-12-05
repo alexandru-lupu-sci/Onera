@@ -24,7 +24,6 @@
     });
   }
 
-  /* ---- Theme Management (Light -> Night -> Dark OLED) ---- */
   var THEME_ORDER = ["light", "night", "dark"];
   function detectInitialTheme() {
     try {
@@ -102,6 +101,7 @@
     document.documentElement.classList.toggle("night", currentTheme === "night");
     if (persist) {
       try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+      // Skip echoing back to Hub when the change originated from window.__oneraApplyTheme.
       if (!fromHub && window.pywebview && window.pywebview.api && typeof window.pywebview.api.notify_theme === "function") {
         try { window.pywebview.api.notify_theme(currentTheme); } catch (e) {}
       }
@@ -144,6 +144,7 @@
     }
   }
 
+  // Uses pywebview native fullscreen inside Hub, falling back to browser Fullscreen API standalone.
   function toggleWindowFS() {
     isWindowFS = !isWindowFS;
     syncFsBtn();
@@ -226,16 +227,10 @@
       if (counts[st] !== undefined) counts[st]++;
     });
     var total = Math.max(1, state.stagePlan.length);
-    var order = [
-      { k: "W", cls: "" },
-      { k: "N1", cls: "" },
-      { k: "N2", cls: "" },
-      { k: "N3", cls: "" },
-      { k: "REM", cls: "" }
-    ];
-    var html = order.map(function (o) {
-      var pct = Math.round((counts[o.k] / total) * 100);
-      return '<span class="meta-pill"><strong>' + o.k + '</strong> ' + pct + '%</span>';
+    var order = ["W", "N1", "N2", "N3", "REM"];
+    var html = order.map(function (st) {
+      var pct = Math.round((counts[st] / total) * 100);
+      return '<span class="meta-pill"><strong>' + st + '</strong> ' + pct + '%</span>';
     }).join("");
     html += '<span class="meta-pill is-coral"><strong>+MA</strong> ' + state.maEpochs.length + '</span>';
     $("stage_stats_pills").innerHTML = html;
@@ -456,7 +451,7 @@
     state.undoStack = [];
     $("plan_undo_btn").disabled = true;
 
-    // Pick an interesting initial epoch to showcase in preview (e.g. N2 spindle or first artifact)
+    // Start preview on the first N2 epoch (spindles/K-complexes) when available.
     var n2Idx = state.stagePlan.indexOf("N2");
     state.previewEpochIdx = n2Idx >= 0 ? n2Idx : 0;
 
@@ -482,6 +477,7 @@
     var newMa = [];
     for (var j = 0; j < targetEpochs; j++) {
       var mSrc = Math.min(oldPlan.length - 1, Math.floor((j / targetEpochs) * oldPlan.length));
+      // Only copy +MA on the first target epoch mapped from mSrc so upsampling does not duplicate tags.
       if (oldMaSet.has(mSrc) && (j === 0 || Math.floor(((j - 1) / targetEpochs) * oldPlan.length) !== mSrc)) {
         newMa.push(j);
       }
@@ -574,6 +570,7 @@
   }
 
   function runPreview() {
+    // Monotonic sequence ID drops out-of-order responses while sliders/epochs scrub rapidly.
     var seq = ++state.previewSeq;
     var reqBody = Object.assign(buildConfigPayload(), {
       epoch_idx: state.previewEpochIdx,
@@ -760,6 +757,7 @@
     };
     document.addEventListener("fullscreenchange", onDocFsChange);
     document.addEventListener("webkitfullscreenchange", onDocFsChange);
+    // Native pywebview does not fire fullscreenchange on Escape, so exit manually here.
     window.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && isWindowFS && hasNativeFs()) {
         isWindowFS = false;
@@ -1091,6 +1089,7 @@
     $("generate_btn").addEventListener("click", startExport);
   }
 
+  // Hold an open SSE stream so backend LifecycleManager detects tab closure for auto-exit.
   function initLifecycle() {
     var source = null;
     var unloading = false;

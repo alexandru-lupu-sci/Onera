@@ -101,11 +101,11 @@
       <div class="section-body">
         <div class="form-grid-paths">
           <div class="field grow">
-            <label class="field-label" for="data_dir_input">📂 Raw Data Path (.vhdr, .vmrk, .eeg):</label>
+            <label class="field-label" for="data_dir_input">📂 Raw Data Path (.vhdr, .edf, .bdf, .fif, .set, .gdf):</label>
             <input id="data_dir_input" type="text" class="text-input" value="" placeholder="C:\path\to\raw_eeg_data" />
           </div>
           <div class="field grow">
-            <label class="field-label" for="markers_dir_input">📂 Markers Path (.Markers / .vmrk):</label>
+            <label class="field-label" for="markers_dir_input">📂 Markers / Scoring Path (.Markers, .vmrk, .tsv, .csv, .txt, .onera.json):</label>
             <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
           </div>
           <button type="button" id="scan_dirs_btn" class="btn">Scan &amp; Load Directories</button>

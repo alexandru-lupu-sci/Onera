@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 PREFS_FILE = Path(__file__).resolve().parent / ".onera_prefs.json"
@@ -52,6 +52,9 @@ def set_prefs(
     if not updates:
         return
     try:
+        # Serialize writes and replace via a sibling temp file so concurrent
+        # Onera apps never leave a truncated preferences file; ignore I/O errors
+        # on read-only installs so UI workflows are never blocked.
         with _LOCK:
             data = load_prefs(prefs_path)
             sec = data.get(section)

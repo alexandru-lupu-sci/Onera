@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import datetime
 import re
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import mne
@@ -16,6 +17,7 @@ import pandas as pd
 import yasa
 
 from onera_prefs import get_pref, set_prefs
+from onera_scorer.eeg_io import read_raw_eeg
 
 from .analysis import (
     DEFAULT_REF_CANDIDATES,
@@ -33,6 +35,7 @@ from .analysis import (
     compute_whole_window_topomap_data,
     design_composite_fir_kernel,
     detect_marker_fs,
+    detect_raw_fs,
     detect_vhdr_fs,
     df_to_records,
     evaluate_artifact_masks,
@@ -79,6 +82,7 @@ class PreAwakeningManager:
         self._lock = threading.RLock()
         self._jobs_lock = threading.Lock()
         default_dir = _default_start_dir()
+        # Restore last-used folders from .onera_prefs.json; defer auto-scan until all attributes are initialized.
         saved_data_dir = get_pref("preawakening", "data_dir")
         saved_markers_dir = get_pref("preawakening", "markers_dir")
         self.data_dir: str = saved_data_dir or default_dir
@@ -89,11 +93,11 @@ class PreAwakeningManager:
 
         self.current_recording_id: str | None = None
         self.current_session: dict[str, Any] | None = None
+        self.current_meas_date: datetime.datetime | None = None
         self.detected_session_fs: int | None = None
         self.fs: float = 500.0
 
         self.available_channels: list[str] = []
-        self.default_ref_channels: list[str] = []
 
         self.target_config: dict[str, Any] = {
             "awake_marker": "Start_DreamReport",
@@ -131,15 +135,6 @@ class PreAwakeningManager:
         self.preprocessed_stale: bool = False
         self.preprocess_meta: dict[str, Any] | None = None
         self.filter_val_psd: dict[str, Any] | None = None
-
-        if saved_data_dir:
-            try:
-                raw_p = _normalize_user_path(saved_data_dir, fallback=".")
-                m_p = _normalize_user_path(self.markers_dir, fallback=str(raw_p)) if self.markers_dir else raw_p
-                if raw_p.is_dir() and m_p.is_dir():
-                    self.scan_directories(self.data_dir, self.markers_dir, persist=False)
-            except Exception:
-                pass
 
         self.active_segment_idx: int | None = None
         self.epoch_len: float = 4.0
@@ -187,9 +182,15 @@ class PreAwakeningManager:
         self.master_export_df: pd.DataFrame = pd.DataFrame()
         self.jobs: dict[str, dict[str, Any]] = {}
 
-    # ------------------------------------------------------------------
-    # Job tracking helpers
-    # ------------------------------------------------------------------
+        if saved_data_dir:
+            try:
+                raw_p = _normalize_user_path(saved_data_dir, fallback=".")
+                m_p = _normalize_user_path(self.markers_dir, fallback=str(raw_p)) if self.markers_dir else raw_p
+                if raw_p.is_dir() and m_p.is_dir():
+                    self.scan_directories(self.data_dir, self.markers_dir, persist=False)
+            except Exception:
+                pass
+
     def _create_job(self, kind: str, title: str) -> str:
         job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
@@ -210,7 +211,6 @@ class PreAwakeningManager:
         job_id: str,
         *,
         pct: int | None = None,
-        title: str | None = None,
         subtitle: str | None = None,
         status: str | None = None,
         error: str | None = None,
@@ -221,8 +221,6 @@ class PreAwakeningManager:
                 return
             if pct is not None:
                 job["pct"] = max(0, min(100, int(pct)))
-            if title is not None:
-                job["title"] = title
             if subtitle is not None:
                 job["subtitle"] = subtitle
             if status is not None:
@@ -239,9 +237,6 @@ class PreAwakeningManager:
         with self._jobs_lock:
             return any(j.get("status") == "running" for j in self.jobs.values())
 
-    # ------------------------------------------------------------------
-    # State clearing & internal computation helpers
-    # ------------------------------------------------------------------
     def _clear_downstream_analysis_locked(self) -> None:
         self.preprocessed_segments = []
         self.preprocessed_stale = False
@@ -264,7 +259,7 @@ class PreAwakeningManager:
         self.topo_precomp = None
         self.topo_precomp_key = None
 
-    def _recompute_stages_and_hypno_locked(self) -> None:
+    def _recompute_stages_and_hypno_locked(self, raw_hdr: Any = None) -> None:
         if self.current_session is None:
             self.df_markers = pd.DataFrame()
             self.df_stages = pd.DataFrame()
@@ -275,7 +270,8 @@ class PreAwakeningManager:
             self.current_night_labels = []
             return
 
-        marker_path = self.current_session["marker_path"]
+        marker_path = self.current_session.get("marker_path")
+        raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
         rec_label = self.current_session["label"]
         snap_on = bool(self.target_config.get("snap_to_wake", False))
         snap_tol = float(self.target_config.get("snap_wake_tol_sec", 60.0))
@@ -288,6 +284,8 @@ class PreAwakeningManager:
             event_markers=self.target_config["event_markers"],
             snap_to_wake=snap_on,
             snap_wake_tol_sec=snap_tol,
+            raw_path=raw_path,
+            raw_hdr=raw_hdr,
         )
         if snap_on and not self.awakenings.empty and "Wake_Snapped" in self.awakenings.columns:
             sn_mask = self.awakenings["Wake_Snapped"].astype(bool)
@@ -339,6 +337,7 @@ class PreAwakeningManager:
             marker_path=marker_path,
             awakenings=self.awakenings,
             snap_to_wake=snap_on,
+            meas_date=self.current_meas_date,
         )
 
     def _load_recording_metadata_locked(self, recording_key: str) -> None:
@@ -347,27 +346,31 @@ class PreAwakeningManager:
             raise FileNotFoundError(f"Recording not found: {recording_key}")
         self.current_recording_id = recording_key
         self.current_session = sess
+        self.current_meas_date = None
 
-        det_fs = detect_marker_fs(sess["marker_path"])
-        if det_fs is None:
-            det_fs = detect_vhdr_fs(sess["vhdr_path"])
-        self.detected_session_fs = det_fs
-        self.fs = float(det_fs if det_fs is not None else 500)
-
-        vhdr_path = sess.get("vhdr_path")
+        raw_path = sess.get("raw_path") or sess.get("vhdr_path")
+        raw_hdr = None
         ch_names: list[str] = []
-        if vhdr_path is not None and Path(vhdr_path).is_file():
+        if raw_path is not None and Path(raw_path).is_file():
             try:
-                raw_info = mne.io.read_raw_brainvision(vhdr_path, preload=False, verbose="ERROR")
-                ch_names = list(raw_info.ch_names)
+                raw_hdr = read_raw_eeg(raw_path, preload=False)
+                ch_names = list(raw_hdr.ch_names)
+                m_dt = raw_hdr.info.get("meas_date")
+                if isinstance(m_dt, datetime.datetime):
+                    self.current_meas_date = m_dt
             except Exception:
                 ch_names = ["M1", "M2"]
         else:
             ch_names = ["M1", "M2"]
 
+        det_fs = detect_marker_fs(sess.get("marker_path"))
+        if det_fs is None:
+            det_fs = detect_raw_fs(raw_path, raw_hdr=raw_hdr)
+        self.detected_session_fs = det_fs
+        self.fs = float(det_fs if det_fs is not None else 500)
+
         self.available_channels = ch_names
         default_refs = [ch for ch in DEFAULT_REF_CANDIDATES if ch in ch_names][:2]
-        self.default_ref_channels = default_refs
         self.preprocess_config["ref_channels"] = list(default_refs)
         self.preprocess_config["bad_channels"] = [
             ch for ch in self.preprocess_config.get("bad_channels", []) if ch in ch_names
@@ -376,12 +379,16 @@ class PreAwakeningManager:
         # Reset hypno markers to auto-sync with the new recording's markers
         self.target_config["hypno_markers"] = []
         self._clear_downstream_analysis_locked()
-        self._recompute_stages_and_hypno_locked()
+        self._recompute_stages_and_hypno_locked(raw_hdr=raw_hdr)
 
     def _serialize_session_overview_locked(self) -> dict[str, Any]:
         sess = self.current_session
-        n_paired = sum(1 for s in self.recording_catalog.values() if s["vhdr_path"] is not None)
-        vhdr_path = sess.get("vhdr_path") if sess else None
+        n_paired = sum(
+            1 for s in self.recording_catalog.values() if (s.get("raw_path") or s.get("vhdr_path")) is not None
+        )
+        raw_path = (sess.get("raw_path") or sess.get("vhdr_path")) if sess else None
+        has_raw = bool(raw_path is not None and Path(raw_path).is_file())
+        raw_name = Path(raw_path).name if raw_path is not None else None
         return sanitize_json_value({
             "scanned": self.scanned,
             "data_dir": self.data_dir,
@@ -392,8 +399,10 @@ class PreAwakeningManager:
             "all_unique_labels": self.all_unique_labels,
             "current_recording_id": self.current_recording_id,
             "current_recording_label": sess["label"] if sess else None,
-            "vhdr_name": Path(vhdr_path).name if vhdr_path is not None else None,
-            "has_vhdr": bool(vhdr_path is not None and Path(vhdr_path).is_file()),
+            "raw_name": raw_name,
+            "has_raw": has_raw,
+            "vhdr_name": raw_name,
+            "has_vhdr": has_raw,
             "detected_session_fs": self.detected_session_fs,
             "fs": self.fs,
             "target_config": dict(self.target_config),
@@ -428,6 +437,7 @@ class PreAwakeningManager:
         n_ep = int(eeg_ptp.shape[0])
         eeg_info = mne.pick_info(seg.info, eeg_picks) if len(eeg_picks) > 0 else None
 
+        # Precompute per-epoch Welch PSD once (V^2/Hz -> uV^2/Hz) so artifact sliders and bandpower updates avoid re-running FFTs.
         freqs = np.empty(0, dtype=np.float64)
         all_ep_psd_uv = None
         if n_ep > 0 and len(eeg_picks) > 0:
@@ -455,13 +465,12 @@ class PreAwakeningManager:
             "total_dur_min": float(seg.times[-1]) / 60.0 if len(seg.times) > 0 else 0.0,
         }
 
-        # Determine default TFR channels for this segment if empty or invalid
         valid_tfr = [ch for ch in self.tfr_config.get("channels", []) if ch in eeg_names]
         if not valid_tfr and eeg_names:
             valid_tfr = [ch for ch in ["F3", "F4", "C3", "C4"] if ch in eeg_names][:2] or eeg_names[:1]
         self.tfr_config["channels"] = valid_tfr
 
-        # Compute default slider position (snapping to first experimental event in window, else midpoint)
+        # Snap default slider position to the last (most recent) experimental event in window, else midpoint.
         win_min = round(self.epoch_cache_bundle["total_dur_min"], 2) or float(self.target_config["window_min"])
         default_slider = round(-win_min / 2.0, 1)
         win_markers_summary: list[dict[str, Any]] = []
@@ -519,6 +528,7 @@ class PreAwakeningManager:
             self.artifact_config["emg_uv"],
         )
 
+        # Store rejected intervals in negative minutes relative to awakening to align with topomap/spectrogram axes.
         rejected_intervals: list[tuple[float, float]] = []
         for ri in np.flatnonzero(rej_mask):
             t0_min = ((int(ri) * ep_dur) / 60.0) - total_dur_min
@@ -533,10 +543,8 @@ class PreAwakeningManager:
             "freqs": freqs,
             "ch_names": eeg_names,
             "eeg_info": bundle["eeg_info"],
-            "sfreq": sfreq,
             "ep_start_sec": valid_idx.astype(np.float64) * ep_dur,
             "ep_dur": ep_dur,
-            "n_total_epochs": n_ep,
             "n_clean": n_clean,
         }
 
@@ -676,9 +684,6 @@ class PreAwakeningManager:
         })
         return self.last_spectral_payload
 
-    # ------------------------------------------------------------------
-    # Public API methods
-    # ------------------------------------------------------------------
     def get_initial_state(self) -> dict[str, Any]:
         with self._lock:
             state = self._serialize_session_overview_locked()
@@ -697,6 +702,7 @@ class PreAwakeningManager:
         marker_path = _normalize_user_path(m_str, fallback=str(raw_path)) if m_str else raw_path
 
         catalog = scan_sessions(raw_path, marker_path)
+        # Persist only existing raw folders so typos or unmounted paths do not overwrite prefs.
         if persist and raw_path.is_dir():
             set_prefs(
                 "preawakening",
@@ -704,7 +710,11 @@ class PreAwakeningManager:
             )
         unique_labels: set[str] = set()
         for sess in catalog.values():
-            _, lbls = scan_marker_file_fast(sess["marker_path"])
+            _, lbls = scan_marker_file_fast(
+                sess.get("marker_path"),
+                raw_path=sess.get("raw_path") or sess.get("vhdr_path"),
+                vmrk_path=sess.get("vmrk_path"),
+            )
             unique_labels.update(lbls)
         unique_labels.discard("")
         sorted_labels = sorted(unique_labels)
@@ -735,6 +745,7 @@ class PreAwakeningManager:
             else:
                 self.current_recording_id = None
                 self.current_session = None
+                self.current_meas_date = None
                 self.detected_session_fs = None
                 self.available_channels = []
                 self._recompute_stages_and_hypno_locked()
@@ -807,9 +818,10 @@ class PreAwakeningManager:
                     awake_marker=self.target_config["awake_marker"],
                     selected_hypno_markers=self.target_config["hypno_markers"],
                     raw_vmrk_path=self.current_session.get("vmrk_path"),
-                    marker_path=self.current_session["marker_path"],
+                    marker_path=self.current_session.get("marker_path"),
                     awakenings=self.awakenings,
                     snap_to_wake=bool(self.target_config.get("snap_to_wake", False)),
+                    meas_date=self.current_meas_date,
                 )
             return sanitize_json_value({
                 "hypnogram": self.hypno_payload,
@@ -820,9 +832,9 @@ class PreAwakeningManager:
         with self._lock:
             if self.current_session is None:
                 raise ValueError("No recording selected.")
-            vhdr_path = self.current_session.get("vhdr_path")
-            if vhdr_path is None or not Path(vhdr_path).is_file():
-                raise ValueError("No paired .vhdr recording found for this session.")
+            raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
+            if raw_path is None or not Path(raw_path).is_file():
+                raise ValueError("No paired raw EEG recording found for this session.")
             if self.awakenings.empty:
                 raise ValueError("No awakenings detected for the selected awakening marker.")
 
@@ -840,9 +852,10 @@ class PreAwakeningManager:
                 "notch_freq": float(notch_freq) if notch_freq is not None and float(notch_freq) > 0 else 0.0,
             }
 
-            snap_vhdr = Path(vhdr_path)
+            # Snapshot mutable config/DataFrames under lock so worker DSP runs lock-free.
+            snap_raw = Path(raw_path)
             snap_raw_vmrk = self.current_session.get("vmrk_path")
-            snap_marker_path = self.current_session["marker_path"]
+            snap_marker_path = self.current_session.get("marker_path")
             snap_rec_label = self.current_session["label"]
             snap_awakenings = self.awakenings.copy()
             snap_df_markers = self.df_markers.copy()
@@ -854,8 +867,8 @@ class PreAwakeningManager:
 
         def _worker() -> None:
             try:
-                self._update_job(job_id, pct=5, subtitle="Reading BrainVision header & aligning timeline...")
-                raw = mne.io.read_raw_brainvision(snap_vhdr, preload=False, verbose="ERROR")
+                self._update_job(job_id, pct=5, subtitle="Reading EEG header & aligning timeline...")
+                raw = read_raw_eeg(snap_raw, preload=False)
                 raw_sfreq = float(raw.info["sfreq"])
                 raw_max_time = float(raw.times[-1])
                 analysis_win_sec = snap_win_min * 60.0
@@ -864,9 +877,11 @@ class PreAwakeningManager:
                     snap_df_markers, snap_raw_vmrk, snap_fs, raw_fs=raw_sfreq, marker_path=snap_marker_path
                 )
                 last_aw_sec = ((float(snap_awakenings["Position"].max()) - 1.0) / snap_fs) + raw_offset_sec
+                # Reset offset if a spurious anchor match would push awakenings past the file end.
                 if last_aw_sec > raw_max_time + 1.0:
                     raw_offset_sec = 0.0
 
+                # Extend windows by +-20s to absorb FIR filter edge ringing before cropping; cache float32 buffers in RAM (1.5 GB cap).
                 pad_sec = 20.0
                 bounds: list[tuple[int, int, int, int]] = []
                 for _, row in snap_awakenings.iterrows():
@@ -883,8 +898,8 @@ class PreAwakeningManager:
                     rel_s1 = min(max(rel_s0 + 1, int(idx_t[3]) + 1 - s0_pad), s1_pad - s0_pad)
                     bounds.append((s0_pad, s1_pad, rel_s0, rel_s1))
 
-                st = snap_vhdr.stat()
-                cache_key = (str(snap_vhdr.resolve()), st.st_mtime_ns, st.st_size, tuple(bounds))
+                st = snap_raw.stat()
+                cache_key = (str(snap_raw.resolve()), st.st_mtime_ns, st.st_size, tuple(bounds))
                 est_bytes = sum((b[1] - b[0]) for b in bounds) * len(raw.ch_names) * 4
                 use_ram_cache = est_bytes <= int(1.5 * (1024 ** 3))
 
@@ -930,6 +945,7 @@ class PreAwakeningManager:
                 h_val = snap_cfg["h_freq"] if snap_cfg["h_freq"] > 0 else None
                 h_eeg = design_composite_fir_kernel(raw_sfreq, l_val, h_val, notch_val) if eeg_eog_pos else None
 
+                # Bandpass EMG at [10, min(90, nyq-1)] Hz to preserve muscle tone bursts for artifact screening.
                 emg_hfreq = min(90.0, (raw_sfreq / 2.0) - 1.0)
                 emg_lo_arg = 10.0 if emg_hfreq > 15.0 else None
                 emg_hi_arg = emg_hfreq if emg_hfreq > 15.0 else None
@@ -954,6 +970,7 @@ class PreAwakeningManager:
                     else:
                         seg_all = raw.get_data(picks=keep_idx, start=s0_pad, stop=s1_pad).astype(np.float64, copy=True)
 
+                    # Re-reference EEG directly in NumPy (leaving EOG/EMG/ECG untouched) before copying Awakening #1 for validation PSD.
                     if ref_pos:
                         ref_mean = np.mean(seg_all[ref_pos], axis=0, keepdims=True)
                         if eeg_pos:
@@ -1078,9 +1095,10 @@ class PreAwakeningManager:
             }
             return self._compute_spectral_locked()
 
-    def get_whole_topomap(self, theme: str = "light") -> dict[str, Any]:
+    def get_whole_topomap(self) -> dict[str, Any]:
         with self._lock:
             rec_label = self.current_session["label"] if self.current_session else ""
+            # Spatial interpolation geometry depends solely on channel layout, not power values.
             ch_key = tuple(self.clean_psd_bundle["ch_names"]) if (self.clean_psd_bundle and self.clean_psd_bundle.get("ch_names")) else ()
             cached_interp = self.whole_topo_interp if (self.whole_topo_interp_key == ch_key) else None
             res = compute_whole_window_topomap_data(
@@ -1105,7 +1123,6 @@ class PreAwakeningManager:
         scale_mode: str,
         compare_stim: bool,
         slider_min: float,
-        theme: str = "light",
         pre_win_sec: float | None = None,
         post_win_sec: float | None = None,
     ) -> dict[str, Any]:
@@ -1118,6 +1135,7 @@ class PreAwakeningManager:
             is_rel = "Relative" in self.spectral_config["power_norm"]
             use_med = "Median" in self.spectral_config["psd_agg"]
             use_fixed = "Fixed" in str(scale_mode)
+            # Omit slider_min/compare_stim/pre-post widths so scrubbing reuses precomputed Fixed Scale limits and interpolator.
             precomp_key = (
                 self.active_segment_idx,
                 self.epoch_len,
@@ -1202,6 +1220,7 @@ class PreAwakeningManager:
             if self.summary_df.empty:
                 raise ValueError("No pre-awakening stage metadata available.")
 
+            # Snapshot mutable config/segments under lock so batch PSD computation runs lock-free.
             snap_segments = list(self.preprocessed_segments)
             snap_summary = self.summary_df.copy()
             snap_ep_dur = float(self.epoch_len)
@@ -1393,14 +1412,3 @@ class PreAwakeningManager:
                 "n_rows": n_rows,
             }
         return raw_bytes, clean_name, media_type
-
-    def export_csv(
-        self,
-        table_name: str,
-        save_dir: str | None = None,
-        filename: str | None = None,
-    ) -> tuple[bytes, str] | dict[str, Any]:
-        res = self.export_table(table_name, fmt="csv", save_dir=save_dir, filename=filename)
-        if isinstance(res, tuple):
-            return res[0], res[1]
-        return res

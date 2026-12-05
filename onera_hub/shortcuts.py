@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 
@@ -32,6 +32,7 @@ def _create_windows_shortcut(repo_root: Path) -> dict[str, Any]:
         "Write-Output $lnkPath;"
     )
 
+    # Pass user paths through environment variables to avoid PowerShell quoting issues.
     env = os.environ.copy()
     env["ONERA_SC_TARGET"] = str(target)
     env["ONERA_SC_ARGS"] = f'"{hub_script}"'
@@ -76,6 +77,7 @@ def _create_windows_shortcut(repo_root: Path) -> dict[str, Any]:
 
 
 def _apply_macos_icon(icon_path: Path, target_path: Path) -> None:
+    """Apply a custom Finder icon to a .command file or alias using JXA AppKit."""
     jxa = (
         'ObjC.import("AppKit");'
         "function run(argv) {"
