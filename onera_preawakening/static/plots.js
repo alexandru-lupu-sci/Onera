@@ -31,6 +31,10 @@
         frame: "#1f2228",
         stageLine: "#d4d8de",
         art: "#ad6168",
+        steel: "#6a8eb3",
+        steelFill: "rgba(106, 142, 179, 0.28)",
+        sage: "#558f6e",
+        sageFill: "rgba(85, 143, 110, 0.28)",
         psdLine: "#d4d8de",
         psdFill: "rgba(132,139,150,0.20)",
         awakeShade: "rgba(201, 106, 114, 0.08)",
@@ -48,6 +52,10 @@
         frame: "#303846",
         stageLine: "#9db9d9",
         art: "#d4747e",
+        steel: "#6ea4de",
+        steelFill: "rgba(110, 164, 222, 0.28)",
+        sage: "#68b08c",
+        sageFill: "rgba(104, 176, 140, 0.28)",
         psdLine: "#e8edf5",
         psdFill: "rgba(147, 180, 219, 0.18)",
         awakeShade: "rgba(212, 116, 126, 0.09)",
@@ -64,6 +72,10 @@
       frame: "rgba(94,103,117,0.34)",
       stageLine: "#1e242c",
       art: "#c44d56",
+      steel: "#2b78c5",
+      steelFill: "rgba(43, 120, 197, 0.25)",
+      sage: "#3d9964",
+      sageFill: "rgba(61, 153, 100, 0.25)",
       psdLine: "#1e242c",
       psdFill: "rgba(94,103,117,0.22)",
       awakeShade: "rgba(196, 77, 86, 0.08)",
@@ -109,8 +121,9 @@
 
   function setupCanvasSize(canvas) {
     var wrap = canvas.parentElement;
-    var w = (wrap && wrap.clientWidth) || canvas.clientWidth || 720;
-    var h = (wrap && wrap.clientHeight) || canvas.clientHeight || 280;
+    var w = (wrap && wrap.clientWidth) || canvas.clientWidth || 0;
+    var h = (wrap && wrap.clientHeight) || canvas.clientHeight || 0;
+    if (w <= 10 || h <= 10) return null;
     var dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
     var bw = Math.round(w * dpr);
     var bh = Math.round(h * dpr);
@@ -168,13 +181,272 @@
     return cand;
   }
 
+  var exportHooksMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+  function registerExportHooks(canvas, hooks) {
+    if (!canvas || !hooks) return;
+    if (exportHooksMap) exportHooksMap.set(canvas, hooks);
+    else canvas.__oneraExportHooks = hooks;
+  }
+  function getExportHooks(canvas) {
+    if (!canvas) return null;
+    return exportHooksMap ? exportHooksMap.get(canvas) : canvas.__oneraExportHooks;
+  }
+
+  function createTopMarkerManager(opts) {
+    opts = opts || {};
+    var canvas = opts.canvas;
+    var actionsEl = opts.actionsEl || null;
+    var popoverEl = opts.popoverEl || null;
+    var st = opts.sharedState || { hiddenIds: new Set(), renames: {}, lastCtxKey: null };
+    var showTime = Boolean(opts.showTimeInBadge);
+    var onRedraw = opts.onRedraw || function () {};
+    var onChange = opts.onChange || function () {};
+    var badgeBoxes = [];
+    var overActions = false;
+    var hideTimer = null;
+
+    function markerLabel(m) {
+      return String((m && (m.desc != null ? m.desc : m.label)) || "").trim();
+    }
+
+    function markerUid(m) {
+      return markerLabel(m) + "|" + Number((m && m.time_min) || 0).toFixed(4);
+    }
+
+    function hideActionsSoon() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(function () {
+        if (!overActions && actionsEl) actionsEl.classList.add("hidden");
+      }, 150);
+    }
+
+    if (actionsEl) {
+      actionsEl.addEventListener("mouseenter", function () {
+        overActions = true;
+        clearTimeout(hideTimer);
+      });
+      actionsEl.addEventListener("mouseleave", function () {
+        overActions = false;
+        hideActionsSoon();
+      });
+    }
+
+    function openRenamePopover(box, allMarkers) {
+      if (!popoverEl || !canvas || !box) return;
+      if (actionsEl) actionsEl.classList.add("hidden");
+      var wrapRect = canvas.parentElement.getBoundingClientRect();
+      var left = Math.max(8, Math.min(wrapRect.width - 270, box.cx - 130));
+      var top = Math.max(8, box.y1 + 6);
+
+      popoverEl.style.left = Math.round(left) + "px";
+      popoverEl.style.top = Math.round(top) + "px";
+      popoverEl.innerHTML =
+        "<div class='marker-rename-popover-title'>Rename Visual Marker</div>" +
+        "<input type='text' class='text-input' id='_tm_ren_inp' value='' />" +
+        "<label class='check-label' style='min-height:auto;font-size:11.6px;'>" +
+          "<input type='checkbox' id='_tm_ren_all' />" +
+          "Apply to all \"" + box.origLabel.replace(/</g, "&lt;") + "\"" +
+        "</label>" +
+        "<div style='display:flex;justify-content:flex-end;gap:6px;'>" +
+          "<button type='button' class='btn btn-sm' id='_tm_ren_cancel'>Cancel</button>" +
+          "<button type='button' class='btn btn-sage btn-sm' id='_tm_ren_save'>Save</button>" +
+        "</div>";
+      popoverEl.classList.remove("hidden");
+
+      var inp = popoverEl.querySelector("#_tm_ren_inp");
+      var allChk = popoverEl.querySelector("#_tm_ren_all");
+      inp.value = box.dispLabel;
+      inp.focus();
+      inp.select();
+
+      function commit() {
+        var newVal = inp.value.trim();
+        if (newVal) {
+          if (allChk.checked && allMarkers) {
+            allMarkers.forEach(function (mk) {
+              if (markerLabel(mk) === box.origLabel) st.renames[markerUid(mk)] = newVal;
+            });
+          } else {
+            st.renames[box.uid] = newVal;
+          }
+          onChange();
+          onRedraw();
+        }
+        popoverEl.classList.add("hidden");
+      }
+
+      popoverEl.querySelector("#_tm_ren_save").onclick = commit;
+      popoverEl.querySelector("#_tm_ren_cancel").onclick = function () {
+        popoverEl.classList.add("hidden");
+      };
+      inp.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.preventDefault(); popoverEl.classList.add("hidden"); }
+      });
+    }
+
+    function showActions(box, allMarkers) {
+      if (!actionsEl || !box) return;
+      clearTimeout(hideTimer);
+      actionsEl.style.left = Math.round(box.cx) + "px";
+      actionsEl.style.top = Math.max(20, Math.round(box.y0 - 2)) + "px";
+      var escDisp = box.dispLabel.replace(/"/g, "&quot;");
+      actionsEl.innerHTML =
+        (popoverEl ? "<button type='button' class='marker-hover-btn' title='Rename \"" + escDisp + "\"'>✎</button>" : "") +
+        "<button type='button' class='marker-hover-btn is-remove' title='Hide \"" + escDisp + "\"'>×</button>";
+      actionsEl.classList.remove("hidden");
+      var btns = actionsEl.querySelectorAll("button");
+      var idx = 0;
+      if (popoverEl && btns[idx]) {
+        btns[idx].onclick = function (e) {
+          e.stopPropagation();
+          openRenamePopover(box, allMarkers);
+        };
+        idx++;
+      }
+      if (btns[idx]) {
+        btns[idx].onclick = function (e) {
+          e.stopPropagation();
+          st.hiddenIds.add(box.uid);
+          actionsEl.classList.add("hidden");
+          onChange();
+          onRedraw();
+        };
+      }
+    }
+
+    return {
+      syncContext: function (ctxKey) {
+        if (st.lastCtxKey !== ctxKey) {
+          st.lastCtxKey = ctxKey;
+          st.hiddenIds.clear();
+          st.renames = {};
+          if (popoverEl) popoverEl.classList.add("hidden");
+          if (actionsEl) actionsEl.classList.add("hidden");
+          onChange();
+        }
+      },
+      layoutBadges: function (ctx, rawMarkers, padL, plotW, tMin, tMax, toX) {
+        badgeBoxes = [];
+        var badges = [];
+        var rowRights = [];
+        ctx.font = "700 10px sans-serif";
+        var list = rawMarkers || [];
+        for (var i = 0; i < list.length; i++) {
+          var mk = list[i];
+          if (mk.time_min < tMin - 1e-4 || mk.time_min > tMax + 1e-4) continue;
+          var uid = markerUid(mk);
+          if (st.hiddenIds.has(uid)) continue;
+          var origLabel = markerLabel(mk);
+          if (!origLabel) continue;
+          var isRenamed = Boolean(st.renames[uid]);
+          var dispLabel = isRenamed ? st.renames[uid] : origLabel;
+          var badgeText = (showTime && !isRenamed)
+            ? (dispLabel + " (" + Number(mk.time_min).toFixed(1) + "m)")
+            : dispLabel;
+          var mx = toX(mk.time_min);
+          var tw = Math.min(plotW, ctx.measureText(badgeText).width + 8);
+          var bx = Math.max(padL, Math.min(padL + plotW - tw, mx - tw / 2));
+          var rIdx = 0;
+          while (rIdx < rowRights.length && bx < rowRights[rIdx] + 4) {
+            rIdx++;
+          }
+          rowRights[rIdx] = bx + tw;
+          badges.push({
+            mk: mk,
+            uid: uid,
+            origLabel: origLabel,
+            dispLabel: dispLabel,
+            badgeText: badgeText,
+            mx: mx,
+            bx: bx,
+            tw: tw,
+            row: rIdx
+          });
+        }
+        return { badges: badges, nRows: rowRights.length };
+      },
+      drawBadges: function (ctx, th, badges, padT, baseTopY, darkBadge, rawMarkers) {
+        badgeBoxes = [];
+        if (!badges || !badges.length) return;
+        ctx.font = "700 10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (var i = 0; i < badges.length; i++) {
+          var bd = badges[i];
+          var mkCol = bd.mk.is_exp ? th.sage : th.muted;
+          var by = baseTopY + bd.row * 17;
+          ctx.strokeStyle = darkBadge ? "#2c3e50" : mkCol;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(snapHalf(bd.mx), by + 14);
+          ctx.lineTo(snapHalf(bd.mx), padT);
+          ctx.stroke();
+
+          ctx.fillStyle = darkBadge ? "#2c3e50" : th.badgeBg;
+          ctx.fillRect(bd.bx, by, bd.tw, 14);
+          if (!darkBadge) {
+            ctx.strokeStyle = mkCol;
+            ctx.strokeRect(snapHalf(bd.bx), snapHalf(by), Math.round(bd.tw), 14);
+          }
+          ctx.fillStyle = darkBadge ? "#ffffff" : mkCol;
+          ctx.fillText(bd.badgeText, bd.bx + bd.tw / 2, by + 7);
+
+          badgeBoxes.push({
+            uid: bd.uid,
+            origLabel: bd.origLabel,
+            dispLabel: bd.dispLabel,
+            allMarkers: rawMarkers,
+            cx: bd.bx + bd.tw / 2,
+            x0: bd.bx - 2,
+            x1: bd.bx + bd.tw + 2,
+            y0: by - 2,
+            y1: by + 16
+          });
+        }
+      },
+      handleMouseMove: function (cx, cy) {
+        var hit = null;
+        for (var i = badgeBoxes.length - 1; i >= 0; i--) {
+          var bb = badgeBoxes[i];
+          if (cx >= bb.x0 && cx <= bb.x1 && cy >= bb.y0 && cy <= bb.y1) {
+            hit = bb;
+            break;
+          }
+        }
+        if (hit) {
+          if (canvas) canvas.style.cursor = "pointer";
+          showActions(hit, hit.allMarkers);
+          return true;
+        }
+        hideActionsSoon();
+        return false;
+      },
+      handleMouseLeave: function () {
+        hideActionsSoon();
+      },
+      reset: function () {
+        st.hiddenIds.clear();
+        st.renames = {};
+        if (popoverEl) popoverEl.classList.add("hidden");
+        if (actionsEl) actionsEl.classList.add("hidden");
+        onChange();
+        onRedraw();
+      },
+      hasEdits: function () {
+        return st.hiddenIds.size > 0 || Object.keys(st.renames).length > 0;
+      }
+    };
+  }
+
   function exportPng(canvas, filename, meta) {
     if (!canvas) return;
     meta = meta || {};
     var title = meta.title || "";
     var subtitle = meta.subtitle || "";
     var legendItems = meta.legendItems || [];
-    var th = getThemePalette(meta.theme || "light");
+    // Always export images in light theme regardless of active UI theme.
+    var th = getThemePalette("light");
 
     function saveCanvasPng(targetCanvas) {
       targetCanvas.toBlob(function (blob) {
@@ -190,91 +462,122 @@
       }, "image/png");
     }
 
-    if (!title && !subtitle && !legendItems.length) {
-      saveCanvasPng(canvas);
-      return;
-    }
-
-    var dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
-    var srcW = canvas.width;
-    var srcH = canvas.height;
-    var cssW = Math.max(480, Math.round(srcW / dpr));
-    var padX = 18;
-    var topY = 16;
-
-    var tmp = document.createElement("canvas");
-    var tctx = tmp.getContext("2d");
-
-    // Pre-calculate legend wrapping height
-    var legRows = [];
-    if (legendItems.length) {
-      tctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-      var curRow = [];
-      var curX = padX;
-      legendItems.forEach(function (item) {
-        var iw = 20 + tctx.measureText(item.label).width + 14;
-        if (curRow.length && curX + iw > cssW - padX) {
-          legRows.push(curRow);
-          curRow = [item];
-          curX = padX + iw;
-        } else {
-          curRow.push(item);
-          curX += iw;
+    var hooks = getExportHooks(canvas);
+    var prevTheme = null;
+    if (hooks) {
+      prevTheme = hooks.getTheme();
+      if (prevTheme !== "light") {
+        hooks.setThemeRaw("light");
+        hooks.draw();
+        if (hooks.getExportLegend && meta.legendItems) {
+          legendItems = hooks.getExportLegend();
         }
-      });
-      if (curRow.length) legRows.push(curRow);
+      }
     }
 
-    var headerH = topY + (title ? 22 : 0) + (subtitle ? 18 : 0) + (legRows.length ? (6 + legRows.length * 18) : 0) + 10;
-    var outW = srcW;
-    var outH = Math.round(headerH * dpr) + srcH + Math.round(10 * dpr);
+    try {
+      if (!title && !subtitle && !legendItems.length) {
+        if (prevTheme !== null && prevTheme !== "light") {
+          var plainOut = document.createElement("canvas");
+          plainOut.width = canvas.width;
+          plainOut.height = canvas.height;
+          var pctx = plainOut.getContext("2d");
+          pctx.fillStyle = th.bg;
+          pctx.fillRect(0, 0, plainOut.width, plainOut.height);
+          pctx.drawImage(canvas, 0, 0);
+          saveCanvasPng(plainOut);
+        } else {
+          saveCanvasPng(canvas);
+        }
+        return;
+      }
 
-    var out = document.createElement("canvas");
-    out.width = outW;
-    out.height = outH;
-    var octx = out.getContext("2d");
-    octx.fillStyle = th.bg;
-    octx.fillRect(0, 0, outW, outH);
+      var dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+      var srcW = canvas.width;
+      var srcH = canvas.height;
+      var cssW = Math.max(480, Math.round(srcW / dpr));
+      var padX = 18;
+      var topY = 16;
 
-    octx.save();
-    octx.scale(dpr, dpr);
-    var y = topY;
-    if (title) {
-      octx.fillStyle = th.fg;
-      octx.font = "800 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-      octx.textAlign = "left";
-      octx.textBaseline = "top";
-      octx.fillText(title, padX, y);
-      y += 22;
-    }
-    if (subtitle) {
-      octx.fillStyle = th.muted;
-      octx.font = "600 11.8px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-      octx.textAlign = "left";
-      octx.textBaseline = "top";
-      octx.fillText(subtitle, padX, y);
-      y += 18;
-    }
-    if (legRows.length) {
-      y += 4;
-      octx.font = "600 11.5px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-      octx.textBaseline = "middle";
-      legRows.forEach(function (row) {
-        var rx = padX;
-        row.forEach(function (it) {
-          octx.fillStyle = it.color || th.fg;
-          octx.fillRect(rx, y + 7, 13, 3);
-          octx.fillStyle = th.fg;
-          octx.fillText(it.label, rx + 18, y + 8);
-          rx += 20 + octx.measureText(it.label).width + 14;
+      var tmp = document.createElement("canvas");
+      var tctx = tmp.getContext("2d");
+
+      // Pre-calculate legend wrapping height
+      var legRows = [];
+      if (legendItems.length) {
+        tctx.font = "600 11.5px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        var curRow = [];
+        var curX = padX;
+        legendItems.forEach(function (item) {
+          var iw = 20 + tctx.measureText(item.label).width + 14;
+          if (curRow.length && curX + iw > cssW - padX) {
+            legRows.push(curRow);
+            curRow = [item];
+            curX = padX + iw;
+          } else {
+            curRow.push(item);
+            curX += iw;
+          }
         });
-        y += 18;
-      });
-    }
-    octx.restore();
+        if (curRow.length) legRows.push(curRow);
+      }
 
-    octx.drawImage(canvas, 0, Math.round(headerH * dpr));
-    saveCanvasPng(out);
+      var headerH = topY + (title ? 22 : 0) + (subtitle ? 18 : 0) + (legRows.length ? (6 + legRows.length * 18) : 0) + 10;
+      var outW = srcW;
+      var outH = Math.round(headerH * dpr) + srcH + Math.round(10 * dpr);
+
+      var out = document.createElement("canvas");
+      out.width = outW;
+      out.height = outH;
+      var octx = out.getContext("2d");
+      octx.fillStyle = th.bg;
+      octx.fillRect(0, 0, outW, outH);
+
+      octx.save();
+      octx.scale(dpr, dpr);
+      var y = topY;
+      if (title) {
+        octx.fillStyle = th.fg;
+        octx.font = "800 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        octx.textAlign = "left";
+        octx.textBaseline = "top";
+        octx.fillText(title, padX, y);
+        y += 22;
+      }
+      if (subtitle) {
+        octx.fillStyle = th.muted;
+        octx.font = "600 11.8px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        octx.textAlign = "left";
+        octx.textBaseline = "top";
+        octx.fillText(subtitle, padX, y);
+        y += 18;
+      }
+      if (legRows.length) {
+        y += 4;
+        octx.font = "600 11.5px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        octx.textBaseline = "middle";
+        legRows.forEach(function (row) {
+          var rx = padX;
+          row.forEach(function (it) {
+            octx.fillStyle = it.color || th.fg;
+            octx.fillRect(rx, y + 7, 13, 3);
+            octx.fillStyle = th.fg;
+            octx.fillText(it.label, rx + 18, y + 8);
+            rx += 20 + octx.measureText(it.label).width + 14;
+          });
+          y += 18;
+        });
+      }
+      octx.restore();
+
+      octx.drawImage(canvas, 0, Math.round(headerH * dpr));
+      saveCanvasPng(out);
+    } finally {
+      if (hooks && prevTheme !== null && prevTheme !== "light") {
+        hooks.setThemeRaw(prevTheme);
+        hooks.draw();
+      }
+    }
   }
 
   function createHypnogramPlot(canvas, tooltipEl, legendEl, actionsEl, popoverEl, onVisualChange) {
@@ -303,7 +606,6 @@
       if (!data || !data.markers) return [];
       var th = getThemePalette(theme);
       var usedAbbrevs = new Set(["A#"]);
-      var customAbbrevCache = {};
       var labelColorIdx = {};
       var nextColorIdx = 0;
       var visible = [];
@@ -312,15 +614,14 @@
         var m = data.markers[i];
         var uid = markerUid(m);
         if (hiddenIds.has(uid)) continue;
-        var dispLabel = renames[uid] || m.label;
+        var isRenamed = Boolean(renames[uid]);
+        var dispLabel = isRenamed ? renames[uid] : m.label;
         var shortText = m.short_text;
         var abbrev = m.abbrev;
-        if (renames[uid]) {
-          if (!customAbbrevCache[dispLabel]) {
-            customAbbrevCache[dispLabel] = makeAbbrevJS(dispLabel, usedAbbrevs);
-          }
-          abbrev = customAbbrevCache[dispLabel];
-          shortText = m.is_awake ? ("A#" + m.occurrence) : abbrev;
+        if (isRenamed) {
+          // Keep edited marker text verbatim in the hypnogram and bypass abbreviation generation.
+          shortText = dispLabel;
+          abbrev = dispLabel;
         } else if (abbrev) {
           usedAbbrevs.add(abbrev);
         }
@@ -346,6 +647,7 @@
           dispLabel: dispLabel,
           short_text: shortText,
           abbrev: abbrev,
+          isRenamed: isRenamed,
           color: themedColor,
           is_awake: m.is_awake,
           row: m.row,
@@ -365,9 +667,11 @@
         var key = vm.dispLabel + "|" + (vm.is_awake ? "1" : "0");
         if (seen[key]) continue;
         seen[key] = true;
-        var lbl = vm.is_awake
-          ? ("[" + vm.abbrev + "] " + vm.dispLabel + " (Awakening)")
-          : ("[" + vm.abbrev + "] " + vm.dispLabel);
+        var lbl = vm.isRenamed
+          ? vm.dispLabel
+          : (vm.is_awake
+              ? ("[" + vm.abbrev + "] " + vm.dispLabel + " (Awakening)")
+              : ("[" + vm.abbrev + "] " + vm.dispLabel));
         out.push({ label: lbl, color: vm.color });
       }
       return out;
@@ -529,6 +833,7 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
 
@@ -856,8 +1161,11 @@
         return Math.abs(m.time_hr - hr) * plotW / Math.max(1e-6, view.x1 - view.x0) < 8;
       });
       if (nearMk) {
+        var mkTipTxt = (nearMk.short_text && nearMk.short_text !== nearMk.dispLabel)
+          ? (nearMk.short_text + ": " + nearMk.dispLabel)
+          : nearMk.dispLabel;
         html += "<br/><span style='color:" + nearMk.color + ";font-weight:700;'>" +
-                nearMk.short_text + ": " + nearMk.dispLabel + "</span>";
+                mkTipTxt + "</span>";
         if (nearMk.snapped) {
           var shTxt = (nearMk.snap_sec >= 0 ? "+" : "") + Number(nearMk.snap_sec).toFixed(1) + "s";
           html += "<br/>Aligned to W onset (" + shTxt + ")";
@@ -876,6 +1184,13 @@
 
     canvas.style.cursor = "grab";
     bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw,
+      getExportLegend: getExportLegend
+    });
 
     return {
       setData: function (newData) {
@@ -924,6 +1239,8 @@
     var bands = [];
     var showBands = true;
     var yBoundsOverride = null;
+    var aperiodicOverlay = null;
+    var showAperiodic = true;
     var hoverIdx = -1;
     var rafId = null;
 
@@ -960,6 +1277,7 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
 
@@ -1062,6 +1380,84 @@
       }
       ctx.stroke();
 
+      // Optional Aperiodic (1/f) fit & periodic peaks overlay
+      if (showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
+        var apF = aperiodicOverlay.freqs;
+        var apDb = aperiodicOverlay.aperiodic_db || [];
+        var fullDb = aperiodicOverlay.full_fit_db || [];
+
+        if (fullDb.length === apF.length) {
+          ctx.save();
+          ctx.strokeStyle = th.sage;
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = 1.45;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          for (var fi = 0; fi < apF.length; fi++) {
+            var fxFull = toX(apF[fi]), fyFull = toY(fullDb[fi]);
+            if (fi === 0) ctx.moveTo(fxFull, fyFull);
+            else ctx.lineTo(fxFull, fyFull);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (apDb.length === apF.length) {
+          ctx.save();
+          ctx.strokeStyle = th.steel;
+          ctx.lineWidth = 1.85;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          for (var ai = 0; ai < apF.length; ai++) {
+            var fxAp = toX(apF[ai]), fyAp = toY(apDb[ai]);
+            if (ai === 0) ctx.moveTo(fxAp, fyAp);
+            else ctx.lineTo(fxAp, fyAp);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        var pks = aperiodicOverlay.peaks || [];
+        for (var pi = 0; pi < pks.length; pi++) {
+          var pk = pks[pi];
+          var bestPi = 0, bestPd = Infinity;
+          for (var qi = 0; qi < freqs.length; qi++) {
+            var dP = Math.abs(freqs[qi] - pk.cf_hz);
+            if (dP < bestPd) { bestPd = dP; bestPi = qi; }
+          }
+          var pxPk = toX(pk.cf_hz);
+          var pyPk = toY(meanDb[bestPi]);
+          ctx.fillStyle = th.sage;
+          ctx.beginPath();
+          ctx.arc(pxPk, pyPk, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = th.bg;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = th.sage;
+          ctx.font = "700 9.8px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(pk.cf_hz.toFixed(1) + "Hz", pxPk, Math.max(padT + 14, pyPk - 6));
+        }
+
+        // Compact legend badge in top-right of plot
+        var legTxt = "1/f slope: " + Number(aperiodicOverlay.exponent).toFixed(2) + " · R²=" + Number(aperiodicOverlay.r_squared).toFixed(2);
+        ctx.font = "700 10px sans-serif";
+        var lTw = ctx.measureText(legTxt).width + 14;
+        var lBx = padL + plotW - lTw - 8;
+        var lBy = padT + 8;
+        ctx.fillStyle = th.badgeBg;
+        ctx.strokeStyle = th.steel;
+        ctx.lineWidth = 1;
+        ctx.fillRect(lBx, lBy, lTw, 20);
+        ctx.strokeRect(lBx, lBy, lTw, 20);
+        ctx.fillStyle = th.steel;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(legTxt, lBx + lTw / 2, lBy + 10);
+      }
+
       if (hoverIdx >= 0 && hoverIdx < freqs.length) {
         var hx = toX(freqs[hoverIdx]);
         var hy = toY(meanDb[hoverIdx]);
@@ -1138,6 +1534,19 @@
       var sVal = curve.std_db ? (curve.std_db[bestIdx] || 0) : 0;
       var matchedBands = (bands || []).filter(function (b) { return fVal >= b[0] && fVal <= b[1]; }).map(function (b) { return b[2]; });
       var html = "<strong>" + fVal.toFixed(2) + " Hz</strong><br/>Mean: " + mVal.toFixed(2) + " dB (±" + sVal.toFixed(2) + ")";
+      if (showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
+        var apF = aperiodicOverlay.freqs;
+        if (fVal >= apF[0] && fVal <= apF[apF.length - 1]) {
+          var apIdx = 0, apDist = Infinity;
+          for (var ai = 0; ai < apF.length; ai++) {
+            var dA = Math.abs(apF[ai] - fVal);
+            if (dA < apDist) { apDist = dA; apIdx = ai; }
+          }
+          var apVal = aperiodicOverlay.aperiodic_db[apIdx];
+          var perVal = aperiodicOverlay.periodic_db ? aperiodicOverlay.periodic_db[apIdx] : (mVal - apVal);
+          html += "<br/>1/f Baseline: " + apVal.toFixed(2) + " dB (Periodic: " + (perVal >= 0 ? "+" : "") + perVal.toFixed(2) + " dB)";
+        }
+      }
       if (matchedBands.length) html += "<br/>Band: " + matchedBands.join(", ");
       showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
       scheduleDraw();
@@ -1151,6 +1560,12 @@
 
     bindResize(canvas, scheduleDraw);
 
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
     return {
       setData: function (newCurve, optBands, optYBounds) {
         curve = newCurve || null;
@@ -1161,6 +1576,11 @@
       },
       setShowBands: function (flag) {
         showBands = Boolean(flag);
+        scheduleDraw();
+      },
+      setAperiodicOverlay: function (overlay, showFlag) {
+        aperiodicOverlay = overlay || null;
+        if (showFlag !== undefined) showAperiodic = Boolean(showFlag);
         scheduleDraw();
       },
       computeYBounds: function (c) { return computeYBounds(c); },
@@ -1229,6 +1649,7 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
       rowBoxes = [];
@@ -1356,6 +1777,12 @@
     });
 
     bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
 
     return {
       setData: function (dropCounts, total, breakdownData) {
@@ -1537,6 +1964,7 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
 
@@ -1737,6 +2165,12 @@
 
     bindResize(canvas, scheduleDraw);
 
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
     return {
       setData: function (newData) {
         data = newData || null;
@@ -1787,6 +2221,7 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
 
@@ -1874,14 +2309,12 @@
       for (var wi = 0; wi < activeWindows.length; wi++) {
         var wItem = activeWindows[wi];
         var wx0 = toX(wItem.t_low), wx1 = toX(wItem.t_high);
-        var boxCol = (wItem.label && wItem.label.indexOf("BASE") >= 0)
-          ? "rgba(52, 152, 219, 0.38)"
-          : ((wItem.label && wItem.label.indexOf("STIM") >= 0)
-              ? "rgba(230, 126, 34, 0.38)"
-              : "rgba(241, 196, 15, 0.40)");
+        var isStimBox = Boolean(wItem.label && wItem.label.indexOf("STIM") >= 0);
+        var boxCol = isStimBox ? th.sageFill : th.steelFill;
+        var strokeCol = isStimBox ? th.sage : th.steel;
         ctx.fillStyle = boxCol;
         ctx.fillRect(wx0, padT, Math.max(2, wx1 - wx0), plotH);
-        ctx.strokeStyle = "#d35400";
+        ctx.strokeStyle = strokeCol;
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.moveTo(wx0, padT);
@@ -1892,7 +2325,7 @@
 
         if (isSplitActive()) {
           var handleX = (wi === 0) ? wx0 : wx1;
-          ctx.fillStyle = "#d35400";
+          ctx.fillStyle = strokeCol;
           ctx.fillRect(handleX - 2.5, padT + plotH * 0.35, 5, plotH * 0.30);
         }
       }
@@ -2049,6 +2482,12 @@
     canvas.style.cursor = "ew-resize";
     bindResize(canvas, scheduleDraw);
 
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
     return {
       setData: function (timelineData) {
         tl = timelineData || null;
@@ -2066,7 +2505,7 @@
     };
   }
 
-  function createSpectrogramChart(canvas, tooltipEl, actionsEl, onMarkerChange) {
+  function createSpectrogramChart(canvas, tooltipEl, actionsEl, onMarkerChange, popoverEl) {
     var SPEC_PAD = { L: 56, R: 86, B: 40 };
     var theme = "light";
     var spec = null;
@@ -2076,15 +2515,7 @@
     var offCanvas = document.createElement("canvas");
     var offDirty = true;
     var rafId = null;
-
-    var hiddenEventIds = new Set();
-    var badgeBoxes = [];
-    var overActions = false;
-    var hideTimer = null;
-
-    function eventUid(ev) {
-      return (ev.label || "") + "|" + Number(ev.time_min || 0).toFixed(4);
-    }
+    var lastPadT = 22;
 
     function scheduleDraw() {
       if (rafId !== null) return;
@@ -2094,40 +2525,14 @@
       });
     }
 
-    function hideActionsSoon() {
-      clearTimeout(hideTimer);
-      hideTimer = setTimeout(function () {
-        if (!overActions && actionsEl) actionsEl.classList.add("hidden");
-      }, 150);
-    }
-
-    function showMarkerRemoveAction(box) {
-      if (!actionsEl || !box) return;
-      clearTimeout(hideTimer);
-      actionsEl.style.left = Math.round(box.cx) + "px";
-      actionsEl.style.top = Math.max(22, Math.round(box.y0 - 2)) + "px";
-      actionsEl.innerHTML =
-        "<button type='button' class='marker-hover-btn is-remove' title='Hide \"" + box.label.replace(/"/g, "&quot;") + "\" from spectrogram'>×</button>";
-      actionsEl.classList.remove("hidden");
-      actionsEl.querySelector("button").onclick = function (e) {
-        e.stopPropagation();
-        hiddenEventIds.add(box.uid);
-        actionsEl.classList.add("hidden");
-        if (onMarkerChange) onMarkerChange();
-        scheduleDraw();
-      };
-    }
-
-    if (actionsEl) {
-      actionsEl.addEventListener("mouseenter", function () {
-        overActions = true;
-        clearTimeout(hideTimer);
-      });
-      actionsEl.addEventListener("mouseleave", function () {
-        overActions = false;
-        hideActionsSoon();
-      });
-    }
+    var markerMgr = createTopMarkerManager({
+      canvas: canvas,
+      actionsEl: actionsEl,
+      popoverEl: popoverEl,
+      showTimeInBadge: true,
+      onRedraw: scheduleDraw,
+      onChange: function () { if (onMarkerChange) onMarkerChange(); }
+    });
 
     function rebuildOffscreen() {
       offDirty = false;
@@ -2161,30 +2566,31 @@
     function draw() {
       if (!canvas) return;
       var sz = setupCanvasSize(canvas);
+      if (!sz) return;
       var ctx = sz.ctx, W = sz.W, H = sz.H;
       var th = getThemePalette(theme);
 
       ctx.clearRect(0, 0, W, H);
       ctx.fillStyle = th.bg;
       ctx.fillRect(0, 0, W, H);
-      badgeBoxes = [];
 
       if (!spec || !specBytes) return;
       if (offDirty) rebuildOffscreen();
 
-      var visEvents = (spec.events || []).filter(function (ev) {
-        return !hiddenEventIds.has(eventUid(ev));
-      });
-      var hasEvents = visEvents.length > 0;
-      var padL = SPEC_PAD.L, padR = SPEC_PAD.R, padT = hasEvents ? 42 : 22, padB = SPEC_PAD.B;
-      var plotW = Math.max(80, W - padL - padR);
-      var plotH = Math.max(80, H - padT - padB);
       var tMin = Number(spec.t_min);
       var tMax = Number(spec.t_max);
       var fMin = Number(spec.f_min);
       var fMax = Number(spec.f_max);
+      var plotW = Math.max(80, W - SPEC_PAD.L - SPEC_PAD.R);
+      var toX0 = function (t) { return SPEC_PAD.L + ((t - tMin) / Math.max(1e-6, tMax - tMin)) * plotW; };
+      var evLayout = markerMgr.layoutBadges(ctx, spec.events || [], SPEC_PAD.L, plotW, tMin, tMax, toX0);
+      var padL = SPEC_PAD.L, padR = SPEC_PAD.R;
+      var padT = evLayout.nRows > 0 ? (10 + evLayout.nRows * 17 + 12) : 22;
+      lastPadT = padT;
+      var padB = SPEC_PAD.B;
+      var plotH = Math.max(80, H - padT - padB);
 
-      var toX = function (t) { return padL + ((t - tMin) / Math.max(1e-6, tMax - tMin)) * plotW; };
+      var toX = toX0;
       var toY = function (f) { return padT + plotH - ((f - fMin) / Math.max(1e-6, fMax - fMin)) * plotH; };
 
       ctx.save();
@@ -2205,47 +2611,23 @@
       }
 
       // Black-outlined white event lines remain legible over any colormap.
-      if (hasEvents) {
-        ctx.font = "700 10px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "bottom";
-        for (var ei = 0; ei < visEvents.length; ei++) {
-          var ev = visEvents[ei];
-          if (ev.time_min < tMin || ev.time_min > tMax) continue;
-          var ex = toX(ev.time_min);
-          ctx.save();
-          ctx.strokeStyle = "#000000";
-          ctx.lineWidth = 2.4;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          ctx.moveTo(ex, padT);
-          ctx.lineTo(ex, padT + plotH);
-          ctx.stroke();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.restore();
-
-          var tag = ev.label + " (" + ev.time_min.toFixed(1) + "m)";
-          var tw = ctx.measureText(tag).width + 8;
-          var ty = padT - 12 - (ei % 2) * 15;
-          var tx = Math.max(padL + tw / 2, Math.min(padL + plotW - tw / 2, ex));
-          ctx.fillStyle = "#2c3e50";
-          ctx.fillRect(tx - tw / 2, ty - 13, tw, 13);
-          ctx.fillStyle = "#ffffff";
-          ctx.fillText(tag, tx, ty - 1);
-
-          badgeBoxes.push({
-            uid: eventUid(ev),
-            label: ev.label,
-            cx: tx,
-            x0: tx - tw / 2 - 2,
-            x1: tx + tw / 2 + 2,
-            y0: ty - 15,
-            y1: ty + 2
-          });
-        }
+      for (var ei = 0; ei < evLayout.badges.length; ei++) {
+        var ev = evLayout.badges[ei].mk;
+        var ex = toX(ev.time_min);
+        ctx.save();
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ex, padT);
+        ctx.lineTo(ex, padT + plotH);
+        ctx.stroke();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
       }
+      markerMgr.drawBadges(ctx, th, evLayout.badges, padT, 8, true, spec.events || []);
 
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
@@ -2329,28 +2711,13 @@
       var cx = e.clientX - rect.left;
       var cy = e.clientY - rect.top;
 
-      // Check marker badge boxes first
-      var hitBadge = null;
-      for (var bi = badgeBoxes.length - 1; bi >= 0; bi--) {
-        var bb = badgeBoxes[bi];
-        if (cx >= bb.x0 && cx <= bb.x1 && cy >= bb.y0 && cy <= bb.y1) {
-          hitBadge = bb;
-          break;
-        }
-      }
-      if (hitBadge) {
-        canvas.style.cursor = "pointer";
-        showMarkerRemoveAction(hitBadge);
+      if (markerMgr.handleMouseMove(cx, cy)) {
         hideTip(tooltipEl);
         return;
-      } else {
-        canvas.style.cursor = "default";
-        hideActionsSoon();
       }
+      canvas.style.cursor = "default";
 
-      var visEvents = (spec.events || []).filter(function (ev) { return !hiddenEventIds.has(eventUid(ev)); });
-      var hasEvents = visEvents.length > 0;
-      var padL = SPEC_PAD.L, padR = SPEC_PAD.R, padT = hasEvents ? 42 : 22, padB = SPEC_PAD.B;
+      var padL = SPEC_PAD.L, padR = SPEC_PAD.R, padT = lastPadT, padB = SPEC_PAD.B;
       var plotW = Math.max(80, rect.width - padL - padR);
       var plotH = Math.max(80, rect.height - padT - padB);
       if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {
@@ -2371,19 +2738,21 @@
 
     canvas.addEventListener("mouseleave", function () {
       hideTip(tooltipEl);
-      hideActionsSoon();
+      markerMgr.handleMouseLeave();
     });
 
     bindResize(canvas, scheduleDraw);
 
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
     return {
       setData: function (newSpec, newRejected) {
-        var prevSub = spec && spec.subtitle;
         var nextSub = newSpec && newSpec.subtitle;
-        if (prevSub !== nextSub) {
-          hiddenEventIds.clear();
-          if (onMarkerChange) onMarkerChange();
-        }
+        markerMgr.syncContext(nextSub || "");
         spec = (newSpec && newSpec.status === "ok") ? newSpec : null;
         specBytes = spec ? decodeBase64Bytes(spec.matrix_u8_b64) : null;
         rejectedIntervals = newRejected || [];
@@ -2395,17 +2764,1107 @@
         scheduleDraw();
       },
       resetMarkers: function () {
-        hiddenEventIds.clear();
-        if (actionsEl) actionsEl.classList.add("hidden");
-        if (onMarkerChange) onMarkerChange();
-        scheduleDraw();
+        markerMgr.reset();
       },
       hasHiddenMarkers: function () {
-        return hiddenEventIds.size > 0;
+        return markerMgr.hasEdits();
       },
       setColormap: function (cm) {
         cmapName = cm || "RdBu_r";
         offDirty = true;
+        scheduleDraw();
+      },
+      setTheme: function (t) {
+        theme = t;
+        scheduleDraw();
+      }
+    };
+  }
+
+  function createEpochStripChart(canvas, tooltipEl, onSelectEpoch) {
+    var PAD = { L: 12, R: 12, T: 8, B: 22 };
+    var theme = "light";
+    var epochs = [];
+    var totalDurMin = 10.0;
+    var markers = [];
+    var selectedIdx = null;
+    var hoverIdx = -1;
+    var rafId = null;
+
+    var epMarkerMgr = createTopMarkerManager({ canvas: canvas });
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!epochs.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 11.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No sub-epochs available", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var dur = Math.max(0.1, Number(totalDurMin) || 10);
+      var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
+      var mLayout = epMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
+      var padT = mLayout.nRows > 0 ? (4 + mLayout.nRows * 16 + 3) : PAD.T;
+      var barH = Math.max(18, H - padT - padB);
+      var n = epochs.length;
+      var cellW = plotW / n;
+
+      for (var i = 0; i < n; i++) {
+        var ep = epochs[i];
+        var x0 = padL + i * cellW;
+        var w = Math.max(1, cellW - (cellW > 4 ? 1 : 0));
+        var isOverride = ep.override === "keep" || ep.override === "reject";
+        var fill;
+        if (isOverride) {
+          fill = th.steel;
+        } else if (ep.final_status === "rejected") {
+          fill = th.art;
+        } else {
+          fill = th.sage;
+        }
+        ctx.globalAlpha = isOverride ? 0.88 : (ep.final_status === "rejected" ? 0.85 : 0.68);
+        ctx.fillStyle = fill;
+        ctx.fillRect(x0, padT, w, barH);
+        ctx.globalAlpha = 1.0;
+
+        if (isOverride && w >= 4) {
+          ctx.fillStyle = (ep.override === "keep") ? th.sage : th.art;
+          ctx.fillRect(x0, padT + barH - 4, w, 4);
+        }
+      }
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(barH));
+
+      // Event marker vertical dashed lines & top badges
+      for (var mi = 0; mi < mLayout.badges.length; mi++) {
+        var mk = mLayout.badges[mi].mk;
+        var mx = toX(mk.time_min);
+        ctx.save();
+        ctx.strokeStyle = mk.is_exp ? th.sage : th.muted;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(mx, padT);
+        ctx.lineTo(mx, padT + barH);
+        ctx.stroke();
+        ctx.restore();
+      }
+      epMarkerMgr.drawBadges(ctx, th, mLayout.badges, padT, 3, false, markers);
+
+      if (hoverIdx >= 0 && hoverIdx < n) {
+        var hx0 = padL + hoverIdx * cellW;
+        ctx.strokeStyle = th.fg;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(hx0, padT, Math.max(2, cellW), barH);
+      }
+
+      if (selectedIdx != null && selectedIdx >= 0 && selectedIdx < n) {
+        var sx0 = padL + selectedIdx * cellW;
+        ctx.strokeStyle = th.fg;
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(sx0 - 0.5, padT - 1, Math.max(3, cellW + 1), barH + 2);
+      }
+
+      var dur = Math.max(0.1, Number(totalDurMin) || 10);
+      var stepM = dur <= 12 ? 2 : niceStep(dur, 6);
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var tm = -Math.floor(dur / stepM) * stepM; tm <= 0.001; tm += stepM) {
+        var px = padL + ((tm + dur) / dur) * plotW;
+        ctx.fillText(Number(tm.toFixed(1)) + "m", Math.max(padL + 14, Math.min(padL + plotW - 14, px)), padT + barH + 4);
+      }
+    }
+
+    function idxFromClientX(clientX) {
+      var rect = canvas.getBoundingClientRect();
+      var cx = clientX - rect.left;
+      var plotW = Math.max(60, rect.width - PAD.L - PAD.R);
+      if (cx < PAD.L || cx > PAD.L + plotW || !epochs.length) return -1;
+      var frac = Math.max(0, Math.min(0.999999, (cx - PAD.L) / plotW));
+      return Math.floor(frac * epochs.length);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      var idx = idxFromClientX(e.clientX);
+      hoverIdx = idx;
+      if (idx < 0) {
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var rect = canvas.getBoundingClientRect();
+      var ep = epochs[idx];
+      var stLabel = ep.final_status === "clean" ? "Retained (Clean)" : "Rejected";
+      var ovLabel = ep.override ? (" · Manual Override: " + ep.override.toUpperCase()) : "";
+      var html = "<strong>Epoch #" + (ep.idx + 1) + "</strong> [" + ep.t0_min.toFixed(2) + " → " + ep.t1_min.toFixed(2) + " min]<br/>" +
+                 "Status: <strong>" + stLabel + "</strong>" + ovLabel + "<br/>" +
+                 "Auto Check: " + ep.auto_reason;
+      if (ep.trigger_ch) {
+        html += " (<code>" + ep.trigger_ch + "</code>" + (ep.trigger_val != null ? (": " + ep.trigger_val) : "") + ")";
+      }
+      showTip(tooltipEl, rect.width, rect.height, e.clientX - rect.left, e.clientY - rect.top, html);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverIdx = -1;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("click", function (e) {
+      var idx = idxFromClientX(e.clientX);
+      if (idx >= 0 && onSelectEpoch) onSelectEpoch(idx);
+    });
+
+    canvas.style.cursor = "pointer";
+    bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (epList, durMin, selIdx, optMarkers) {
+        epochs = epList || [];
+        totalDurMin = Number(durMin) || 10.0;
+        if (optMarkers !== undefined) markers = optMarkers || [];
+        if (selIdx !== undefined) selectedIdx = selIdx;
+        scheduleDraw();
+      },
+      setSelected: function (selIdx) {
+        selectedIdx = selIdx;
+        scheduleDraw();
+      },
+      setTheme: function (t) {
+        theme = t;
+        scheduleDraw();
+      }
+    };
+  }
+
+  function createEpochWaveformChart(canvas, tooltipEl) {
+    var PAD = { L: 62, R: 16, T: 14, B: 28 };
+    var theme = "light";
+    var waveData = null;
+    var hoverX = null;
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!waveData || !waveData.channels || !waveData.channels.length) return;
+
+      var chs = waveData.channels;
+      var times = waveData.times_sec || [];
+      var nCh = chs.length;
+      var padL = PAD.L, padR = PAD.R, padT = PAD.T, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var plotH = Math.max(60, H - padT - padB);
+      var dur = Math.max(0.1, Number(waveData.ep_dur) || 4.0);
+      var rowH = plotH / nCh;
+
+      // Robust amplitude scale from median channel PTP so one outlier spike doesn't flatten normal channels
+      var ptps = chs.map(function (c) { return Number(c.ptp_uv) || 0; }).sort(function (a, b) { return a - b; });
+      var refPtp = ptps[Math.floor(ptps.length * 0.7)] || ptps[ptps.length - 1] || 80;
+      var halfScaleUv = Math.max(40, Math.min(250, refPtp * 0.65));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+
+      for (var ci = 0; ci < nCh; ci++) {
+        var ch = chs[ci];
+        var cy = padT + (ci + 0.5) * rowH;
+
+        ctx.strokeStyle = th.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, snapHalf(cy));
+        ctx.lineTo(padL + plotW, snapHalf(cy));
+        ctx.stroke();
+
+        var vals = ch.values_uv || [];
+        if (vals.length < 2) continue;
+        var strokeCol = ch.flagged ? th.art : (ch.type === "emg" ? th.steel : th.fg);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = ch.flagged ? 1.5 : 1.1;
+        ctx.beginPath();
+        for (var k = 0; k < vals.length; k++) {
+          var tFrac = times.length === vals.length ? (times[k] / dur) : (k / (vals.length - 1));
+          var px = padL + tFrac * plotW;
+          var normY = Math.max(-0.48, Math.min(0.48, (vals[k] / (2 * halfScaleUv))));
+          var py = cy - normY * rowH;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      if (hoverX !== null && hoverX >= padL && hoverX <= padL + plotW) {
+        ctx.strokeStyle = th.muted;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(snapHalf(hoverX), padT);
+        ctx.lineTo(snapHalf(hoverX), padT + plotH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+
+      // Channel labels
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (var li = 0; li < nCh; li++) {
+        var chL = chs[li];
+        ctx.fillStyle = chL.flagged ? th.art : (chL.type === "emg" ? th.steel : th.fg);
+        ctx.fillText(chL.name + (chL.flagged ? " !" : ""), padL - 7, padT + (li + 0.5) * rowH);
+      }
+
+      // Time axis
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      var nTicks = Math.min(8, Math.max(4, Math.round(dur)));
+      for (var ti = 0; ti <= nTicks; ti++) {
+        var tv = (ti / nTicks) * dur;
+        var tx = padL + (ti / nTicks) * plotW;
+        ctx.fillText(tv.toFixed(1) + "s", tx, padT + plotH + 5);
+      }
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!waveData || !waveData.channels || !waveData.channels.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      var plotW = Math.max(60, rect.width - PAD.L - PAD.R);
+      var plotH = Math.max(60, rect.height - PAD.T - PAD.B);
+      if (cx < PAD.L || cx > PAD.L + plotW || cy < PAD.T || cy > PAD.T + plotH) {
+        hoverX = null;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      hoverX = cx;
+      var chIdx = Math.max(0, Math.min(waveData.channels.length - 1, Math.floor(((cy - PAD.T) / plotH) * waveData.channels.length)));
+      var ch = waveData.channels[chIdx];
+      var tFrac = (cx - PAD.L) / plotW;
+      var sIdx = Math.max(0, Math.min(ch.values_uv.length - 1, Math.round(tFrac * (ch.values_uv.length - 1))));
+      var tSec = (tFrac * Number(waveData.ep_dur || 4)).toFixed(2);
+      var valUv = ch.values_uv[sIdx];
+      var html = "<strong>" + ch.name + "</strong> @ " + tSec + " s<br/>" +
+                 "Amp: <strong>" + Number(valUv).toFixed(1) + " µV</strong> · PTP: " + ch.ptp_uv + " µV";
+      if (ch.step_uv_ms != null) html += " · Max Step: " + ch.step_uv_ms + " µV/ms";
+      if (ch.flagged) html += "<br/><span style='color:#eb848e;'>Flagged: " + ch.flag_reason + "</span>";
+      showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverX = null;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newWave) {
+        waveData = newWave || null;
+        hoverX = null;
+        scheduleDraw();
+      },
+      setTheme: function (t) {
+        theme = t;
+        scheduleDraw();
+      }
+    };
+  }
+
+  function createTrajectoryChart(canvas, tooltipEl, opts) {
+    opts = opts || {};
+    var dualAxis = Boolean(opts.dualAxis);
+    var PAD = { L: 64, R: dualAxis ? 64 : 18, T: 28, B: 38 };
+    var theme = "light";
+    var data = null;
+    var visibleSeries = null;
+    var hoverBin = -1;
+    var rafId = null;
+
+    var LINE_PALETTES = {
+      light: ["#2b78c5", "#3d9964", "#0d9488", "#5e6775", "#c44d56", "#1b4f72"],
+      night: ["#6ea4de", "#68b08c", "#4fd1c5", "#a3b0c2", "#e06370", "#93c5fd"],
+      dark: ["#6a8eb3", "#558f6e", "#4b948e", "#848b96", "#ad6168", "#8fb3d9"]
+    };
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    var trajMarkerMgr = createTopMarkerManager({
+      canvas: canvas,
+      actionsEl: opts.actionsEl || null,
+      popoverEl: opts.popoverEl || null,
+      sharedState: opts.markerState || null,
+      showTimeInBadge: false,
+      onRedraw: scheduleDraw,
+      onChange: function () { if (opts.onMarkerChange) opts.onMarkerChange(); }
+    });
+
+    function getActiveKeys() {
+      if (!data) return [];
+      var dict = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
+      var keys = Object.keys(dict);
+      if (visibleSeries && visibleSeries.length && !dualAxis) {
+        keys = keys.filter(function (k) { return visibleSeries.indexOf(k) >= 0; });
+      }
+      return keys;
+    }
+
+    function computeBounds(arr) {
+      var mn = Infinity, mx = -Infinity;
+      for (var i = 0; i < arr.length; i++) {
+        var v = arr[i];
+        if (v != null && isFinite(v)) {
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+      }
+      if (!isFinite(mn) || !isFinite(mx)) return [0, 1];
+      if (mx <= mn) return [Math.max(0, mn - 0.5), mx + 0.5];
+      var pad = (mx - mn) * 0.10;
+      return [Math.max(0, mn - pad), mx + pad];
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!data || data.status !== "ok" || !data.bin_centers_min || !data.bin_centers_min.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No trajectory data available", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var dur = Math.max(0.25, Number(data.total_dur_min) || 10);
+      var xs = data.bin_centers_min;
+      var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
+
+      // Pre-place marker name badges on top of the graph with collision staggering
+      var markers = data.markers || [];
+      var mLayout = trajMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
+      var markerBadges = mLayout.badges;
+      var padT = mLayout.nRows > 0 ? (24 + mLayout.nRows * 17 + 4) : PAD.T;
+      var plotH = Math.max(60, H - padT - padB);
+
+      var keys = getActiveKeys();
+      var seriesMap = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
+      var pal = LINE_PALETTES[theme] || LINE_PALETTES.light;
+
+      var yB1, yB2;
+      if (dualAxis && keys.length >= 2) {
+        yB1 = computeBounds(seriesMap[keys[0]] || []);
+        yB2 = computeBounds(seriesMap[keys[1]] || []);
+      } else {
+        var combined = [];
+        keys.forEach(function (k) { combined = combined.concat(seriesMap[k] || []); });
+        yB1 = computeBounds(combined);
+        yB2 = yB1;
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+
+      // Subtle sleep stage background shading + thin stage strip at top
+      var stages = data.stages || [];
+      for (var si = 0; si < stages.length; si++) {
+        var st = stages[si];
+        var sx0 = toX(st.c_t0), sx1 = toX(st.c_t1);
+        ctx.fillStyle = STAGE_COLORS[st.stage] || STAGE_COLORS.UNS;
+        ctx.globalAlpha = 0.08;
+        ctx.fillRect(sx0, padT, Math.max(1, sx1 - sx0), plotH);
+        ctx.globalAlpha = 0.72;
+        ctx.fillRect(sx0, padT, Math.max(1, sx1 - sx0), 6);
+        ctx.globalAlpha = 1.0;
+      }
+
+      // Grid lines
+      var yStep = niceStep(yB1[1] - yB1[0], 5);
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var yv = Math.ceil(yB1[0] / yStep) * yStep; yv <= yB1[1] + 1e-6; yv += yStep) {
+        var gy = snapHalf(padT + plotH - ((yv - yB1[0]) / Math.max(1e-9, yB1[1] - yB1[0])) * plotH);
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + plotW, gy);
+      }
+      ctx.stroke();
+
+      // Event marker vertical dashed lines (visible markers only)
+      for (var mi = 0; mi < markerBadges.length; mi++) {
+        var mk = markerBadges[mi].mk;
+        var mx = toX(mk.time_min);
+        ctx.save();
+        ctx.strokeStyle = mk.is_exp ? th.sage : th.muted;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(mx, padT + 6);
+        ctx.lineTo(mx, padT + plotH);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Lines
+      for (var ki = 0; ki < keys.length; ki++) {
+        var kName = keys[ki];
+        var arr = seriesMap[kName] || [];
+        var yb = (dualAxis && ki === 1) ? yB2 : yB1;
+        var col = dualAxis ? (ki === 0 ? th.steel : th.sage) : pal[ki % pal.length];
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        var penDown = false;
+        for (var bi = 0; bi < xs.length; bi++) {
+          var val = arr[bi];
+          if (val == null || !isFinite(val)) {
+            penDown = false;
+            continue;
+          }
+          var px = toX(xs[bi]);
+          var py = padT + plotH - ((val - yb[0]) / Math.max(1e-9, yb[1] - yb[0])) * plotH;
+          if (!penDown) {
+            ctx.moveTo(px, py);
+            penDown = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        for (var bi2 = 0; bi2 < xs.length; bi2++) {
+          var v2 = arr[bi2];
+          if (v2 == null || !isFinite(v2)) continue;
+          var px2 = toX(xs[bi2]);
+          var py2 = padT + plotH - ((v2 - yb[0]) / Math.max(1e-9, yb[1] - yb[0])) * plotH;
+          ctx.beginPath();
+          ctx.arc(px2, py2, hoverBin === bi2 ? 4.2 : 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (hoverBin >= 0 && hoverBin < xs.length) {
+        var hx = snapHalf(toX(xs[hoverBin]));
+        ctx.strokeStyle = th.muted;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, padT);
+        ctx.lineTo(hx, padT + plotH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.restore();
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+
+      // Legend along top
+      var lx = padL;
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      for (var li = 0; li < keys.length; li++) {
+        var colL = dualAxis ? (li === 0 ? th.steel : th.sage) : pal[li % pal.length];
+        ctx.fillStyle = colL;
+        ctx.fillRect(lx, 10, 12, 3);
+        ctx.fillStyle = th.fg;
+        ctx.fillText(keys[li], lx + 16, 11.5);
+        lx += 24 + ctx.measureText(keys[li]).width;
+      }
+
+      // Marker name badges on top of each dashed line
+      trajMarkerMgr.drawBadges(ctx, th, markerBadges, padT, 24, false, markers);
+
+      // Y ticks (left)
+      ctx.fillStyle = dualAxis ? th.steel : th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (var yv2 = Math.ceil(yB1[0] / yStep) * yStep; yv2 <= yB1[1] + 1e-6; yv2 += yStep) {
+        var gy2 = padT + plotH - ((yv2 - yB1[0]) / Math.max(1e-9, yB1[1] - yB1[0])) * plotH;
+        ctx.fillText(Number(yv2.toFixed(1)).toString(), padL - 6, gy2);
+      }
+
+      // Left Y-axis metric label
+      var leftYMetric = dualAxis
+        ? ((keys[0] || "SWA/Beta") + " Ratio")
+        : (data.unit === "%" ? "Relative Power (%)" : ("Absolute Power (" + (data.unit || "µV²") + ")"));
+      ctx.save();
+      ctx.fillStyle = dualAxis ? th.steel : th.fg;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.translate(14, padT + plotH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(leftYMetric, 0, 0);
+      ctx.restore();
+
+      // Y ticks & metric label (right if dualAxis)
+      if (dualAxis && keys.length >= 2) {
+        var yStep2 = niceStep(yB2[1] - yB2[0], 5);
+        ctx.fillStyle = th.sage;
+        ctx.font = "500 10px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (var yv3 = Math.ceil(yB2[0] / yStep2) * yStep2; yv3 <= yB2[1] + 1e-6; yv3 += yStep2) {
+          var gy3 = padT + plotH - ((yv3 - yB2[0]) / Math.max(1e-9, yB2[1] - yB2[0])) * plotH;
+          ctx.fillText(Number(yv3.toFixed(2)).toString(), padL + plotW + 6, gy3);
+        }
+        ctx.save();
+        ctx.fillStyle = th.sage;
+        ctx.font = "600 10.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.translate(W - 12, padT + plotH / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText((keys[1] || "Alpha/Theta") + " Ratio", 0, 0);
+        ctx.restore();
+      }
+
+      // X ticks
+      var stepM = dur <= 15 ? 2 : niceStep(dur, 6);
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var tm = -Math.floor(dur / stepM) * stepM; tm <= 0.001; tm += stepM) {
+        var pxT = toX(tm);
+        ctx.fillText(Number(tm.toFixed(1)).toString(), pxT, padT + plotH + 5);
+      }
+      ctx.fillStyle = th.fg;
+      ctx.font = "600 11px sans-serif";
+      ctx.fillText("Time Relative to Awakening (Minutes)", padL + plotW / 2, H - 13);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!data || data.status !== "ok" || !data.bin_centers_min || !data.bin_centers_min.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      if (trajMarkerMgr.handleMouseMove(cx, cy)) {
+        hoverBin = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      canvas.style.cursor = "default";
+      var plotW = Math.max(60, rect.width - PAD.L - PAD.R);
+      if (cx < PAD.L || cx > PAD.L + plotW) {
+        hoverBin = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var dur = Math.max(0.25, Number(data.total_dur_min) || 10);
+      var mTarget = -dur + ((cx - PAD.L) / plotW) * dur;
+      var xs = data.bin_centers_min;
+      var best = 0, bestD = Infinity;
+      for (var i = 0; i < xs.length; i++) {
+        var d = Math.abs(xs[i] - mTarget);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      hoverBin = best;
+      var keys = getActiveKeys();
+      var seriesMap = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
+      var html = "<strong>Center: " + xs[best].toFixed(2) + " min</strong>";
+      keys.forEach(function (k) {
+        var val = (seriesMap[k] || [])[best];
+        html += "<br/>" + k + ": <strong>" + (val != null ? Number(val).toFixed(3) : "—") + (dualAxis ? "" : (" " + (data.unit || ""))) + "</strong>";
+      });
+      showTip(tooltipEl, rect.width, rect.height, cx, e.clientY - rect.top, html);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverBin = -1;
+      hideTip(tooltipEl);
+      trajMarkerMgr.handleMouseLeave();
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newData, visList) {
+        if (newData && newData.status === "ok") {
+          trajMarkerMgr.syncContext((newData.recording_label || "") + "|" + (newData.awakening_num || 0) + "|" + (newData.total_dur_min || 0));
+        }
+        data = newData || null;
+        if (visList !== undefined) visibleSeries = visList;
+        hoverBin = -1;
+        scheduleDraw();
+      },
+      redraw: scheduleDraw,
+      resetMarkers: function () { trajMarkerMgr.reset(); },
+      hasMarkerEdits: function () { return trajMarkerMgr.hasEdits(); },
+      setVisibleSeries: function (visList) {
+        visibleSeries = visList;
+        scheduleDraw();
+      },
+      setTheme: function (t) {
+        theme = t;
+        scheduleDraw();
+      }
+    };
+  }
+
+  function createMicroTimelineChart(canvas, tooltipEl, opts) {
+    opts = opts || {};
+    var PAD = { L: 56, R: 14, T: 14, B: 30 };
+    var theme = "light";
+    var data = null;
+    var hitBoxes = [];
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    var microMarkerMgr = createTopMarkerManager({
+      canvas: canvas,
+      actionsEl: opts.actionsEl || null,
+      popoverEl: opts.popoverEl || null,
+      showTimeInBadge: false,
+      onRedraw: scheduleDraw,
+      onChange: function () { if (opts.onMarkerChange) opts.onMarkerChange(); }
+    });
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      hitBoxes = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!data || data.status !== "ok" || !data.channels || !data.channels.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No micro-architecture events available", W / 2, H / 2);
+        return;
+      }
+
+      var chs = data.channels;
+      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var dur = Math.max(0.25, Number(data.total_dur_min) || 10);
+      var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
+      var markers = data.markers || [];
+      var mLayout = microMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
+      var markerBadges = mLayout.badges;
+      var padT = mLayout.nRows > 0 ? (10 + mLayout.nRows * 17 + 4) : PAD.T;
+      var plotH = Math.max(60, H - padT - padB);
+      var rowH = plotH / chs.length;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+
+      // Rejected intervals shading
+      var arts = data.rejected_intervals || [];
+      ctx.fillStyle = th.art;
+      ctx.globalAlpha = 0.14;
+      for (var ai = 0; ai < arts.length; ai++) {
+        var ax0 = toX(arts[ai][0]), ax1 = toX(arts[ai][1]);
+        ctx.fillRect(ax0, padT, Math.max(1.5, ax1 - ax0), plotH);
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Channel lane dividers
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      for (var ci = 0; ci < chs.length; ci++) {
+        var yTop = padT + ci * rowH;
+        if (ci > 0) {
+          ctx.beginPath();
+          ctx.moveTo(padL, snapHalf(yTop));
+          ctx.lineTo(padL + plotW, snapHalf(yTop));
+          ctx.stroke();
+        }
+      }
+
+      // Draw Slow Oscillations (bottom half of each channel lane, sage)
+      var swEvents = data.sw_events || [];
+      ctx.fillStyle = th.sage;
+      for (var wi = 0; wi < swEvents.length; wi++) {
+        var sw = swEvents[wi];
+        var chI = chs.indexOf(sw.channel);
+        if (chI < 0) continue;
+        var sx0 = toX(sw.t0_min), sx1 = toX(sw.t1_min);
+        var swW = Math.max(3, sx1 - sx0);
+        var sy0 = padT + chI * rowH + rowH * 0.52;
+        var syH = Math.max(4, rowH * 0.36);
+        ctx.fillRect(sx0, sy0, swW, syH);
+        hitBoxes.push({ kind: "Slow Oscillation", ev: sw, x0: sx0 - 2, x1: sx0 + swW + 2, y0: sy0 - 2, y1: sy0 + syH + 2 });
+      }
+
+      // Draw Spindles (top half of each channel lane, steel-blue)
+      var spEvents = data.spindle_events || [];
+      ctx.fillStyle = th.steel;
+      for (var pi = 0; pi < spEvents.length; pi++) {
+        var sp = spEvents[pi];
+        var chI2 = chs.indexOf(sp.channel);
+        if (chI2 < 0) continue;
+        var px0 = toX(sp.t0_min), px1 = toX(sp.t1_min);
+        var spW = Math.max(3, px1 - px0);
+        var py0 = padT + chI2 * rowH + rowH * 0.12;
+        var pyH = Math.max(4, rowH * 0.36);
+        ctx.fillRect(px0, py0, spW, pyH);
+        hitBoxes.push({ kind: "Spindle", ev: sp, x0: px0 - 2, x1: px0 + spW + 2, y0: py0 - 2, y1: py0 + pyH + 2 });
+      }
+
+      // Markers (visible markers only)
+      for (var mi = 0; mi < markerBadges.length; mi++) {
+        var mk = markerBadges[mi].mk;
+        var mx = toX(mk.time_min);
+        ctx.save();
+        ctx.strokeStyle = mk.is_exp ? th.sage : th.muted;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(mx, padT);
+        ctx.lineTo(mx, padT + plotH);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+
+      microMarkerMgr.drawBadges(ctx, th, markerBadges, padT, 8, false, markers);
+
+      ctx.fillStyle = th.fg;
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (var li = 0; li < chs.length; li++) {
+        ctx.fillText(chs[li], padL - 7, padT + (li + 0.5) * rowH);
+      }
+
+      var stepM = dur <= 15 ? 2 : niceStep(dur, 6);
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var tm = -Math.floor(dur / stepM) * stepM; tm <= 0.001; tm += stepM) {
+        ctx.fillText(Number(tm.toFixed(1)).toString(), toX(tm), padT + plotH + 5);
+      }
+      ctx.fillStyle = th.fg;
+      ctx.font = "600 11px sans-serif";
+      ctx.fillText("Time Relative to Awakening (Minutes)", padL + plotW / 2, H - 12);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      if (microMarkerMgr.handleMouseMove(cx, cy)) {
+        hideTip(tooltipEl);
+        return;
+      }
+      canvas.style.cursor = "default";
+      if (!hitBoxes.length) return;
+      var hit = null;
+      for (var i = hitBoxes.length - 1; i >= 0; i--) {
+        var b = hitBoxes[i];
+        if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) {
+          hit = b;
+          break;
+        }
+      }
+      if (!hit) {
+        hideTip(tooltipEl);
+        return;
+      }
+      var ev = hit.ev;
+      var html = "<strong>" + hit.kind + " (" + ev.channel + ")</strong><br/>" +
+                 ev.t0_min.toFixed(2) + " → " + ev.t1_min.toFixed(2) + " min<br/>";
+      if (hit.kind === "Spindle") {
+        html += "Freq: " + ev.freq_hz + " Hz · Amp: " + ev.amp_uv + " µV · Dur: " + ev.dur_s + " s";
+      } else {
+        html += "PTP: " + ev.ptp_uv + " µV · Freq: " + ev.freq_hz + " Hz · Slope: " + ev.slope + " µV/s";
+      }
+      showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hideTip(tooltipEl);
+      microMarkerMgr.handleMouseLeave();
+    });
+    bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newData) {
+        if (newData && newData.status === "ok") {
+          microMarkerMgr.syncContext((newData.recording_label || "") + "|" + (newData.awakening_num || 0) + "|" + (newData.total_dur_min || 0));
+        }
+        data = newData || null;
+        scheduleDraw();
+      },
+      resetMarkers: function () { microMarkerMgr.reset(); },
+      hasMarkerEdits: function () { return microMarkerMgr.hasEdits(); },
+      setTheme: function (t) {
+        theme = t;
+        scheduleDraw();
+      }
+    };
+  }
+
+  function createDivergingBarChart(canvas, tooltipEl) {
+    var PAD = { L: 138, R: 46, T: 16, B: 28 };
+    var theme = "light";
+    var items = [];
+    var axisLabel = "Log Index";
+    var hoverIdx = -1;
+    var rowBoxes = [];
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      rowBoxes = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!items.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No matching channel pairs / regions", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padT = PAD.T, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var plotH = Math.max(50, H - padT - padB);
+      var maxAbs = 0.2;
+      items.forEach(function (it) {
+        if (it.value != null && isFinite(it.value)) {
+          maxAbs = Math.max(maxAbs, Math.abs(it.value) * 1.18);
+        }
+      });
+      var zeroX = padL + plotW * 0.5;
+      var toX = function (v) { return zeroX + (v / maxAbs) * (plotW * 0.5); };
+
+      // Zero center line
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(snapHalf(zeroX), padT);
+      ctx.lineTo(snapHalf(zeroX), padT + plotH);
+      ctx.stroke();
+
+      var n = items.length;
+      var rowH = plotH / n;
+      var barH = Math.max(12, Math.min(28, rowH * 0.62));
+
+      for (var i = 0; i < n; i++) {
+        var it = items[i];
+        var cy = padT + (i + 0.5) * rowH;
+        rowBoxes.push({ idx: i, y0: padT + i * rowH, y1: padT + (i + 1) * rowH });
+
+        ctx.fillStyle = (hoverIdx === i) ? th.fg : th.muted;
+        ctx.font = "700 11px sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(it.label, padL - 8, cy);
+
+        if (it.value == null || !isFinite(it.value)) continue;
+        var vx = toX(it.value);
+        var bx = Math.min(zeroX, vx);
+        var bw = Math.max(2, Math.abs(vx - zeroX));
+        var isPos = it.value >= 0;
+        ctx.fillStyle = isPos ? th.sageFill : th.steelFill;
+        ctx.strokeStyle = isPos ? th.sage : th.steel;
+        ctx.lineWidth = (hoverIdx === i) ? 2 : 1.2;
+        ctx.fillRect(bx, cy - barH / 2, bw, barH);
+        ctx.strokeRect(bx, cy - barH / 2, bw, barH);
+
+        ctx.fillStyle = isPos ? th.sage : th.steel;
+        ctx.font = "700 10.5px sans-serif";
+        ctx.textAlign = isPos ? "left" : "right";
+        ctx.fillText((it.value >= 0 ? "+" : "") + it.value.toFixed(3), isPos ? (vx + 5) : (vx - 5), cy);
+      }
+
+      ctx.fillStyle = th.muted;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(axisLabel, padL + plotW / 2, padT + plotH + 6);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!rowBoxes.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      var hit = -1;
+      for (var i = 0; i < rowBoxes.length; i++) {
+        if (cy >= rowBoxes[i].y0 && cy <= rowBoxes[i].y1) { hit = i; break; }
+      }
+      hoverIdx = hit;
+      if (hit < 0) {
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var it = items[hit];
+      var html = "<strong>" + it.label + "</strong><br/>" +
+                 axisLabel + ": <strong>" + (it.value != null ? ((it.value >= 0 ? "+" : "") + it.value.toFixed(4)) : "—") + "</strong>";
+      if (it.sub) html += "<br/>" + it.sub;
+      showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverIdx = -1;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newItems, labelTxt) {
+        items = newItems || [];
+        if (labelTxt) axisLabel = labelTxt;
+        hoverIdx = -1;
         scheduleDraw();
       },
       setTheme: function (t) {
@@ -2422,6 +3881,11 @@
     createTopomapStrip: createTopomapStrip,
     createTopoTimeline: createTopoTimeline,
     createSpectrogramChart: createSpectrogramChart,
+    createEpochStripChart: createEpochStripChart,
+    createEpochWaveformChart: createEpochWaveformChart,
+    createTrajectoryChart: createTrajectoryChart,
+    createMicroTimelineChart: createMicroTimelineChart,
+    createDivergingBarChart: createDivergingBarChart,
     exportPng: exportPng
   };
 })();

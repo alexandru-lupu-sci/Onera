@@ -25,7 +25,10 @@ from scripts.update_onera import (
     check_for_update,
     download_and_apply_update,
     find_uv_executable,
+    list_local_backups,
+    list_published_releases,
     read_local_version,
+    restore_from_backup,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -288,6 +291,12 @@ class HubManager:
             "message": "",
             "error": None,
         }
+        self._releases_state: dict[str, Any] = {
+            "status": "idle",  # idle | loading | ok | no_releases | offline
+            "releases": [],
+            "latest_version": None,
+            "error": None,
+        }
         self._update_lock = threading.Lock()
 
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
@@ -356,6 +365,20 @@ class HubManager:
         self._broadcast_state()
         return {"theme": cleaned}
 
+    def _get_backups_payload(self) -> list[dict[str, Any]]:
+        backups: list[dict[str, Any]] = []
+        for entry in list_local_backups(self.repo_root):
+            backups.append(
+                {
+                    "filename": entry["filename"],
+                    "version": entry["version"],
+                    "created_at": entry["created_at"],
+                    "created_label": entry["created_label"],
+                    "size_bytes": entry["size_bytes"],
+                }
+            )
+        return backups
+
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             apps_payload = []
@@ -374,6 +397,8 @@ class HubManager:
                         "error": inst.error,
                     }
                 )
+            releases_copy = dict(self._releases_state)
+            releases_copy["releases"] = list(self._releases_state.get("releases") or [])
             return {
                 "version": read_local_version(self.repo_root),
                 "theme": self._theme,
@@ -383,6 +408,8 @@ class HubManager:
                 "apps": apps_payload,
                 "update_check": dict(self._update_check),
                 "update_job": dict(self._update_job),
+                "backups": self._get_backups_payload(),
+                "releases_state": releases_copy,
             }
 
     def subscribe(self) -> queue.Queue[str]:
@@ -781,7 +808,67 @@ class HubManager:
     def trigger_update_check_async(self) -> None:
         threading.Thread(target=self.check_updates_now, daemon=True).start()
 
-    def start_update(self, force: bool = False, branch: str = "") -> dict[str, Any]:
+    def fetch_releases_now(self) -> dict[str, Any]:
+        with self._lock:
+            self._releases_state["status"] = "loading"
+            self._releases_state["error"] = None
+        self._broadcast_state()
+
+        result = list_published_releases(self.repo_root, timeout=6.0)
+        with self._lock:
+            self._releases_state = {
+                "status": result.get("status", "offline"),
+                "releases": list(result.get("releases") or []),
+                "latest_version": result.get("latest_version"),
+                "error": result.get("error"),
+            }
+            payload = {
+                **self._releases_state,
+                "current_version": result.get("current_version") or read_local_version(self.repo_root),
+                "backups": self._get_backups_payload(),
+            }
+        self._broadcast_state()
+        return payload
+
+    def trigger_releases_fetch_async(self) -> None:
+        threading.Thread(target=self.fetch_releases_now, daemon=True).start()
+
+    def start_update(self, force: bool = False, branch: str = "", version: str = "") -> dict[str, Any]:
+        if not self._update_lock.acquire(blocking=False):
+            return {"started": False, "message": "An update is already in progress."}
+
+        clean_version = str(version or "").strip()
+        initial_msg = (
+            f"Preparing to install {clean_version}..." if clean_version else "Preparing update..."
+        )
+        with self._lock:
+            self._update_job = {
+                "status": "running",
+                "progress": 5,
+                "message": initial_msg,
+                "error": None,
+            }
+        self._broadcast_state()
+        threading.Thread(
+            target=self._run_update_worker,
+            args=(bool(force), str(branch or ""), clean_version),
+            daemon=True,
+        ).start()
+        return {"started": True}
+
+    def start_restore_backup(self, filename: str = "") -> dict[str, Any]:
+        backups = list_local_backups(self.repo_root)
+        if not backups:
+            return {"started": False, "message": "No local backup is available."}
+
+        clean_name = str(filename or "").strip()
+        if clean_name:
+            target = next((b for b in backups if b["filename"] == clean_name), None)
+            if target is None:
+                return {"started": False, "message": "Selected backup was not found."}
+        else:
+            target = backups[0]
+
         if not self._update_lock.acquire(blocking=False):
             return {"started": False, "message": "An update is already in progress."}
 
@@ -789,13 +876,13 @@ class HubManager:
             self._update_job = {
                 "status": "running",
                 "progress": 5,
-                "message": "Preparing update...",
+                "message": f"Preparing to revert to v{target['version']}...",
                 "error": None,
             }
         self._broadcast_state()
         threading.Thread(
-            target=self._run_update_worker,
-            args=(bool(force), str(branch or "")),
+            target=self._run_restore_worker,
+            args=(Path(target["path"]),),
             daemon=True,
         ).start()
         return {"started": True}
@@ -810,7 +897,7 @@ class HubManager:
             }
         self._broadcast_state()
 
-    def _run_update_worker(self, force: bool, branch: str) -> None:
+    def _run_update_worker(self, force: bool, branch: str, version: str = "") -> None:
         try:
             self._set_update_progress(10, "Closing running Onera apps...")
             self.stop_all_apps()
@@ -821,6 +908,7 @@ class HubManager:
             result = download_and_apply_update(
                 project_dir=self.repo_root,
                 branch=branch,
+                version=version,
                 force=force,
                 progress_cb=_on_prog,
             )
@@ -835,16 +923,53 @@ class HubManager:
             self._set_update_progress(94, "Scheduling clean restart...")
             self._spawn_relaunch_helper(need_sync=need_sync)
 
+            verb = "Switched to" if version.strip() else "Updated to"
             if need_sync:
-                msg = f"Updated to v{new_ver} — Syncing libraries & restarting Onera..."
+                msg = f"{verb} v{new_ver} — Syncing libraries & restarting Onera..."
             else:
-                msg = f"Updated to v{new_ver} — Restarting Onera..."
+                msg = f"{verb} v{new_ver} — Restarting Onera..."
             self._set_update_progress(100, msg, status="restarting")
 
             time.sleep(1.4)
             self._request_hub_exit()
         except Exception as exc:
             self._set_update_progress(0, "Update could not be completed.", status="error", error=str(exc))
+        finally:
+            try:
+                self._update_lock.release()
+            except RuntimeError:
+                pass
+
+    def _run_restore_worker(self, backup_path: Path) -> None:
+        try:
+            self._set_update_progress(10, "Closing running Onera apps...")
+            self.stop_all_apps()
+
+            def _on_prog(frac: float, msg: str) -> None:
+                self._set_update_progress(int(round(frac * 100)), msg)
+
+            result = restore_from_backup(
+                backup_path=backup_path,
+                project_dir=self.repo_root,
+                create_safety_backup=True,
+                progress_cb=_on_prog,
+            )
+
+            new_ver = result.get("new_version", "")
+            need_sync = bool(result.get("deps_changed"))
+            self._set_update_progress(94, "Scheduling clean restart...")
+            self._spawn_relaunch_helper(need_sync=need_sync)
+
+            if need_sync:
+                msg = f"Reverted to v{new_ver} — Syncing libraries & restarting Onera..."
+            else:
+                msg = f"Reverted to v{new_ver} — Restarting Onera..."
+            self._set_update_progress(100, msg, status="restarting")
+
+            time.sleep(1.4)
+            self._request_hub_exit()
+        except Exception as exc:
+            self._set_update_progress(0, "Restore could not be completed.", status="error", error=str(exc))
         finally:
             try:
                 self._update_lock.release()

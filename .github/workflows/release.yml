@@ -35,6 +35,7 @@ jobs:
             --exclude='.pytest_cache/' \
             --exclude='.onera_sessions/' \
             --exclude='.onera_prefs.json' \
+            --exclude='.onera_backups/' \
             --exclude='demo_data/' \
             --exclude='GEMINI.md' \
             --exclude='*.log' \

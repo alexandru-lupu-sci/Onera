@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -248,6 +248,7 @@ class HypnoMarkersRequest(BaseModel):
 class PreprocessRequest(BaseModel):
     ref_channels: list[str] = []
     bad_channels: list[str] = []
+    interp_channels: list[str] = []
     l_freq: float | None = 0.3
     h_freq: float | None = 45.0
     notch_freq: float | None = 50.0
@@ -271,6 +272,30 @@ class SpectralComputeRequest(BaseModel):
     psd_agg: str
 
 
+class EpochOverrideRequest(BaseModel):
+    ep_idx: int | None = None
+    action: str = "auto"
+
+
+class AperiodicRequest(BaseModel):
+    fmin: float = 1.0
+    fmax: float = 40.0
+
+
+class TrajectoryRequest(BaseModel):
+    bin_sec: float = 60.0
+    channels: list[str] = []
+
+
+class MicroRequest(BaseModel):
+    sp_fmin: float = 12.0
+    sp_fmax: float = 15.0
+
+
+class BatchStartRequest(BaseModel):
+    groups: list[str] | None = None
+
+
 class DynamicTopoRequest(BaseModel):
     sub_win_sec: float = 30.0
     scale_mode: str = "Fixed Scale"
@@ -290,6 +315,29 @@ class SpectrogramRequest(BaseModel):
 class ExportCsvRequest(BaseModel):
     table: str = "master"
     fmt: str = "csv"
+    save_dir: str = "."
+    filename: str = ""
+    groups: list[str] | None = None
+
+
+class StudyRunRequest(BaseModel):
+    recording_keys: list[str] = []
+    min_clean_pct: float = 20.0
+    min_clean_epochs: int = 3
+
+
+class StudyDrilldownRequest(BaseModel):
+    recording_key: str
+    segment_idx: int | None = None
+
+
+class StudyResetRequest(BaseModel):
+    recording_key: str | None = None
+
+
+class StudyExportRequest(BaseModel):
+    fmt: str = "xlsx"
+    sheets: list[str] | None = None
     save_dir: str = "."
     filename: str = ""
 
@@ -404,11 +452,11 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
                 payload = json.dumps({"status": "error", "error": f"Unknown job: {job_id}"})
                 yield f"data: {payload}\n\n"
                 return
-            sig = (job.get("status"), job.get("pct"), job.get("subtitle"), job.get("error"))
+            sig = (job.get("status"), job.get("pct"), job.get("subtitle"), job.get("error"), job.get("completed_count"))
             if sig != last_sig:
                 last_sig = sig
                 yield f"data: {json.dumps(job)}\n\n"
-            if job.get("status") in ("done", "error"):
+            if job.get("status") in ("done", "error", "cancelled"):
                 return
             await asyncio.sleep(0.1)
 
@@ -467,6 +515,54 @@ def compute_spectral(req: SpectralComputeRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/artifacts/epoch/{ep_idx}")
+def get_epoch_waveform(ep_idx: int) -> dict[str, Any]:
+    try:
+        return manager.get_epoch_waveform(ep_idx)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/artifacts/override")
+def override_artifact_epoch(req: EpochOverrideRequest) -> dict[str, Any]:
+    try:
+        return manager.set_epoch_override(req.ep_idx, req.action)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/spectral/aperiodic")
+def compute_aperiodic(req: AperiodicRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_aperiodic(req.fmin, req.fmax)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/trajectory/compute")
+def compute_trajectory(req: TrajectoryRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_trajectory(req.bin_sec, req.channels)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/micro/compute")
+def compute_micro(req: MicroRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_micro(req.sp_fmin, req.sp_fmax)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/asymmetry/compute")
+def compute_asymmetry() -> dict[str, Any]:
+    try:
+        return manager.compute_asymmetry()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/topomap/whole")
 def get_whole_topomap(theme: str = Query("light")) -> dict[str, Any]:
     try:
@@ -499,9 +595,10 @@ def compute_spectrogram(req: SpectrogramRequest) -> dict[str, Any]:
 
 
 @app.post("/api/batch/start")
-def start_batch() -> dict[str, str]:
+def start_batch(req: BatchStartRequest | None = Body(default=None)) -> dict[str, str]:
     try:
-        job_id = manager.start_batch_job()
+        groups = req.groups if req is not None else None
+        job_id = manager.start_batch_job(groups=groups)
         return {"job_id": job_id}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -523,7 +620,13 @@ def get_batch_result() -> dict[str, Any]:
 @app.post("/api/export/download")
 def export_download(req: ExportCsvRequest) -> Response:
     try:
-        res = manager.export_table(req.table, fmt=req.fmt, save_dir=None, filename=req.filename or None)
+        res = manager.export_table(
+            req.table,
+            fmt=req.fmt,
+            save_dir=None,
+            filename=req.filename or None,
+            groups=req.groups,
+        )
         assert isinstance(res, tuple)
         raw_bytes, fname, media_type = res
         safe_name = str(fname).replace('"', "")
@@ -539,7 +642,115 @@ def export_download(req: ExportCsvRequest) -> Response:
 @app.post("/api/export/save")
 def export_save(req: ExportCsvRequest) -> dict[str, Any]:
     try:
-        res = manager.export_table(req.table, fmt=req.fmt, save_dir=req.save_dir, filename=req.filename or None)
+        res = manager.export_table(
+            req.table,
+            fmt=req.fmt,
+            save_dir=req.save_dir,
+            filename=req.filename or None,
+            groups=req.groups,
+        )
+        assert isinstance(res, dict)
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/study/catalog")
+def get_study_catalog() -> dict[str, Any]:
+    try:
+        return manager.get_study_catalog()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/run")
+def start_study_run(req: StudyRunRequest) -> dict[str, str]:
+    try:
+        job_id = manager.start_study_batch_job(
+            recording_keys=req.recording_keys,
+            min_clean_pct=req.min_clean_pct,
+            min_clean_epochs=req.min_clean_epochs,
+        )
+        return {"job_id": job_id}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/cancel")
+def cancel_study_run() -> dict[str, Any]:
+    return manager.cancel_study_batch_job()
+
+
+@app.get("/api/study/progress/{job_id}")
+async def stream_study_progress(job_id: str) -> StreamingResponse:
+    return _stream_job_progress(job_id)
+
+
+@app.get("/api/study/result")
+def get_study_result() -> dict[str, Any]:
+    try:
+        return manager.get_study_result()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/drilldown/enter")
+def enter_study_drilldown(req: StudyDrilldownRequest) -> dict[str, Any]:
+    try:
+        return manager.enter_study_drilldown(req.recording_key, req.segment_idx)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/drilldown/commit")
+def commit_study_drilldown() -> dict[str, Any]:
+    try:
+        return manager.commit_study_drilldown()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/drilldown/reset")
+def reset_study_drilldown(req: StudyResetRequest | None = Body(default=None)) -> dict[str, Any]:
+    try:
+        rk = req.recording_key if req is not None else None
+        return manager.reset_study_drilldown(rk)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/export/download")
+def study_export_download(req: StudyExportRequest) -> Response:
+    try:
+        res = manager.export_study_master(
+            fmt=req.fmt,
+            sheets=req.sheets,
+            save_dir=None,
+            filename=req.filename or None,
+        )
+        assert isinstance(res, tuple)
+        raw_bytes, fname, media_type = res
+        safe_name = str(fname).replace('"', "")
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/export/save")
+def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
+    try:
+        res = manager.export_study_master(
+            fmt=req.fmt,
+            sheets=req.sheets,
+            save_dir=req.save_dir,
+            filename=req.filename or None,
+        )
         assert isinstance(res, dict)
         return res
     except Exception as exc:

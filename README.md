@@ -34,7 +34,9 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
    - **Hypnograms:** Edit displayed markers, exportable image as PNG.
    - **Time-Frequency Spectrograms**: Choose which electrodes (incl. mean across electrodes), STFT window size, max displayed frequency and colormaps. Exportable as PNG.
    - **Night Macro-Architecture Data:** Total sleep time, Time in bed, Sleep efficiency, Fragmentation index, Time to first sleep epoch, % of each sleep stage across night...
-   - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical EEG (SWA, Spindles) or Classic EEG frequency bands. Table and image exportable.
+   - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical EEG (SWA, Spindles) or Classic EEG frequency bands. **Aperiodic 1/f Decomposition**. Table and image exportable.
+   - **Time-Course Trajectory:** Bandpower Evolution, Arousal & Depth Ratios.
+   - **Hemispheric Asymmetry & Anterior-Posterior Gradients**
    - **Scalp Topography (Topomaps):** 
      - Mean topomap of the entire selected window
      - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparaison**.

@@ -8,6 +8,7 @@ import csv
 import datetime
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import mne
 from mne.viz.topomap import _GridData, _get_pos_outlines
 import numpy as np
 import pandas as pd
+from scipy import optimize as scipy_optimize
 from scipy import signal as scipy_signal
 import yasa
 
@@ -1971,6 +1973,34 @@ def compute_stft_spectrogram(
     })
 
 
+def parse_participant_and_night(recording_key: str, label: str = "") -> tuple[str, str]:
+    """Derive (Participant, Night / Condition) cleanly from BIDS paths or filename tokens."""
+    combined = f"{recording_key}/{label}".replace("\\", "/")
+    sub_m = re.search(r"\bsub-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    ses_m = re.search(r"\bses-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    task_m = re.search(r"\btask-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    if sub_m:
+        participant = f"sub-{sub_m.group(1)}"
+        parts: list[str] = []
+        if ses_m:
+            parts.append(f"ses-{ses_m.group(1)}")
+        if task_m:
+            parts.append(f"task-{task_m.group(1)}")
+        night = " · ".join(parts) if parts else "Session 1"
+        return participant, night
+
+    stem = Path(str(label or recording_key or "Recording").replace("\\", "/")).stem
+    if stem.lower().endswith(".onera"):
+        stem = stem[:-6]
+    tokens = [t for t in re.split(r"[_\-\s]+", stem) if t]
+    drop_tail = {"scored", "scoring", "events", "annotations", "hypnogram", "eeg", "psg", "markers"}
+    while len(tokens) > 1 and tokens[-1].lower() in drop_tail:
+        tokens.pop()
+    if len(tokens) >= 2:
+        return tokens[0], " ".join(tokens[1:])
+    return (stem or str(recording_key) or "Recording"), "—"
+
+
 def _xl_col_name(idx: int) -> str:
     """Convert zero-based column index to Excel column letters (0 -> A, 26 -> AA)."""
     name = ""
@@ -1981,18 +2011,22 @@ def _xl_col_name(idx: int) -> str:
     return name
 
 
-def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
-    """Build a standards-compliant OOXML .xlsx workbook in memory without external Excel dependencies."""
-    safe_sheet = re.sub(r"[\[\]:*?/\\]+", "_", str(sheet_name or "Onera"))[:31] or "Onera"
+def _build_worksheet_xml(df: pd.DataFrame, highlight_flagged: bool = False) -> str:
+    """Serialize a DataFrame into an OOXML worksheet XML string."""
     cols = [str(c) for c in df.columns]
     n_rows = len(df)
     n_cols = len(cols)
 
-    # Estimate readable column widths from headers and cell strings
+    flag_col_idx: int | None = None
+    if highlight_flagged:
+        for cand_col in ("QC_Flag", "Status"):
+            if cand_col in cols:
+                flag_col_idx = cols.index(cand_col)
+                break
+
     col_widths = [max(10, min(42, len(c) + 4)) for c in cols]
     row_xml_parts: list[str] = []
 
-    # Header row (style 1 = bold + light tint + bottom border)
     hdr_cells = []
     for ci, col_name in enumerate(cols):
         ref = f"{_xl_col_name(ci)}1"
@@ -2000,30 +2034,43 @@ def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
     row_xml_parts.append(f'<row r="1">{"".join(hdr_cells)}</row>')
 
     for ri, row_vals in enumerate(df.itertuples(index=False, name=None), start=2):
+        row_flagged = False
+        if flag_col_idx is not None and flag_col_idx < len(row_vals):
+            fval = str(row_vals[flag_col_idx] or "").strip().lower()
+            if fval.startswith(("flagged", "error", "fail")):
+                row_flagged = True
+        s_attr = ' s="2"' if row_flagged else ""
+
         cells_xml: list[str] = []
         for ci, val in enumerate(row_vals):
             ref = f"{_xl_col_name(ci)}{ri}"
             if val is None:
+                if row_flagged:
+                    cells_xml.append(f'<c r="{ref}"{s_attr}/>')
                 continue
             if isinstance(val, (bool, np.bool_)):
-                cells_xml.append(f'<c r="{ref}" t="b"><v>{1 if val else 0}</v></c>')
+                cells_xml.append(f'<c r="{ref}"{s_attr} t="b"><v>{1 if val else 0}</v></c>')
             elif isinstance(val, (int, np.integer)):
                 s_val = str(int(val))
                 col_widths[ci] = max(col_widths[ci], min(42, len(s_val) + 3))
-                cells_xml.append(f'<c r="{ref}"><v>{s_val}</v></c>')
+                cells_xml.append(f'<c r="{ref}"{s_attr}><v>{s_val}</v></c>')
             elif isinstance(val, (float, np.floating)):
                 f_val = float(val)
                 if not math.isfinite(f_val):
+                    if row_flagged:
+                        cells_xml.append(f'<c r="{ref}"{s_attr}/>')
                     continue
                 s_val = repr(round(f_val, 8))
                 col_widths[ci] = max(col_widths[ci], min(42, len(s_val) + 3))
-                cells_xml.append(f'<c r="{ref}"><v>{s_val}</v></c>')
+                cells_xml.append(f'<c r="{ref}"{s_attr}><v>{s_val}</v></c>')
             else:
                 if pd.isna(val):
+                    if row_flagged:
+                        cells_xml.append(f'<c r="{ref}"{s_attr}/>')
                     continue
                 s_val = str(val)
                 col_widths[ci] = max(col_widths[ci], min(42, len(s_val) + 3))
-                cells_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(s_val)}</t></is></c>')
+                cells_xml.append(f'<c r="{ref}"{s_attr} t="inlineStr"><is><t>{xml_escape(s_val)}</t></is></c>')
         row_xml_parts.append(f'<row r="{ri}">{"".join(cells_xml)}</row>')
 
     cols_xml = "".join(
@@ -2031,61 +2078,7 @@ def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
         for i, w in enumerate(col_widths)
     )
     dim_ref = f"A1:{_xl_col_name(max(0, n_cols - 1))}{max(1, n_rows + 1)}"
-
-    content_types = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-        '</Types>'
-    )
-    root_rels = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
-        '</Relationships>'
-    )
-    workbook_xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        f'<sheets><sheet name="{xml_escape(safe_sheet)}" sheetId="1" r:id="rId1"/></sheets>'
-        '</workbook>'
-    )
-    workbook_rels = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-        '</Relationships>'
-    )
-    styles_xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<fonts count="2">'
-        '<font><sz val="11"/><name val="Calibri"/></font>'
-        '<font><b/><sz val="11"/><color rgb="FF1E293B"/><name val="Calibri"/></font>'
-        '</fonts>'
-        '<fills count="3">'
-        '<fill><patternFill patternType="none"/></fill>'
-        '<fill><patternFill patternType="gray125"/></fill>'
-        '<fill><patternFill patternType="solid"><fgColor rgb="FFEEF2F7"/></patternFill></fill>'
-        '</fills>'
-        '<borders count="2">'
-        '<border><left/><right/><top/><bottom/><diagonal/></border>'
-        '<border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>'
-        '</borders>'
-        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-        '<cellXfs count="2">'
-        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
-        '</cellXfs>'
-        '</styleSheet>'
-    )
-    sheet_xml = (
+    return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f'<dimension ref="{dim_ref}"/>'
@@ -2098,6 +2091,111 @@ def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
         '</worksheet>'
     )
 
+
+def build_multisheet_xlsx_bytes(
+    sheets: list[tuple[str, pd.DataFrame]],
+    highlight_flagged: bool = False,
+) -> bytes:
+    """Build a multi-sheet OOXML .xlsx workbook in memory without external Excel dependencies."""
+    clean_sheets: list[tuple[str, pd.DataFrame]] = []
+    used_names: set[str] = set()
+    for raw_name, df in sheets:
+        if df is None:
+            continue
+        base = re.sub(r"[\[\]:*?/\\]+", "_", str(raw_name or "Onera")).strip() or "Onera"
+        cand = base[:31]
+        idx = 2
+        while cand.lower() in used_names:
+            sfx = f"_{idx}"
+            cand = f"{base[:31 - len(sfx)]}{sfx}"
+            idx += 1
+        used_names.add(cand.lower())
+        clean_sheets.append((cand, df))
+
+    if not clean_sheets:
+        clean_sheets = [("Onera", pd.DataFrame())]
+
+    override_parts = [
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+    ]
+    wb_sheets_xml: list[str] = []
+    wb_rels_xml: list[str] = []
+    sheet_xml_files: list[tuple[str, str]] = []
+
+    for idx, (s_name, s_df) in enumerate(clean_sheets, start=1):
+        part_rel = f"worksheets/sheet{idx}.xml"
+        override_parts.append(
+            f'<Override PartName="/xl/{part_rel}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        wb_sheets_xml.append(
+            f'<sheet name="{xml_escape(s_name)}" sheetId="{idx}" r:id="rId{idx}"/>'
+        )
+        wb_rels_xml.append(
+            f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{part_rel}"/>'
+        )
+        sheet_xml_files.append((f"xl/{part_rel}", _build_worksheet_xml(s_df, highlight_flagged=highlight_flagged)))
+
+    styles_rid = len(clean_sheets) + 1
+    wb_rels_xml.append(
+        f'<Relationship Id="rId{styles_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    )
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        f'{"".join(override_parts)}'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(wb_sheets_xml)}</sheets>'
+        '</workbook>'
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{"".join(wb_rels_xml)}'
+        '</Relationships>'
+    )
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="3">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FF1E293B"/><name val="Calibri"/></font>'
+        '<font><sz val="11"/><color rgb="FF8B1E28"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="4">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFEEF2F7"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFDE8EA"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="3">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>'
+        '<border><left/><right/><top/><bottom style="thin"><color rgb="FFE8B4B8"/></bottom><diagonal/></border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="3">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
+        '<xf numFmtId="0" fontId="2" fillId="3" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
+        '</cellXfs>'
+        '</styleSheet>'
+    )
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", content_types)
@@ -2105,8 +2203,14 @@ def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
         zf.writestr("xl/workbook.xml", workbook_xml)
         zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
         zf.writestr("xl/styles.xml", styles_xml)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        for part_path, xml_body in sheet_xml_files:
+            zf.writestr(part_path, xml_body)
     return buf.getvalue()
+
+
+def build_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Onera") -> bytes:
+    """Build a standards-compliant OOXML .xlsx workbook in memory without external Excel dependencies."""
+    return build_multisheet_xlsx_bytes([(sheet_name, df)])
 
 
 def build_topomap_interpolator(info_sub: mne.Info, res: int = 64) -> dict[str, Any]:
@@ -2638,3 +2742,909 @@ def compute_dynamic_topomap_data(
             "windows": windows_meta,
         },
     })
+
+
+def compute_epoch_details(
+    eeg_ptp: np.ndarray,
+    eeg_step: np.ndarray,
+    emg_ptp: np.ndarray,
+    eeg_names: list[str],
+    emg_names: list[str],
+    sfreq: float,
+    flat_uv: float,
+    ptp_uv: float,
+    step_uv_ms: float,
+    emg_uv: float,
+    ep_dur: float,
+    total_dur_min: float,
+    overrides: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate per-epoch artifact criteria, diagnose offending channels, and apply manual overrides."""
+    valid_auto, auto_rej_mask, _, _, _, _ = evaluate_artifact_masks(
+        eeg_ptp, eeg_step, emg_ptp, sfreq, flat_uv, ptp_uv, step_uv_ms, emg_uv
+    )
+    n_ep = int(auto_rej_mask.shape[0])
+    n_eeg = int(eeg_ptp.shape[1]) if eeg_ptp.ndim == 2 else 0
+    n_emg = int(emg_ptp.shape[1]) if emg_ptp.ndim == 2 else 0
+
+    flat_lim = float(flat_uv) * 1e-6
+    ptp_lim = float(ptp_uv) * 1e-6
+    step_scale = 1000.0 / max(1.0, float(sfreq))  # V/sample -> µV/ms via * 1e6 / (1000 / sf)
+    step_lim = float(step_uv_ms) * step_scale * 1e-6
+    emg_lim = float(emg_uv) * 1e-6
+
+    flat_m = (eeg_ptp < flat_lim) if (n_ep > 0 and n_eeg > 0) else np.zeros((n_ep, 0), dtype=bool)
+    ptp_m = (eeg_ptp > ptp_lim) if (n_ep > 0 and n_eeg > 0) else np.zeros((n_ep, 0), dtype=bool)
+    step_m = (eeg_step > step_lim) if (n_ep > 0 and n_eeg > 0) else np.zeros((n_ep, 0), dtype=bool)
+    emg_m = (emg_ptp > emg_lim) if (n_ep > 0 and n_emg > 0) else np.zeros((n_ep, 0), dtype=bool)
+
+    overrides_clean: dict[int, str] = {}
+    if overrides:
+        for k, v in overrides.items():
+            ki = int(k)
+            if 0 <= ki < n_ep and v in ("keep", "reject"):
+                overrides_clean[ki] = v
+
+    final_rej_mask = auto_rej_mask.copy()
+    r_flat = np.any(flat_m, axis=1) if n_eeg > 0 else np.zeros(n_ep, dtype=bool)
+    r_ptp = (~r_flat) & (np.any(ptp_m, axis=1) if n_eeg > 0 else np.zeros(n_ep, dtype=bool))
+    r_step = (~r_flat) & (~r_ptp) & (np.any(step_m, axis=1) if n_eeg > 0 else np.zeros(n_ep, dtype=bool))
+    r_emg = (~r_flat) & (~r_ptp) & (~r_step) & (np.any(emg_m, axis=1) if n_emg > 0 else np.zeros(n_ep, dtype=bool))
+
+    epoch_items: list[dict[str, Any]] = []
+    n_manual_keep = 0
+    n_manual_reject = 0
+
+    for ei in range(n_ep):
+        t0_min = ((ei * ep_dur) / 60.0) - total_dur_min
+        t1_min = (((ei + 1) * ep_dur) / 60.0) - total_dur_min
+        auto_rej = bool(auto_rej_mask[ei])
+        auto_reason = "Clean"
+        trigger_ch = ""
+        trigger_val = None
+
+        if r_flat[ei]:
+            auto_reason = "Flatline"
+            bad_cols = np.flatnonzero(flat_m[ei])
+            if bad_cols.size > 0:
+                ci = int(bad_cols[int(np.argmin(eeg_ptp[ei, bad_cols]))])
+                trigger_ch = eeg_names[ci]
+                trigger_val = round(float(eeg_ptp[ei, ci]) * 1e6, 2)
+        elif r_ptp[ei]:
+            auto_reason = "Max PTP"
+            bad_cols = np.flatnonzero(ptp_m[ei])
+            if bad_cols.size > 0:
+                ci = int(bad_cols[int(np.argmax(eeg_ptp[ei, bad_cols]))])
+                trigger_ch = eeg_names[ci]
+                trigger_val = round(float(eeg_ptp[ei, ci]) * 1e6, 1)
+        elif r_step[ei]:
+            auto_reason = "Voltage Step"
+            bad_cols = np.flatnonzero(step_m[ei])
+            if bad_cols.size > 0:
+                ci = int(bad_cols[int(np.argmax(eeg_step[ei, bad_cols]))])
+                trigger_ch = eeg_names[ci]
+                trigger_val = round(float(eeg_step[ei, ci]) * 1e6 / step_scale, 1)
+        elif r_emg[ei]:
+            auto_reason = "EMG Activity"
+            bad_cols = np.flatnonzero(emg_m[ei])
+            if bad_cols.size > 0:
+                ci = int(bad_cols[int(np.argmax(emg_ptp[ei, bad_cols]))])
+                trigger_ch = emg_names[ci]
+                trigger_val = round(float(emg_ptp[ei, ci]) * 1e6, 1)
+
+        ov = overrides_clean.get(ei)
+        if ov == "keep":
+            final_rej_mask[ei] = False
+            if auto_rej:
+                n_manual_keep += 1
+        elif ov == "reject":
+            final_rej_mask[ei] = True
+            if not auto_rej:
+                n_manual_reject += 1
+
+        final_status = "rejected" if final_rej_mask[ei] else "clean"
+        epoch_items.append({
+            "idx": ei,
+            "t0_min": round(float(t0_min), 4),
+            "t1_min": round(float(t1_min), 4),
+            "auto_status": "rejected" if auto_rej else "clean",
+            "auto_reason": auto_reason,
+            "trigger_ch": trigger_ch,
+            "trigger_val": trigger_val,
+            "override": ov,
+            "final_status": final_status,
+        })
+
+    valid_idx = np.flatnonzero(~final_rej_mask)
+    keep_mask = ~final_rej_mask
+    # Recompute drop counts respecting manual overrides
+    r_flat_f = final_rej_mask & r_flat
+    r_ptp_f = final_rej_mask & r_ptp
+    r_step_f = final_rej_mask & r_step
+    r_emg_f = final_rej_mask & r_emg
+    r_manual_f = final_rej_mask & (~auto_rej_mask)
+
+    drop_counts = {
+        "Retained (Clean)": int(np.sum(keep_mask)),
+        "Min Amplitude (Flatline)": int(np.sum(r_flat_f)),
+        "Max Amplitude (PTP)": int(np.sum(r_ptp_f)),
+        "Voltage Step": int(np.sum(r_step_f)),
+        "EMG Activity": int(np.sum(r_emg_f)),
+    }
+    if int(np.sum(r_manual_f)) > 0:
+        drop_counts["Manual Reject"] = int(np.sum(r_manual_f))
+
+    chan_fail_counts = (
+        np.sum((flat_m | ptp_m | step_m) & final_rej_mask[:, None], axis=0, dtype=int)
+        if (n_ep > 0 and n_eeg > 0)
+        else np.zeros(n_eeg, dtype=int)
+    )
+    emg_fail_counts = (
+        np.sum(emg_m & final_rej_mask[:, None], axis=0, dtype=int)
+        if (n_ep > 0 and n_emg > 0)
+        else np.zeros(n_emg, dtype=int)
+    )
+    criterion_chan_counts = {
+        "Min Amplitude (Flatline)": np.sum(flat_m[r_flat_f], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_flat_f)) else np.zeros(n_eeg, dtype=int),
+        "Max Amplitude (PTP)": np.sum(ptp_m[r_ptp_f], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_ptp_f)) else np.zeros(n_eeg, dtype=int),
+        "Voltage Step": np.sum(step_m[r_step_f], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_step_f)) else np.zeros(n_eeg, dtype=int),
+        "EMG Activity": np.sum(emg_m[r_emg_f], axis=0, dtype=int) if (n_emg > 0 and np.any(r_emg_f)) else np.zeros(n_emg, dtype=int),
+    }
+
+    return {
+        "valid_idx": valid_idx,
+        "rej_mask": final_rej_mask,
+        "drop_counts": drop_counts,
+        "chan_fail_counts": chan_fail_counts,
+        "emg_fail_counts": emg_fail_counts,
+        "criterion_chan_counts": criterion_chan_counts,
+        "epoch_items": epoch_items,
+        "override_summary": {
+            "n_overrides": len(overrides_clean),
+            "n_manual_keep": int(n_manual_keep),
+            "n_manual_reject": int(n_manual_reject),
+        },
+    }
+
+
+def _fit_single_spectrum_1f(
+    freqs: np.ndarray,
+    psd_uv: np.ndarray,
+    fmin: float = 1.0,
+    fmax: float = 40.0,
+    max_n_peaks: int = 6,
+    min_peak_height: float = 0.12,
+    bw_limits: tuple[float, float] = (0.5, 6.0),
+) -> dict[str, Any] | None:
+    """Fit FOOOF-style log-log aperiodic (1/f) baseline plus Gaussian oscillatory peaks."""
+    f_arr = np.asarray(freqs, dtype=np.float64)
+    p_arr = np.asarray(psd_uv, dtype=np.float64)
+    lo = max(float(fmin), float(f_arr[0]) if f_arr.size else 0.5, 0.5)
+    hi = min(float(fmax), float(f_arr[-1]) if f_arr.size else 40.0)
+    mask = (f_arr >= lo) & (f_arr <= hi) & np.isfinite(p_arr) & (p_arr > 0)
+    if np.sum(mask) < 6:
+        return None
+
+    f_sub = f_arr[mask]
+    log_f = np.log10(f_sub)
+    y = np.log10(np.maximum(p_arr[mask], 1e-12))
+
+    # Step 1: Robust initial aperiodic fit (offset - exponent * log10(f))
+    slope0, intercept0 = np.polyfit(log_f, y, 1)
+    init_ap = np.array([intercept0, max(0.0, -slope0)], dtype=np.float64)
+    res_rob = scipy_optimize.least_squares(
+        lambda params: (params[0] - params[1] * log_f) - y,
+        init_ap,
+        loss="soft_l1",
+        f_scale=0.1,
+    )
+    ap_off0, ap_exp0 = float(res_rob.x[0]), float(res_rob.x[1])
+    ap0_curve = ap_off0 - ap_exp0 * log_f
+
+    # Step 2: Iterative peak finding on flattened residual spectrum
+    flat_res = y - ap0_curve
+    sigma_lo = max(0.15, float(bw_limits[0]) / 2.3548)
+    sigma_hi = max(sigma_lo + 0.1, float(bw_limits[1]) / 2.3548)
+    df_step = float(np.median(np.diff(f_sub))) if len(f_sub) > 1 else 0.25
+
+    peaks_init: list[tuple[float, float, float]] = []
+    work_res = flat_res.copy()
+    for _ in range(max_n_peaks):
+        mad = float(np.median(np.abs(work_res - np.median(work_res)))) * 1.4826
+        thresh = max(float(min_peak_height), 1.5 * mad)
+        pk_idx = int(np.argmax(work_res))
+        pk_val = float(work_res[pk_idx])
+        if pk_val < thresh:
+            break
+        # Skip edge spikes that aren't true local maxima
+        if 0 < pk_idx < len(work_res) - 1 and (
+            work_res[pk_idx] < work_res[pk_idx - 1] or work_res[pk_idx] < work_res[pk_idx + 1]
+        ):
+            work_res[pk_idx] = 0.0
+            continue
+        cf = float(f_sub[pk_idx])
+        half_lvl = 0.5 * pk_val
+        li = pk_idx
+        while li > 0 and work_res[li] > half_lvl:
+            li -= 1
+        ri = pk_idx
+        while ri < len(work_res) - 1 and work_res[ri] > half_lvl:
+            ri += 1
+        fwhm = max(df_step, float(f_sub[ri] - f_sub[li]))
+        sig = float(np.clip(fwhm / 2.3548, sigma_lo, sigma_hi))
+        peaks_init.append((cf, pk_val, sig))
+        work_res = work_res - pk_val * np.exp(-0.5 * ((f_sub - cf) / sig) ** 2)
+
+    # Step 3: Jointly refine Gaussian peaks if any were found
+    peaks_final: list[dict[str, float]] = []
+    g_total = np.zeros_like(y)
+    if peaks_init:
+        p0_list: list[float] = []
+        lb_list: list[float] = []
+        ub_list: list[float] = []
+        for cf, amp, sig in peaks_init:
+            p0_list.extend([cf, amp, sig])
+            lb_list.extend([max(lo, cf - 2.0), 0.01, sigma_lo])
+            ub_list.extend([min(hi, cf + 2.0), max(amp * 2.5, 1.5), sigma_hi])
+        p0 = np.asarray(p0_list, dtype=np.float64)
+        lb = np.asarray(lb_list, dtype=np.float64)
+        ub = np.asarray(ub_list, dtype=np.float64)
+        n_pk = len(peaks_init)
+
+        def _gauss_sum(params: np.ndarray) -> np.ndarray:
+            acc = np.zeros_like(f_sub)
+            for k in range(n_pk):
+                c_k, a_k, s_k = params[3 * k], params[3 * k + 1], params[3 * k + 2]
+                acc += a_k * np.exp(-0.5 * ((f_sub - c_k) / s_k) ** 2)
+            return acc
+
+        try:
+            opt = scipy_optimize.least_squares(
+                lambda params: _gauss_sum(params) - flat_res,
+                p0,
+                bounds=(lb, ub),
+                max_nfev=300,
+            )
+            best_p = opt.x
+        except Exception:
+            best_p = p0
+
+        g_total = _gauss_sum(best_p)
+        for k in range(n_pk):
+            c_k = float(best_p[3 * k])
+            a_k = float(best_p[3 * k + 1])
+            s_k = float(best_p[3 * k + 2])
+            if a_k >= float(min_peak_height) * 0.75:
+                peaks_final.append({
+                    "cf_hz": round(c_k, 2),
+                    "power_log10": round(a_k, 4),
+                    "power_db": round(a_k * 10.0, 2),
+                    "bw_hz": round(s_k * 2.3548, 2),
+                })
+        peaks_final.sort(key=lambda pk: pk["power_db"], reverse=True)
+
+    # Step 4: Final OLS aperiodic fit on peak-subtracted spectrum
+    y_ap_target = y - g_total
+    A = np.vstack([np.ones_like(log_f), -log_f]).T
+    coef, _, _, _ = np.linalg.lstsq(A, y_ap_target, rcond=None)
+    ap_offset = float(coef[0])
+    ap_exponent = float(coef[1])
+    ap_line = ap_offset - ap_exponent * log_f
+    y_fit = ap_line + g_total
+
+    ss_res = float(np.sum((y - y_fit) ** 2))
+    ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+    r_squared = float(np.clip(1.0 - ss_res / max(ss_tot, 1e-12), 0.0, 1.0))
+    mae = float(np.mean(np.abs(y - y_fit)))
+
+    return {
+        "freqs": np.round(f_sub, 4).tolist(),
+        "exponent": round(ap_exponent, 4),
+        "offset": round(ap_offset, 4),
+        "r_squared": round(r_squared, 4),
+        "mae": round(mae, 4),
+        "peaks": peaks_final,
+        "aperiodic_db": np.round(ap_line * 10.0, 4).tolist(),
+        "full_fit_db": np.round(y_fit * 10.0, 4).tolist(),
+        "periodic_db": np.round(g_total * 10.0, 4).tolist(),
+    }
+
+
+def compute_aperiodic_decomposition(
+    clean_psd_bundle: dict[str, Any] | None,
+    use_median: bool = False,
+    fmin: float = 1.0,
+    fmax: float = 40.0,
+    rec_label: str = "",
+    segment_idx: int | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Compute FOOOF-style aperiodic (1/f) slope/offset and periodic oscillatory peaks."""
+    if (
+        clean_psd_bundle is None
+        or clean_psd_bundle.get("n_clean", 0) <= 0
+        or clean_psd_bundle.get("psd_uv") is None
+    ):
+        return {
+            "status": "empty",
+            "message": "No clean epochs available for aperiodic 1/f decomposition.",
+        }, pd.DataFrame()
+
+    psd_ep_uv = clean_psd_bundle["psd_uv"]
+    freqs = np.asarray(clean_psd_bundle["freqs"], dtype=np.float64)
+    ch_names = list(clean_psd_bundle["ch_names"])
+    if freqs.size < 6 or not ch_names:
+        return {"status": "empty", "message": "Insufficient frequency bins for 1/f fit."}, pd.DataFrame()
+
+    lo = max(0.5, float(fmin))
+    hi = min(float(freqs[-1]), max(lo + 4.0, float(fmax)))
+
+    psd_ch = np.median(psd_ep_uv, axis=0) if use_median else np.mean(psd_ep_uv, axis=0)
+    mean_psd = np.mean(psd_ch, axis=0)
+    mean_fit = _fit_single_spectrum_1f(freqs, mean_psd, fmin=lo, fmax=hi)
+    if mean_fit is None:
+        return {"status": "empty", "message": "Fitting range contains too few frequency bins."}, pd.DataFrame()
+
+    awake_num = (segment_idx + 1) if segment_idx is not None else 1
+    fit_range_str = f"{lo:g}-{hi:g}"
+    rows: list[dict[str, Any]] = []
+
+    for ci, ch in enumerate(ch_names):
+        fit_ch = _fit_single_spectrum_1f(freqs, psd_ch[ci], fmin=lo, fmax=hi)
+        if fit_ch is None:
+            continue
+        pks = fit_ch["peaks"]
+        p0 = pks[0] if pks else None
+        all_pks_str = "; ".join(f"{pk['cf_hz']:.1f} Hz ({pk['power_db']:+.1f} dB)" for pk in pks) if pks else "None"
+        rows.append({
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Channel": ch,
+            "Fit_Range_Hz": fit_range_str,
+            "Exponent": fit_ch["exponent"],
+            "Offset": fit_ch["offset"],
+            "R2": fit_ch["r_squared"],
+            "MAE": fit_ch["mae"],
+            "N_Peaks": len(pks),
+            "Primary_Peak_Hz": p0["cf_hz"] if p0 else None,
+            "Primary_Peak_Power_dB": p0["power_db"] if p0 else None,
+            "Primary_Peak_BW_Hz": p0["bw_hz"] if p0 else None,
+            "All_Peaks": all_pks_str,
+        })
+
+    ap_df = pd.DataFrame(rows)
+    summary = {
+        "mean_exponent": mean_fit["exponent"],
+        "mean_offset": mean_fit["offset"],
+        "mean_r2": mean_fit["r_squared"],
+        "ch_mean_exponent": round(float(ap_df["Exponent"].mean()), 4) if not ap_df.empty else mean_fit["exponent"],
+        "ch_mean_r2": round(float(ap_df["R2"].mean()), 4) if not ap_df.empty else mean_fit["r_squared"],
+        "n_peaks_mean": len(mean_fit["peaks"]),
+        "primary_peak": mean_fit["peaks"][0] if mean_fit["peaks"] else None,
+        "fmin": round(lo, 2),
+        "fmax": round(hi, 2),
+    }
+
+    payload = sanitize_json_value({
+        "status": "ok",
+        "awakening_num": awake_num,
+        "recording_label": rec_label or "",
+        "summary": summary,
+        "overlay": {
+            "freqs": mean_fit["freqs"],
+            "aperiodic_db": mean_fit["aperiodic_db"],
+            "full_fit_db": mean_fit["full_fit_db"],
+            "periodic_db": mean_fit["periodic_db"],
+            "peaks": mean_fit["peaks"],
+            "exponent": mean_fit["exponent"],
+            "offset": mean_fit["offset"],
+            "r_squared": mean_fit["r_squared"],
+        },
+        "table": df_to_records(ap_df),
+    })
+    return payload, ap_df
+
+
+def compute_trajectory_data(
+    clean_psd_bundle: dict[str, Any] | None,
+    selected_bands: list[tuple[float, float, str]],
+    is_relative: bool,
+    use_median: bool,
+    bin_sec: float,
+    total_dur_min: float,
+    win_stages: list[dict[str, Any]],
+    win_markers: list[dict[str, Any]],
+    channels: list[str] | None = None,
+    rec_label: str = "",
+    segment_idx: int | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Compute binned bandpower and arousal ratio trajectories across the pre-awakening window."""
+    if (
+        clean_psd_bundle is None
+        or clean_psd_bundle.get("n_clean", 0) <= 0
+        or clean_psd_bundle.get("psd_uv") is None
+        or not selected_bands
+    ):
+        return {
+            "status": "empty",
+            "message": "No clean epochs available for trajectory analysis.",
+        }, pd.DataFrame()
+
+    all_chs = list(clean_psd_bundle["ch_names"])
+    valid_chs = [c for c in (channels or []) if c in all_chs] or all_chs
+    ch_idx = [all_chs.index(c) for c in valid_chs]
+    psd_uv = clean_psd_bundle["psd_uv"][:, ch_idx, :]
+    freqs = np.asarray(clean_psd_bundle["freqs"], dtype=np.float64)
+    ep_start_sec = np.asarray(clean_psd_bundle["ep_start_sec"], dtype=np.float64)
+    ep_dur = float(clean_psd_bundle["ep_dur"])
+    dur_min = max(0.25, float(total_dur_min))
+
+    ep_t0_min = (ep_start_sec / 60.0) - dur_min
+    ep_t1_min = ((ep_start_sec + ep_dur) / 60.0) - dur_min
+    ep_center_min = 0.5 * (ep_t0_min + ep_t1_min)
+
+    bin_w_sec = max(15.0, min(300.0, float(bin_sec)))
+    bin_w_min = bin_w_sec / 60.0
+    n_bins = max(1, int(math.ceil(dur_min / bin_w_min - 1e-9)))
+    bin_edges = [max(-dur_min, -i * bin_w_min) for i in range(n_bins, -1, -1)]
+    # Ensure exact left and right bounds
+    bin_edges[0] = -dur_min
+    bin_edges[-1] = 0.0
+
+    # Canonical bands for arousal ratios (clipped to available spectrum)
+    f_hi_max = float(freqs[-1]) if freqs.size else 45.0
+    ratio_bands = [
+        (0.5, min(4.0, f_hi_max), "_SWA"),
+        (4.0, min(8.0, f_hi_max), "_Theta"),
+        (8.0, min(12.0, f_hi_max), "_Alpha"),
+        (15.0, min(25.0, f_hi_max), "_Beta"),
+    ]
+    ratio_bands_ok = [b for b in ratio_bands if b[0] < b[1]]
+
+    awake_num = (segment_idx + 1) if segment_idx is not None else 1
+    band_names = [b[2] for b in selected_bands]
+    series_bands: dict[str, list[float | None]] = {bn: [] for bn in band_names}
+    series_ratios: dict[str, list[float | None]] = {"SWA/Beta": [], "Alpha/Theta": []}
+    bin_centers: list[float] = []
+    rows: list[dict[str, Any]] = []
+
+    for bi in range(len(bin_edges) - 1):
+        t0 = float(bin_edges[bi])
+        t1 = float(bin_edges[bi + 1])
+        if t1 - t0 < 1e-5:
+            continue
+        tc = 0.5 * (t0 + t1)
+        bin_centers.append(round(tc, 4))
+
+        m = (ep_center_min >= t0) & (ep_center_min <= t1)
+        if not np.any(m):
+            m = (ep_t0_min < t1) & (ep_t1_min > t0)
+        n_bin_ep = int(np.sum(m))
+
+        bin_stage = "UNS"
+        for st_item in win_stages:
+            if st_item["st_t0"] <= tc <= st_item["st_t1"]:
+                bin_stage = st_item["stage"]
+
+        row_d: dict[str, Any] = {
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Bin_Start_min": round(t0, 2),
+            "Bin_End_min": round(t1, 2),
+            "Bin_Center_min": round(tc, 2),
+            "Stage": bin_stage,
+            "Clean_Epochs": n_bin_ep,
+        }
+
+        if n_bin_ep > 0:
+            ep_slice = psd_uv[m]
+            agg_ch = np.median(ep_slice, axis=0) if use_median else np.mean(ep_slice, axis=0)
+            bp_sel = yasa.bandpower_from_psd(
+                agg_ch, freqs, ch_names=valid_chs, bands=selected_bands, relative=is_relative
+            )
+            for bn in band_names:
+                val = float(bp_sel[bn].mean()) * (100.0 if is_relative else 1.0)
+                val_r = round(val, 4) if math.isfinite(val) else None
+                series_bands[bn].append(val_r)
+                row_d[bn] = val_r
+
+            bp_abs = yasa.bandpower_from_psd(
+                agg_ch, freqs, ch_names=valid_chs, bands=ratio_bands_ok, relative=False
+            )
+            swa_v = float(bp_abs["_SWA"].mean()) if "_SWA" in bp_abs.columns else np.nan
+            th_v = float(bp_abs["_Theta"].mean()) if "_Theta" in bp_abs.columns else np.nan
+            al_v = float(bp_abs["_Alpha"].mean()) if "_Alpha" in bp_abs.columns else np.nan
+            be_v = float(bp_abs["_Beta"].mean()) if "_Beta" in bp_abs.columns else np.nan
+
+            sb_ratio = round(swa_v / be_v, 3) if (math.isfinite(swa_v) and math.isfinite(be_v) and be_v > 1e-12) else None
+            at_ratio = round(al_v / th_v, 3) if (math.isfinite(al_v) and math.isfinite(th_v) and th_v > 1e-12) else None
+            series_ratios["SWA/Beta"].append(sb_ratio)
+            series_ratios["Alpha/Theta"].append(at_ratio)
+            row_d["SWA_Beta_Ratio"] = sb_ratio
+            row_d["Alpha_Theta_Ratio"] = at_ratio
+        else:
+            for bn in band_names:
+                series_bands[bn].append(None)
+                row_d[bn] = None
+            series_ratios["SWA/Beta"].append(None)
+            series_ratios["Alpha/Theta"].append(None)
+            row_d["SWA_Beta_Ratio"] = None
+            row_d["Alpha_Theta_Ratio"] = None
+
+        rows.append(row_d)
+
+    traj_df = pd.DataFrame(rows)
+    unit = "%" if is_relative else "µV²"
+    payload = sanitize_json_value({
+        "status": "ok" if rows else "empty",
+        "awakening_num": awake_num,
+        "recording_label": rec_label or "",
+        "bin_sec": int(round(bin_w_sec)),
+        "total_dur_min": round(dur_min, 4),
+        "unit": unit,
+        "channels": valid_chs,
+        "all_channels": all_chs,
+        "bin_centers_min": bin_centers,
+        "band_names": band_names,
+        "band_series": series_bands,
+        "ratio_series": series_ratios,
+        "stages": win_stages,
+        "markers": win_markers,
+        "table": df_to_records(traj_df),
+    })
+    return payload, traj_df
+
+
+def compute_micro_architecture(
+    selected_segment: mne.io.BaseRaw | None,
+    clean_ep_mask: np.ndarray | None,
+    ep_dur: float,
+    win_stages: list[dict[str, Any]],
+    win_markers: list[dict[str, Any]],
+    rejected_intervals: list[tuple[float, float]],
+    sp_fmin: float = 12.0,
+    sp_fmax: float = 15.0,
+    rec_label: str = "",
+    segment_idx: int | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Detect spindles and slow oscillations via YASA inside clean pre-awakening epochs."""
+    if selected_segment is None or clean_ep_mask is None or len(clean_ep_mask) == 0:
+        return {
+            "status": "empty",
+            "message": "No clean epochs available for spindle & slow-oscillation detection.",
+        }, pd.DataFrame()
+
+    eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
+    if len(eeg_picks) == 0:
+        return {"status": "empty", "message": "No EEG channels available."}, pd.DataFrame()
+
+    sf = float(selected_segment.info["sfreq"])
+    n_times = int(selected_segment.n_times)
+    total_dur_min = float(selected_segment.times[-1]) / 60.0
+    ep_samps = int(round(float(ep_dur) * sf))
+
+    clean_hypno = np.zeros(n_times, dtype=np.int32)
+    for ei, is_clean in enumerate(clean_ep_mask):
+        if is_clean:
+            s0 = ei * ep_samps
+            s1 = min(n_times, (ei + 1) * ep_samps)
+            if s1 > s0:
+                clean_hypno[s0:s1] = 1
+
+    clean_samps = int(np.sum(clean_hypno == 1))
+    clean_dur_min = clean_samps / sf / 60.0
+    if clean_dur_min <= 0.05:
+        return {
+            "status": "empty",
+            "message": "Clean EEG duration is too short (< 3 s) for spindle/SO detection.",
+        }, pd.DataFrame()
+
+    eeg_names = [selected_segment.ch_names[p] for p in eeg_picks]
+    data_uv = selected_segment.get_data(picks=eeg_picks) * 1e6
+
+    yasa_logger = logging.getLogger("yasa")
+    prev_lvl = yasa_logger.level
+    sp_df = pd.DataFrame()
+    sw_df = pd.DataFrame()
+    try:
+        yasa_logger.setLevel(logging.ERROR)
+        try:
+            sp_res = yasa.spindles_detect(
+                data_uv,
+                sf=sf,
+                ch_names=eeg_names,
+                hypno=clean_hypno,
+                include=(1,),
+                freq_sp=(float(sp_fmin), float(sp_fmax)),
+                verbose=False,
+            )
+            if sp_res is not None:
+                sp_df = sp_res.summary()
+        except Exception:
+            sp_df = pd.DataFrame()
+
+        try:
+            sw_res = yasa.sw_detect(
+                data_uv,
+                sf=sf,
+                ch_names=eeg_names,
+                hypno=clean_hypno,
+                include=(1,),
+                freq_sw=(0.3, 1.5),
+                verbose=False,
+            )
+            if sw_res is not None:
+                sw_df = sw_res.summary()
+        except Exception:
+            sw_df = pd.DataFrame()
+    finally:
+        yasa_logger.setLevel(prev_lvl)
+
+    awake_num = (segment_idx + 1) if segment_idx is not None else 1
+    rows: list[dict[str, Any]] = []
+    spindle_events: list[dict[str, Any]] = []
+    sw_events: list[dict[str, Any]] = []
+
+    for ch in eeg_names:
+        ch_sp = sp_df[sp_df["Channel"] == ch] if (not sp_df.empty and "Channel" in sp_df.columns) else pd.DataFrame()
+        ch_sw = sw_df[sw_df["Channel"] == ch] if (not sw_df.empty and "Channel" in sw_df.columns) else pd.DataFrame()
+
+        sp_cnt = int(len(ch_sp))
+        sw_cnt = int(len(ch_sw))
+        rows.append({
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Channel": ch,
+            "Clean_Dur_min": round(clean_dur_min, 2),
+            "Spindle_Count": sp_cnt,
+            "Spindle_Density_per_min": round(sp_cnt / clean_dur_min, 2),
+            "Spindle_Mean_Dur_s": round(float(ch_sp["Duration"].mean()), 3) if sp_cnt > 0 else None,
+            "Spindle_Mean_Amp_uV": round(float(ch_sp["Amplitude"].mean()), 2) if sp_cnt > 0 else None,
+            "Spindle_Mean_Freq_Hz": round(float(ch_sp["Frequency"].mean()), 2) if sp_cnt > 0 else None,
+            "SW_Count": sw_cnt,
+            "SW_Density_per_min": round(sw_cnt / clean_dur_min, 2),
+            "SW_Mean_PTP_uV": round(float(ch_sw["PTP"].mean()), 2) if sw_cnt > 0 else None,
+            "SW_Mean_Freq_Hz": round(float(ch_sw["Frequency"].mean()), 2) if sw_cnt > 0 else None,
+            "SW_Mean_Slope_uV_s": round(float(ch_sw["Slope"].mean()), 1) if sw_cnt > 0 else None,
+        })
+
+    if not sp_df.empty:
+        for _, r in sp_df.iterrows():
+            spindle_events.append({
+                "channel": str(r["Channel"]),
+                "t0_min": round((float(r["Start"]) / 60.0) - total_dur_min, 4),
+                "t1_min": round((float(r["End"]) / 60.0) - total_dur_min, 4),
+                "freq_hz": round(float(r["Frequency"]), 2),
+                "amp_uv": round(float(r["Amplitude"]), 1),
+                "dur_s": round(float(r["Duration"]), 2),
+            })
+
+    if not sw_df.empty:
+        for _, r in sw_df.iterrows():
+            sw_events.append({
+                "channel": str(r["Channel"]),
+                "t0_min": round((float(r["Start"]) / 60.0) - total_dur_min, 4),
+                "t1_min": round((float(r["End"]) / 60.0) - total_dur_min, 4),
+                "ptp_uv": round(float(r["PTP"]), 1),
+                "freq_hz": round(float(r["Frequency"]), 2),
+                "slope": round(float(r["Slope"]), 1),
+            })
+
+    micro_df = pd.DataFrame(rows)
+    def _safe_mean(series_name: str, ndigits: int = 2) -> float | None:
+        if micro_df.empty or series_name not in micro_df.columns:
+            return None
+        s = pd.to_numeric(micro_df[series_name], errors="coerce").dropna()
+        return round(float(s.mean()), ndigits) if not s.empty else None
+
+    summary = {
+        "clean_dur_min": round(clean_dur_min, 2),
+        "sp_range": f"{sp_fmin:g}-{sp_fmax:g} Hz",
+        "total_spindles": int(len(spindle_events)),
+        "mean_sp_density": _safe_mean("Spindle_Density_per_min", 2) or 0.0,
+        "mean_sp_amp": _safe_mean("Spindle_Mean_Amp_uV", 1),
+        "mean_sp_freq": _safe_mean("Spindle_Mean_Freq_Hz", 2),
+        "total_sw": int(len(sw_events)),
+        "mean_sw_density": _safe_mean("SW_Density_per_min", 2) or 0.0,
+        "mean_sw_ptp": _safe_mean("SW_Mean_PTP_uV", 1),
+        "mean_sw_slope": _safe_mean("SW_Mean_Slope_uV_s", 1),
+    }
+
+    payload = sanitize_json_value({
+        "status": "ok",
+        "awakening_num": awake_num,
+        "recording_label": rec_label or "",
+        "channels": eeg_names,
+        "total_dur_min": round(total_dur_min, 4),
+        "summary": summary,
+        "spindle_events": spindle_events,
+        "sw_events": sw_events,
+        "stages": win_stages,
+        "markers": win_markers,
+        "rejected_intervals": [[round(float(a), 5), round(float(b), 5)] for a, b in rejected_intervals],
+        "table": df_to_records(micro_df),
+    })
+    return payload, micro_df
+
+
+_CANONICAL_LR_PAIRS: list[tuple[str, str]] = [
+    ("Fp2", "Fp1"),
+    ("AF4", "AF3"),
+    ("AF8", "AF7"),
+    ("F4", "F3"),
+    ("F6", "F5"),
+    ("F8", "F7"),
+    ("FC4", "FC3"),
+    ("FC6", "FC5"),
+    ("FT8", "FT7"),
+    ("C4", "C3"),
+    ("C6", "C5"),
+    ("T4", "T3"),
+    ("T8", "T7"),
+    ("CP4", "CP3"),
+    ("CP6", "CP5"),
+    ("TP8", "TP7"),
+    ("P4", "P3"),
+    ("P6", "P5"),
+    ("P8", "P7"),
+    ("T6", "T5"),
+    ("PO4", "PO3"),
+    ("PO8", "PO7"),
+    ("O2", "O1"),
+]
+_PAIR_REGEX = re.compile(r"^([A-Za-z]+)(\d+)$")
+
+
+def _detect_lr_pairs(ch_names: list[str]) -> list[tuple[str, str, str]]:
+    """Detect homologous (pair_label, right_ch, left_ch) electrode pairs present in ch_names."""
+    by_low = {c.lower(): c for c in ch_names}
+    found: list[tuple[str, str, str]] = []
+    used_chs: set[str] = set()
+
+    for r_canon, l_canon in _CANONICAL_LR_PAIRS:
+        rk = r_canon.lower()
+        lk = l_canon.lower()
+        if rk in by_low and lk in by_low:
+            r_real, l_real = by_low[rk], by_low[lk]
+            found.append((f"{r_real}/{l_real}", r_real, l_real))
+            used_chs.add(r_real)
+            used_chs.add(l_real)
+
+    # Fallback regex detection for any remaining homologous numeric pairs (odd=Left, even=Right)
+    for ch in ch_names:
+        if ch in used_chs:
+            continue
+        m = _PAIR_REGEX.match(ch)
+        if not m:
+            continue
+        prefix, num_s = m.group(1), m.group(2)
+        num = int(num_s)
+        if num % 2 == 1:
+            r_cand_key = f"{prefix}{num + 1}".lower()
+            if r_cand_key in by_low and by_low[r_cand_key] not in used_chs:
+                r_real = by_low[r_cand_key]
+                found.append((f"{r_real}/{ch}", r_real, ch))
+                used_chs.add(r_real)
+                used_chs.add(ch)
+    return found
+
+
+def compute_asymmetry_gradients(
+    clean_psd_bundle: dict[str, Any] | None,
+    use_median: bool = False,
+    rec_label: str = "",
+    segment_idx: int | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Compute log hemispheric asymmetry ln(R) - ln(L) and Anterior-Posterior regional gradients."""
+    if (
+        clean_psd_bundle is None
+        or clean_psd_bundle.get("n_clean", 0) <= 0
+        or clean_psd_bundle.get("psd_uv") is None
+    ):
+        return {
+            "status": "empty",
+            "message": "No clean epochs available for asymmetry & gradient analysis.",
+        }, pd.DataFrame()
+
+    psd_ep_uv = clean_psd_bundle["psd_uv"]
+    freqs = np.asarray(clean_psd_bundle["freqs"], dtype=np.float64)
+    ch_names = list(clean_psd_bundle["ch_names"])
+    f_hi_max = float(freqs[-1]) if freqs.size else 45.0
+
+    asym_bands = [
+        (0.5, min(4.0, f_hi_max), "SWA"),
+        (4.0, min(8.0, f_hi_max), "Theta"),
+        (8.0, min(12.0, f_hi_max), "Alpha"),
+        (15.0, min(25.0, f_hi_max), "Beta"),
+    ]
+    asym_bands = [b for b in asym_bands if b[0] < b[1]]
+    band_labels = [b[2] for b in asym_bands]
+    if not asym_bands or not ch_names:
+        return {"status": "empty", "message": "Insufficient frequency bins or EEG channels."}, pd.DataFrame()
+
+    psd_ch = np.median(psd_ep_uv, axis=0) if use_median else np.mean(psd_ep_uv, axis=0)
+    bp = yasa.bandpower_from_psd(psd_ch, freqs, ch_names=ch_names, bands=asym_bands, relative=False)
+    if "Chan" in bp.columns:
+        bp = bp.set_index("Chan")
+
+    awake_num = (segment_idx + 1) if segment_idx is not None else 1
+    pairs = _detect_lr_pairs(ch_names)
+    pair_items: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+
+    for pair_lbl, r_ch, l_ch in pairs:
+        p_dict: dict[str, Any] = {"pair": pair_lbl, "right_ch": r_ch, "left_ch": l_ch, "values": {}}
+        row_d: dict[str, Any] = {
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Category": "Hemispheric Pair",
+            "Region_or_Pair": pair_lbl,
+            "Channels": f"R:{r_ch} vs L:{l_ch}",
+        }
+        for bn in band_labels:
+            rv = float(bp.loc[r_ch, bn])
+            lv = float(bp.loc[l_ch, bn])
+            asym = round(math.log(max(rv, 1e-12)) - math.log(max(lv, 1e-12)), 4) if (rv > 0 and lv > 0) else None
+            p_dict["values"][bn] = asym
+            row_d[f"{bn}_Index"] = asym
+        pair_items.append(p_dict)
+        rows.append(row_d)
+
+    # Anterior-Posterior Regional Gradients
+    frontal_chs = [c for c in ch_names if re.match(r"^(Fp|AF|F)\d*z?$", c, flags=re.IGNORECASE)]
+    occipital_chs = [c for c in ch_names if re.match(r"^(O|PO)\d*z?$", c, flags=re.IGNORECASE)]
+    parietal_chs = [c for c in ch_names if re.match(r"^P\d*z?$", c, flags=re.IGNORECASE)]
+    posterior_chs = occipital_chs + [c for c in parietal_chs if c not in occipital_chs]
+
+    ap_defs: list[tuple[str, list[str], list[str]]] = []
+    if frontal_chs and occipital_chs:
+        ap_defs.append(("Frontal vs Occipital", frontal_chs, occipital_chs))
+    if frontal_chs and parietal_chs:
+        ap_defs.append(("Frontal vs Parietal", frontal_chs, parietal_chs))
+    if frontal_chs and posterior_chs and (occipital_chs and parietal_chs):
+        ap_defs.append(("Frontal vs Posterior", frontal_chs, posterior_chs))
+
+    ap_items: list[dict[str, Any]] = []
+    for ap_lbl, ant_chs, post_chs in ap_defs:
+        ap_dict: dict[str, Any] = {
+            "label": ap_lbl,
+            "ant_chs": ant_chs,
+            "post_chs": post_chs,
+            "log_values": {},
+            "ratios": {},
+        }
+        row_ap: dict[str, Any] = {
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Category": "Anterior-Posterior",
+            "Region_or_Pair": ap_lbl,
+            "Channels": f"{'+'.join(ant_chs)} / {'+'.join(post_chs)}",
+        }
+        for bn in band_labels:
+            ant_m = float(bp.loc[ant_chs, bn].mean())
+            post_m = float(bp.loc[post_chs, bn].mean())
+            log_g = round(math.log(max(ant_m, 1e-12)) - math.log(max(post_m, 1e-12)), 4) if (ant_m > 0 and post_m > 0) else None
+            ratio_v = round(ant_m / max(post_m, 1e-12), 3) if post_m > 1e-12 else None
+            ap_dict["log_values"][bn] = log_g
+            ap_dict["ratios"][bn] = ratio_v
+            row_ap[f"{bn}_Index"] = log_g
+            row_ap[f"{bn}_Ratio"] = ratio_v
+        ap_items.append(ap_dict)
+        rows.append(row_ap)
+
+    asym_df = pd.DataFrame(rows)
+    if not asym_df.empty:
+        for bn in band_labels:
+            if f"{bn}_Ratio" not in asym_df.columns:
+                asym_df[f"{bn}_Ratio"] = None
+
+    payload = sanitize_json_value({
+        "status": "ok" if (pair_items or ap_items) else "empty",
+        "message": "" if (pair_items or ap_items) else "No homologous left/right pairs or frontal/posterior channels found.",
+        "awakening_num": awake_num,
+        "recording_label": rec_label or "",
+        "bands": band_labels,
+        "pairs": pair_items,
+        "ap_gradients": ap_items,
+        "table": df_to_records(asym_df),
+    })
+    return payload, asym_df

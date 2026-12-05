@@ -21,9 +21,11 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +36,62 @@ except ImportError:  # pragma: no cover - fallback for system Python <3.11 outsi
 
 REPO = "alexandru-lupu-sci/Onera"
 API_LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+API_RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=50"
+API_RELEASE_TAG_URL = f"https://api.github.com/repos/{REPO}/releases/tags/{{tag}}"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 BRANCH_ZIP_URL = f"https://github.com/{REPO}/archive/refs/heads/{{branch}}.zip"
+TAG_ZIP_URL = f"https://github.com/{REPO}/archive/refs/tags/{{tag}}.zip"
 APP_DIR = Path(__file__).resolve().parent.parent
+
+BACKUP_DIR_NAME = ".onera_backups"
+MAX_BACKUPS = 3
+BACKUP_APP_DIRS = frozenset(
+    {
+        "apps",
+        "assets",
+        "docs",
+        "macos",
+        "onera_demo",
+        "onera_hub",
+        "onera_preawakening",
+        "onera_scorer",
+        "scripts",
+        "windows",
+    }
+)
+BACKUP_APP_FILES = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        ".python-version",
+        "onera_prefs.py",
+        "readme.md",
+        "license",
+        "citation.cff",
+    }
+)
+BACKUP_EXCLUDED_FILENAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+BACKUP_EXCLUDED_SUFFIXES = frozenset(
+    {
+        ".pyc",
+        ".pyo",
+        ".log",
+        ".vhdr",
+        ".eeg",
+        ".vmrk",
+        ".edf",
+        ".bdf",
+        ".fif",
+        ".gz",
+        ".set",
+        ".fdt",
+        ".gdf",
+        ".markers",
+    }
+)
+BACKUP_FILENAME_RE = re.compile(
+    r"^backup-v(?P<version>.+?)-(?P<date>\d{8})-(?P<time>\d{6})(?:-(?P<seq>\d+))?\.zip$"
+)
 
 # Stored lowercase for case-insensitive matching across Windows, macOS, and Linux.
 PRESERVED_NAMES = frozenset(
@@ -44,6 +99,7 @@ PRESERVED_NAMES = frozenset(
         ".venv",
         ".git",
         ".github",
+        ".onera_backups",
         ".onera_sessions",
         ".onera_prefs.json",
         "demo_data",
@@ -276,6 +332,163 @@ def fetch_latest_release(local_version: str, timeout: float = 15.0) -> dict[str,
         raise UpdaterError(f"Could not read release information from GitHub: {exc}") from exc
 
 
+def fetch_releases_list(local_version: str, timeout: float = 10.0) -> list[dict[str, Any]]:
+    """Query GitHub for all published releases (non-draft)."""
+    req = urllib.request.Request(API_RELEASES_URL, headers=_github_headers(local_version))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return []
+        if exc.code == 403:
+            raise UpdaterError(
+                "GitHub API rate limit reached. Please wait a few minutes and try again."
+            ) from exc
+        raise UpdaterError(
+            f"GitHub returned HTTP {exc.code} while loading releases."
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise UpdaterError(
+            f"Could not connect to GitHub ({exc.reason}). Please check your internet connection."
+        ) from exc
+    except (TimeoutError, json.JSONDecodeError) as exc:
+        raise UpdaterError(f"Could not read release list from GitHub: {exc}") from exc
+
+    if not isinstance(payload, list):
+        return []
+    return [
+        item
+        for item in payload
+        if isinstance(item, dict) and not bool(item.get("draft", False))
+    ]
+
+
+def list_published_releases(project_dir: Path = APP_DIR, timeout: float = 6.0) -> dict[str, Any]:
+    """Return normalized GitHub releases for the Hub UI without raising on network errors."""
+    current_version = read_local_version(project_dir)
+    try:
+        raw_releases = fetch_releases_list(current_version, timeout=timeout)
+    except Exception as exc:
+        return {
+            "status": "offline",
+            "current_version": current_version,
+            "latest_version": None,
+            "releases": [],
+            "error": str(exc),
+        }
+
+    releases: list[dict[str, Any]] = []
+    for item in raw_releases:
+        tag_name = str(item.get("tag_name") or "").strip()
+        version = normalize_version(tag_name)
+        if not tag_name or not version:
+            continue
+        html_url = str(item.get("html_url") or "")
+        if not html_url.startswith("https://github.com/"):
+            html_url = RELEASES_URL
+        published_at = str(item.get("published_at") or item.get("created_at") or "")
+        name = str(item.get("name") or "").strip() or tag_name
+        prerelease = bool(item.get("prerelease", False))
+        releases.append(
+            {
+                "tag_name": tag_name,
+                "version": version,
+                "name": name,
+                "published_at": published_at,
+                "html_url": html_url,
+                "prerelease": prerelease,
+            }
+        )
+
+    if not releases:
+        return {
+            "status": "no_releases",
+            "current_version": current_version,
+            "latest_version": None,
+            "releases": [],
+            "error": None,
+        }
+
+    releases.sort(key=lambda rel: parse_version_key(rel["version"]), reverse=True)
+    stable = [rel for rel in releases if not rel["prerelease"]]
+    latest_version = (stable[0] if stable else releases[0])["version"]
+
+    current_key = parse_version_key(current_version)
+    latest_key = parse_version_key(latest_version)
+    for rel in releases:
+        rel_key = parse_version_key(rel["version"])
+        rel["is_current"] = rel_key == current_key
+        rel["is_latest"] = rel_key == latest_key
+
+    return {
+        "status": "ok",
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "releases": releases,
+        "error": None,
+    }
+
+
+def _candidate_tags(raw_tag: str) -> list[str]:
+    """Return tag variants (`v1.0.0` / `1.0.0`) preserving order without duplicates."""
+    cleaned = (raw_tag or "").strip()
+    if not cleaned:
+        return []
+    candidates = [cleaned, cleaned[1:]] if cleaned.lower().startswith("v") else [cleaned, f"v{cleaned}"]
+    unique: list[str] = []
+    for cand in candidates:
+        if cand and cand not in unique:
+            unique.append(cand)
+    return unique
+
+
+def fetch_release_by_tag(tag: str, local_version: str, timeout: float = 15.0) -> dict[str, Any] | None:
+    """Query GitHub for a specific release tag, trying `v`-prefixed and bare forms."""
+    for cand in _candidate_tags(tag):
+        url = API_RELEASE_TAG_URL.format(tag=urllib.parse.quote(cand, safe=""))
+        req = urllib.request.Request(url, headers=_github_headers(local_version))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            if exc.code == 403:
+                raise UpdaterError(
+                    "GitHub API rate limit reached. Please wait a few minutes and try again."
+                ) from exc
+            raise UpdaterError(
+                f"GitHub returned HTTP {exc.code} while looking up release {cand}."
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise UpdaterError(
+                f"Could not connect to GitHub ({exc.reason}). Please check your internet connection."
+            ) from exc
+        except (TimeoutError, json.JSONDecodeError) as exc:
+            raise UpdaterError(f"Could not read release information from GitHub: {exc}") from exc
+    return None
+
+
+def _download_tag_source_archive(
+    raw_tag: str,
+    dest_path: Path,
+    local_version: str,
+    timeout: float = 60.0,
+) -> tuple[str, str]:
+    """Fallback download of a tag source ZIP when no GitHub Release entry exists."""
+    for cand in _candidate_tags(raw_tag):
+        url = TAG_ZIP_URL.format(tag=urllib.parse.quote(cand, safe=""))
+        try:
+            download_archive(url, dest_path, local_version, timeout=timeout)
+            return f"v{normalize_version(cand)}", f"{cand}.zip"
+        except UpdaterError as exc:
+            if "(HTTP 404)" in str(exc):
+                continue
+            raise
+    raise UpdaterError(f"Release or tag '{raw_tag}' was not found on GitHub.")
+
+
 def download_archive(url: str, dest_path: Path, local_version: str, timeout: float = 60.0) -> None:
     """Stream a ZIP archive from *url* to *dest_path*."""
     req = urllib.request.Request(url, headers={"User-Agent": f"Onera-Updater/{local_version}"})
@@ -475,6 +688,169 @@ def _hash_file(path: Path) -> str | None:
     return h.hexdigest()
 
 
+def get_backup_dir(project_dir: Path = APP_DIR) -> Path:
+    """Return the directory where local pre-update ZIP backups are stored."""
+    return project_dir / BACKUP_DIR_NAME
+
+
+def _is_backup_app_dir(name: str) -> bool:
+    lower = name.lower()
+    if _is_preserved(name):
+        return False
+    return lower in BACKUP_APP_DIRS or lower.startswith("onera_")
+
+
+def _is_backup_app_file(name: str) -> bool:
+    lower = name.lower()
+    if _is_preserved(name):
+        return False
+    return lower in BACKUP_APP_FILES or lower.endswith(".py")
+
+
+def _should_exclude_backup_entry(name: str) -> bool:
+    lower = name.lower()
+    if _is_preserved(name) or lower in BACKUP_EXCLUDED_FILENAMES:
+        return True
+    if lower.endswith(".egg-info"):
+        return True
+    return Path(lower).suffix in BACKUP_EXCLUDED_SUFFIXES
+
+
+def _parse_backup_entry(zip_path: Path) -> tuple[tuple[str, str, int, int, str], dict[str, Any]] | None:
+    if not zip_path.is_file():
+        return None
+    match = BACKUP_FILENAME_RE.match(zip_path.name)
+    if not match:
+        return None
+    try:
+        st = zip_path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+
+    date_str = match.group("date")
+    time_str = match.group("time")
+    seq_val = int(match.group("seq") or 0)
+    version = normalize_version(match.group("version")) or "0.0.0"
+    created_at = (
+        f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
+        f"T{time_str[:2]}:{time_str[2:4]}:{time_str[4:6]}"
+    )
+    created_label = (
+        f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
+        f" {time_str[:2]}:{time_str[2:4]}"
+    )
+    sort_key = (date_str, time_str, seq_val, st.st_mtime_ns, zip_path.name)
+    info = {
+        "filename": zip_path.name,
+        "path": str(zip_path),
+        "version": version,
+        "created_at": created_at,
+        "created_label": created_label,
+        "size_bytes": int(st.st_size),
+    }
+    return sort_key, info
+
+
+def parse_backup_info(zip_path: Path) -> dict[str, Any] | None:
+    """Parse metadata from a backup ZIP filename if valid and non-empty."""
+    parsed = _parse_backup_entry(zip_path)
+    return parsed[1] if parsed is not None else None
+
+
+def list_local_backups(project_dir: Path = APP_DIR) -> list[dict[str, Any]]:
+    """Return available local backup ZIPs sorted newest-first."""
+    backup_dir = get_backup_dir(project_dir)
+    if not backup_dir.is_dir():
+        return []
+    entries: list[tuple[tuple[str, str, int, int, str], dict[str, Any]]] = []
+    try:
+        candidates = list(backup_dir.iterdir())
+    except OSError:
+        return []
+    for path in candidates:
+        if path.suffix.lower() != ".zip":
+            continue
+        parsed = _parse_backup_entry(path)
+        if parsed is not None:
+            entries.append(parsed)
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in entries]
+
+
+def prune_local_backups(project_dir: Path = APP_DIR, max_keep: int = MAX_BACKUPS) -> list[Path]:
+    """Keep at most *max_keep* newest backups and remove older ones."""
+    keep_count = max(0, int(max_keep))
+    backups = list_local_backups(project_dir)
+    removed: list[Path] = []
+    for old in backups[keep_count:]:
+        old_path = Path(old["path"])
+        try:
+            old_path.unlink()
+            removed.append(old_path)
+        except OSError:
+            pass
+    return removed
+
+
+def create_local_backup(project_dir: Path = APP_DIR, max_keep: int = MAX_BACKUPS) -> dict[str, Any]:
+    """Create a lightweight ZIP backup of the current app files and prune old backups."""
+    current_version = read_local_version(project_dir)
+    safe_ver = re.sub(r"[^A-Za-z0-9._-]", "_", current_version or "0.0.0")
+    now = datetime.now()
+    stamp = now.strftime("%Y%m%d-%H%M%S")
+
+    backup_dir = get_backup_dir(project_dir)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    final_name = f"backup-v{safe_ver}-{stamp}.zip"
+    final_path = backup_dir / final_name
+    seq = 1
+    while final_path.exists():
+        final_name = f"backup-v{safe_ver}-{stamp}-{seq}.zip"
+        final_path = backup_dir / final_name
+        seq += 1
+
+    tmp_path = backup_dir / f".tmp-{final_name}"
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for entry in sorted(project_dir.iterdir(), key=lambda p: p.name.lower()):
+                if entry.is_symlink() or _is_preserved(entry.name):
+                    continue
+                if entry.is_file():
+                    if _is_backup_app_file(entry.name) and not _should_exclude_backup_entry(entry.name):
+                        zf.write(entry, arcname=entry.name)
+                elif entry.is_dir() and _is_backup_app_dir(entry.name):
+                    for root, dirs, files in os.walk(entry):
+                        root_path = Path(root)
+                        dirs[:] = sorted(
+                            d
+                            for d in dirs
+                            if not _should_exclude_backup_entry(d) and not (root_path / d).is_symlink()
+                        )
+                        for fname in sorted(files):
+                            file_path = root_path / fname
+                            if file_path.is_symlink() or _should_exclude_backup_entry(fname):
+                                continue
+                            rel = file_path.relative_to(project_dir)
+                            zf.write(file_path, arcname=rel.as_posix())
+        os.replace(tmp_path, final_path)
+    except Exception as exc:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise UpdaterError(f"Could not create local backup before updating: {exc}") from exc
+
+    prune_local_backups(project_dir, max_keep=max_keep)
+    info = parse_backup_info(final_path)
+    if info is None:
+        raise UpdaterError("Created local backup could not be verified.")
+    return info
+
+
 def check_for_update(project_dir: Path = APP_DIR, timeout: float = 3.0) -> dict[str, Any]:
     """Check GitHub for the latest Onera release without raising on network errors."""
     current_version = read_local_version(project_dir)
@@ -535,15 +911,20 @@ def check_for_update(project_dir: Path = APP_DIR, timeout: float = 3.0) -> dict[
 def download_and_apply_update(
     project_dir: Path = APP_DIR,
     branch: str = "",
+    version: str = "",
     force: bool = False,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Download the latest release (or branch) ZIP and apply it in place.
+    """Download a GitHub release (latest or specific tag) or branch ZIP and apply it.
 
-    Strictly preserves `.venv`, `.git`, `.onera_sessions`, `demo_data`, and
-    user folders. Returns metadata including `deps_changed` so a caller like
-    Onera Hub can run `uv sync` outside the active `.venv` process if needed.
+    Automatically creates a lightweight local backup before modifying files,
+    strictly preserves `.venv`, `.git`, `.onera_sessions`, `.onera_prefs.json`,
+    `demo_data`, `.onera_backups`, and user folders, and returns metadata
+    including `deps_changed` so Onera Hub can run `uv sync` outside `.venv`.
     """
+    if branch.strip() and version.strip():
+        raise UpdaterError("Cannot specify both a branch and a version tag at the same time.")
+
     def _report(pct: float, msg: str) -> None:
         if progress_cb is not None:
             progress_cb(pct, msg)
@@ -553,14 +934,32 @@ def download_and_apply_update(
     target_label = ""
     download_url = ""
     asset_label = ""
+    fallback_tag = ""
 
-    _report(0.15, "Checking GitHub for the latest Onera release...")
-    if branch.strip():
+    if version.strip():
+        clean_ver = version.strip()
+        _report(0.15, f"Looking up Onera {clean_ver} on GitHub...")
+        release = fetch_release_by_tag(clean_ver, old_version, timeout=15.0)
+        if release is not None:
+            tag_ver = normalize_version(str(release.get("tag_name") or clean_ver))
+            html_url = str(release.get("html_url") or "")
+            if html_url.startswith("https://github.com/"):
+                release_url = html_url
+            download_url, asset_label = select_release_zip_url(release)
+            target_label = f"v{tag_ver}" if tag_ver else clean_ver
+        else:
+            fallback_tag = clean_ver
+            norm = normalize_version(clean_ver)
+            target_label = f"v{norm}" if norm else clean_ver
+            asset_label = f"{clean_ver}.zip"
+    elif branch.strip():
+        _report(0.15, "Checking GitHub branch snapshot...")
         clean_branch = branch.strip()
         target_label = f"branch '{clean_branch}'"
         download_url = BRANCH_ZIP_URL.format(branch=clean_branch)
         asset_label = f"{clean_branch}.zip"
     else:
+        _report(0.15, "Checking GitHub for the latest Onera release...")
         release = fetch_latest_release(old_version, timeout=15.0)
         if release is None:
             target_label = "branch 'main'"
@@ -596,13 +995,21 @@ def download_and_apply_update(
         extract_dir = tmp_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
 
-        _report(0.35, f"Downloading {target_label} ({asset_label})...")
-        download_archive(download_url, archive_path, old_version, timeout=60.0)
+        _report(0.32, f"Downloading {target_label} ({asset_label})...")
+        if fallback_tag:
+            target_label, asset_label = _download_tag_source_archive(
+                fallback_tag, archive_path, old_version, timeout=60.0
+            )
+        else:
+            download_archive(download_url, archive_path, old_version, timeout=60.0)
 
-        _report(0.62, "Extracting archive...")
+        _report(0.55, "Extracting archive...")
         source_root = safe_extract_zip(archive_path, extract_dir)
 
-        _report(0.80, "Updating Onera files (preserving .venv, sessions & data)...")
+        _report(0.68, f"Backing up current version (v{old_version})...")
+        backup_info = create_local_backup(project_dir)
+
+        _report(0.80, f"Installing {target_label} (preserving .venv, sessions & data)...")
         updated_files = apply_update_from_dir(source_root, project_dir)
 
     _report(0.90, "Checking dependency manifest...")
@@ -619,6 +1026,61 @@ def download_and_apply_update(
         "target_label": target_label,
         "release_url": release_url,
         "already_up_to_date": False,
+        "backup_filename": backup_info["filename"],
+        "backup_path": backup_info["path"],
+    }
+
+
+def restore_from_backup(
+    backup_path: Path,
+    project_dir: Path = APP_DIR,
+    create_safety_backup: bool = True,
+    progress_cb: Callable[[float, str], None] | None = None,
+) -> dict[str, Any]:
+    """Restore Onera application files offline from a local backup ZIP."""
+    resolved = Path(backup_path)
+    if not resolved.is_file():
+        raise UpdaterError(f"Backup archive was not found: {resolved}")
+
+    def _report(pct: float, msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(pct, msg)
+
+    old_version = read_local_version(project_dir)
+    before_pyproject = _hash_file(project_dir / "pyproject.toml")
+    before_uv_lock = _hash_file(project_dir / "uv.lock")
+
+    safety_backup: dict[str, Any] | None = None
+    with tempfile.TemporaryDirectory(prefix="onera_restore_") as tmp_str:
+        extract_dir = Path(tmp_str) / "extracted"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        # Extract and validate before creating/pruning backups so restoring the oldest kept backup works.
+        _report(0.25, "Verifying local backup archive...")
+        source_root = safe_extract_zip(resolved, extract_dir)
+        target_ver = read_local_version(source_root)
+
+        if create_safety_backup:
+            _report(0.50, f"Backing up current version (v{old_version})...")
+            safety_backup = create_local_backup(project_dir)
+
+        _report(0.75, f"Restoring v{target_ver} (preserving .venv, sessions & data)...")
+        updated_files = apply_update_from_dir(source_root, project_dir)
+
+    _report(0.90, "Checking dependency manifest...")
+    after_pyproject = _hash_file(project_dir / "pyproject.toml")
+    after_uv_lock = _hash_file(project_dir / "uv.lock")
+    deps_changed = (before_pyproject != after_pyproject) or (before_uv_lock != after_uv_lock)
+    new_version = read_local_version(project_dir)
+
+    return {
+        "old_version": old_version,
+        "new_version": new_version,
+        "updated_files": updated_files,
+        "deps_changed": deps_changed,
+        "target_label": f"v{new_version}",
+        "restored_from": resolved.name,
+        "backup_filename": safety_backup["filename"] if safety_backup else None,
     }
 
 
@@ -632,7 +1094,26 @@ def prompt_yes_no(question: str) -> bool:
     return answer in ("y", "yes")
 
 
+def _resolve_backup_cli_path(raw_path: str, project_dir: Path = APP_DIR) -> Path:
+    candidate = Path(raw_path)
+    if candidate.is_file():
+        return candidate
+    in_backup_dir = get_backup_dir(project_dir) / raw_path
+    if in_backup_dir.is_file():
+        return in_backup_dir
+    raise UpdaterError(f"Backup file not found: {raw_path}")
+
+
 def run_updater(args: argparse.Namespace) -> int:
+    branch = (getattr(args, "branch", "") or "").strip()
+    version = (getattr(args, "version", "") or "").strip()
+    restore_backup = (getattr(args, "restore_backup", "") or "").strip()
+
+    if restore_backup and (branch or version or args.check_only):
+        raise UpdaterError("--restore-backup cannot be combined with --version, --branch, or --check-only.")
+    if branch and version:
+        raise UpdaterError("--version and --branch cannot be used together.")
+
     local_version = read_local_version(APP_DIR)
     print(f"Onera Updater — installed version: v{local_version}", flush=True)
 
@@ -641,21 +1122,28 @@ def run_updater(args: argparse.Namespace) -> int:
         running_list = ", ".join(running)
         raise UpdaterError(
             f"Onera appears to be currently running ({running_list}).\n"
-            "Please close Onera, or use the Update Now button inside the Onera Hub."
+            "Please close Onera, or use Switch Version / Update Now inside the Onera Hub."
         )
 
-    target_label: str
-    download_url: str
-    asset_label: str
-    release_url: str = RELEASES_URL
+    def _cli_progress(_pct: float, msg: str) -> None:
+        print(msg, flush=True)
 
-    if args.branch:
-        branch = args.branch.strip()
-        target_label = f"branch '{branch}'"
-        download_url = BRANCH_ZIP_URL.format(branch=branch)
-        asset_label = f"{branch}.zip"
-        print(f"Fetching latest snapshot from GitHub branch '{branch}'...", flush=True)
-    else:
+    if restore_backup:
+        backup_path = _resolve_backup_cli_path(restore_backup, APP_DIR)
+        print(f"Restoring offline from backup '{backup_path.name}'...", flush=True)
+        result = restore_from_backup(backup_path, project_dir=APP_DIR, progress_cb=_cli_progress)
+        if result.get("backup_filename"):
+            print(f"Saved pre-restore backup: {result['backup_filename']}", flush=True)
+        print(f"Restored {result['updated_files']} application file(s).", flush=True)
+        if result["deps_changed"] or args.force:
+            run_uv_sync(APP_DIR)
+        else:
+            print("Dependencies unchanged; skipping uv sync.", flush=True)
+        print(f"\nOnera is now at v{result['new_version']}.", flush=True)
+        print("Your virtual environment, saved sessions, and data folders were preserved.", flush=True)
+        return 0
+
+    if not branch and not version:
         print("Checking GitHub for the latest Onera release...", flush=True)
         release = fetch_latest_release(local_version)
         if release is None:
@@ -663,16 +1151,13 @@ def run_updater(args: argparse.Namespace) -> int:
                 "No published GitHub Release found yet; falling back to the 'main' branch snapshot.",
                 flush=True,
             )
-            target_label = "branch 'main'"
-            download_url = BRANCH_ZIP_URL.format(branch="main")
-            asset_label = "main.zip"
+            if args.check_only:
+                return 0
         else:
             latest_version = normalize_version(str(release.get("tag_name") or ""))
             if not latest_version:
                 raise UpdaterError("Latest GitHub Release is missing a valid version tag.")
-            release_url = str(release.get("html_url") or release_url)
-            download_url, asset_label = select_release_zip_url(release)
-            target_label = f"v{latest_version}"
+            release_url = str(release.get("html_url") or RELEASES_URL)
 
             if is_newer_version(latest_version, local_version):
                 print(
@@ -697,34 +1182,42 @@ def run_updater(args: argparse.Namespace) -> int:
     if args.check_only:
         return 0
 
-    with tempfile.TemporaryDirectory(prefix="onera_update_") as tmp_str:
-        tmp_dir = Path(tmp_str)
-        archive_path = tmp_dir / "onera_release.zip"
-        extract_dir = tmp_dir / "extracted"
-        extract_dir.mkdir(parents=True, exist_ok=True)
+    # At this point either branch/version was explicitly requested, an update is available, or reinstall was confirmed.
+    force_apply = bool(args.force or (not branch and not version))
+    result = download_and_apply_update(
+        project_dir=APP_DIR,
+        branch=branch,
+        version=version,
+        force=force_apply,
+        progress_cb=_cli_progress,
+    )
+    if result.get("backup_filename"):
+        print(f"Saved pre-update backup: {result['backup_filename']}", flush=True)
+    print(f"Replaced {result['updated_files']} application file(s).", flush=True)
 
-        print(f"\nDownloading {target_label} ({asset_label})...", flush=True)
-        download_archive(download_url, archive_path, local_version)
+    if result["deps_changed"] or args.force:
+        run_uv_sync(APP_DIR)
+    else:
+        print("Dependencies unchanged; skipping uv sync.", flush=True)
 
-        print("Extracting archive...", flush=True)
-        source_root = safe_extract_zip(archive_path, extract_dir)
-
-        print("Updating Onera files (preserving .venv, sessions, demo_data, and user folders)...", flush=True)
-        count = apply_update_from_dir(source_root, APP_DIR)
-
-    new_version = read_local_version(APP_DIR)
-    print(f"Replaced {count} application file(s).", flush=True)
-
-    run_uv_sync(APP_DIR)
-
-    print(f"\nOnera is now at v{new_version}.", flush=True)
+    print(f"\nOnera is now at v{result['new_version']}.", flush=True)
     print("Your virtual environment, saved sessions, and data folders were preserved.", flush=True)
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Update Onera in place from the latest GitHub Release without Git."
+        description="Update Onera in place from GitHub Releases or local backups without Git."
+    )
+    parser.add_argument(
+        "--version",
+        default="",
+        help="Install a specific published GitHub Release or tag (e.g. --version v1.0.0).",
+    )
+    parser.add_argument(
+        "--restore-backup",
+        default="",
+        help="Restore offline from a local backup ZIP path or filename in .onera_backups/.",
     )
     parser.add_argument(
         "--branch",

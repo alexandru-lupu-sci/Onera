@@ -157,7 +157,7 @@
         </div>
         <div class="update-actions">
           <button type="button" id="check_updates_btn" class="btn">Check for Updates</button>
-          <button type="button" id="repair_btn" class="btn" title="Download latest release or main snapshot and verify environment">Reinstall / Repair</button>
+          <button type="button" id="switch_version_btn" class="btn" title="Install another release or revert offline">Switch Version</button>
           <button type="button" id="update_now_btn" class="btn btn-sage" disabled>Update Now</button>
         </div>
       </div>
@@ -207,7 +207,7 @@
             <li>Click <strong>Open in App</strong> (for a dedicated window) or <strong>Open in Browser</strong> on <strong>SleepScorer</strong>, <strong>Pre-Awakening</strong>, or <strong>EEG Data Generator</strong>.</li>
             <li>Wait ~15–25 seconds on your very first launch while the analysis tools load; after that, switching windows is instant.</li>
             <li>Run multiple tools at the same time—closing an app window stops only that tool.</li>
-            <li>When a new version is available, click <strong>Update Now</strong> to update safely while keeping your recordings and saved work intact.</li>
+            <li>When a new version is available, click <strong>Update Now</strong>—or open <strong>Switch Version</strong> to move to any release or revert offline—while keeping your recordings and saved work intact.</li>
           </ol>
         </div>
         <div class="how-tip">
@@ -216,6 +216,46 @@
       </div>
       <div class="how-support-footer">
         Onera is free and open-source (BSD-3-Clause). Enjoying it? <a href="https://ko-fi.com/alexandrulupusci" data-external="1" target="_blank" rel="noopener">Support development on Ko-fi</a>.
+      </div>
+    </div>
+  </div>
+
+  <!-- Switch Version Modal -->
+  <div id="versions_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="versions_modal_title">
+    <div class="onera-card onera-modal-card versions-modal-card">
+      <div class="onera-modal-head">
+        <div class="versions-head-title">
+          <h3 id="versions_modal_title">Switch Version</h3>
+          <span id="versions_installed_badge" class="version-badge">v1.0.0</span>
+        </div>
+        <div class="versions-head-actions">
+          <button type="button" id="versions_refresh_btn" class="btn btn-sm">Refresh</button>
+          <button type="button" id="versions_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+
+      <div class="onera-modal-body">
+        <div id="versions_revert_banner" class="revert-banner hidden">
+          <div class="revert-banner-info">
+            <div id="revert_banner_title" class="revert-banner-title">Previous version available offline</div>
+            <div id="revert_banner_meta" class="revert-banner-meta"></div>
+            <select id="revert_backup_select" class="revert-backup-select hidden" aria-label="Choose local backup"></select>
+          </div>
+          <button type="button" id="revert_now_btn" class="btn btn-sky">Revert Now</button>
+        </div>
+
+        <div class="versions-section-head">
+          <span>Published Releases</span>
+          <span id="versions_status_note" class="versions-status-note"></span>
+        </div>
+
+        <div id="versions_empty_state" class="versions-empty-state hidden"></div>
+        <div id="versions_list" class="releases-list"></div>
+      </div>
+
+      <div class="versions-modal-footer">
+        <span class="versions-footer-note">Your recordings, sessions, and settings are always kept.</span>
+        <button type="button" id="repair_btn" class="btn btn-sm" title="Reinstall latest files and verify packages">Reinstall / Repair</button>
       </div>
     </div>
   </div>
