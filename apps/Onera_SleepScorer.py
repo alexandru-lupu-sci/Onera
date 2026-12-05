@@ -17,6 +17,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+# Disable Numba before importing MNE to avoid JIT startup overhead.
 os.environ.setdefault("MNE_USE_NUMBA", "false")
 
 import uvicorn
@@ -39,6 +40,7 @@ class _OneraServer(uvicorn.Server):
 
     def install_signal_handlers(self) -> None:
         super().install_signal_handlers()
+        # Hook terminal close (SIGHUP) and Windows console/Hub stop (SIGBREAK) for clean SSE exit.
         for sig_name in ("SIGHUP", "SIGBREAK"):
             sig = getattr(signal, sig_name, None)
             if sig is not None:

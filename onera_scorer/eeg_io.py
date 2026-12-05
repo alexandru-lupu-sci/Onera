@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import warnings
 
+# Must precede `import mne` to avoid Numba JIT startup overhead and packaging issues.
 os.environ.setdefault("MNE_USE_NUMBA", "false")
 
 import mne
@@ -22,6 +23,7 @@ from scipy import signal as scipy_signal
 from sklearn.exceptions import InconsistentVersionWarning
 
 mne.set_log_level("ERROR")
+# Suppress benign scikit-learn version mismatch warnings when YASA unpickles its classifiers.
 warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
 
 SUPPORTED_EEG_EXTS = (".vhdr", ".edf", ".bdf", ".fif", ".set", ".gdf")
@@ -552,7 +554,6 @@ def parse_saved_scoring_file(
     else:
         fmt = ".txt"
         row_idx = 0
-        first_seen = False
         for line in lines:
             ls = line.strip()
             if not ls or ls.startswith(("#", ";", "//")):
@@ -561,10 +562,6 @@ def parse_saved_scoring_file(
             if not toks:
                 continue
             st_canon, has_ma0 = _parse_stage_and_ma(toks[0])
-            if not first_seen:
-                first_seen = True
-                if st_canon is None:
-                    continue
             if st_canon is None:
                 continue
             has_ma1 = len(toks) >= 2 and toks[1].strip().upper() in ("1", "TRUE", "YES", "MA", "+MA")
@@ -726,6 +723,7 @@ def parse_scoring_upload(
     warn_m = [str(meta["warning"])] if meta.get("warning") else []
     if sidecar is not None:
         meta["sidecar_used"] = True
+        # 2-column .txt files encode both W and UNS as 0; restore UNS from the companion sidecar.
         if meta.get("format") == ".txt" and sidecar.get("final_stages") is not None:
             sc_finals: list[str] = sidecar["final_stages"]  # type: ignore[assignment]
             for si in range(min(n_epochs, len(sc_finals))):
@@ -1164,6 +1162,7 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
     resp_candidates = [ch for ch in ch_list if ch_types.get(ch) == "resp"]
 
     standalone_mastoids = {"M1", "M2", "A1", "A2"}
+    # Pre-referenced bipolar EEG derivations (e.g. C4-M1, Fpz-Cz) must not be double-referenced against mastoids.
     all_bipolar_eeg = bool(eeg_candidates) and all("-" in c for c in eeg_candidates)
     default_refs = (
         []
@@ -1184,7 +1183,7 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
     # EOG -> Frontal EEG -> Central EEG -> Occipital EEG -> Chin EMG -> ECG -> Respiration
     default_visual_chs: list[str] = []
 
-    # 1) EOG: up to 2 channels at top
+    # EOG: up to 2 channels at top
     vis_non_ref_eog = [ec for ec in eog_candidates if ec not in default_refs]
     eog_pref_order: list[str] = []
     for p in eog_prefs:
@@ -1199,7 +1198,7 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
         if ec not in default_visual_chs:
             default_visual_chs.append(ec)
 
-    # 2) EEG: Frontal (F3, F4) -> Central (C3, C4) -> Occipital (O1, O2) or bipolar/EEG fallbacks
+    # EEG: Frontal (F3, F4) -> Central (C3, C4) -> Occipital (O1, O2) or bipolar/EEG fallbacks
     vis_non_ref_eegs = [c for c in eeg_candidates if c not in default_refs]
     std_aasm_sites = ("F3", "F4", "C3", "C4", "O1", "O2")
     aasm_eegs = _match_sites_in_order(vis_non_ref_eegs, std_aasm_sites)
@@ -1211,13 +1210,13 @@ def compute_channel_defaults(ch_names: list[str], marker_labels: list[str]) -> d
             if c not in default_visual_chs:
                 default_visual_chs.append(c)
 
-    # 3) EMG: 1 primary chin/generic EMG (secondary/lab EMGs like EMG_eye or Leg remain unselected by default)
+    # EMG: 1 primary chin/generic EMG (secondary/lab EMGs like EMG_eye or Leg remain unselected by default)
     primary_emgs = [mc for mc in emg_sorted if mc not in default_refs and _emg_priority(mc)[0] <= 2]
     for mc in primary_emgs[:1]:
         if mc not in default_visual_chs:
             default_visual_chs.append(mc)
 
-    # 4) Cardiorespiratory context: 1 ECG + up to 2 Respiration channels when present
+    # Cardiorespiratory context: 1 ECG + up to 2 Respiration channels when present
     for cc in [c for c in ecg_candidates if c not in default_refs][:1]:
         if cc not in default_visual_chs:
             default_visual_chs.append(cc)
@@ -1264,6 +1263,7 @@ def resolve_preset_channels(
         targets = list(custom_eegs or [])
     elif preset_label in MULTI_ELECTRODE_PRESETS:
         targets = MULTI_ELECTRODE_PRESETS[preset_label]
+    # Legacy label prefixes kept for backwards compatibility with older saved presets.
     elif str(preset_label).startswith("Preset 1:"):
         targets = ["F3", "F4", "C3", "C4"]
     elif str(preset_label).startswith("Preset 2:"):
@@ -1340,6 +1340,7 @@ def compute_wake_overrides(
     ignore_pairs: list[tuple[str, str]],
 ) -> tuple[int, np.ndarray, list[str], pd.DataFrame]:
     """Compute per-epoch forced Wake override sources and shaded interval records."""
+    # BrainVision positions are 1-indexed; test each epoch's 15s midpoint so overrides trigger at >=50% overlap.
     ep_len_samps = int(round(30.0 * fs_marker))
     p_starts = np.array([1 + ep * ep_len_samps for ep in range(n_epochs)], dtype=np.int64)
     p_mids = p_starts + (ep_len_samps / 2.0)
@@ -1444,6 +1445,8 @@ def prepare_display_waveforms(
     sos_emg = None
     sos_ecg = None
     sos_resp = None
+    # 4th-order Butterworth SOS + sosfiltfilt keeps high-rate filtering numerically stable with zero phase lag
+    # across AASM passbands (EEG/EOG 0.3-35 Hz, EMG 10-70 Hz, ECG 0.5-35 Hz, Resp 0.1-2 Hz).
     if n_s > 30:
         if nyq > 1.5:
             hi = min(35.0, nyq - 1.0)
@@ -1451,8 +1454,6 @@ def prepare_display_waveforms(
                 sos_eeg = scipy_signal.butter(4, [0.3 / nyq, hi / nyq], btype="bandpass", output="sos")
             if hi > 0.5:
                 sos_ecg = scipy_signal.butter(4, [0.5 / nyq, hi / nyq], btype="bandpass", output="sos")
-            else:
-                sos_ecg = scipy_signal.butter(4, 0.5 / nyq, btype="highpass", output="sos")
         elif nyq > 0.6:
             sos_ecg = scipy_signal.butter(4, 0.5 / nyq, btype="highpass", output="sos")
         if nyq > 2.2:
@@ -1469,6 +1470,7 @@ def prepare_display_waveforms(
     ylims: list[float] = []
     for ci, ctype in enumerate(types_list):
         raw64 = np.asarray(data_v[ci], dtype=np.float64)
+        # Convert bioelectric leads from V to uV; median-center non-bioelectric channels in native units.
         if ctype in ("eeg", "eog"):
             ch64 = raw64 * 1e6
             if sos_eeg is not None:
@@ -1500,6 +1502,7 @@ def prepare_display_waveforms(
         else:
             fin_abs = np.empty(0, dtype=np.float32)
 
+        # Strided percentile auto-scaling keeps transient electrode-pop artifacts from flattening normal traces.
         if ctype == "emg":
             p88 = float(np.percentile(fin_abs, 88)) if fin_abs.size > 0 else 15.0
             ylims.append(max(15.0, min(40.0, p88 * 1.3)))
@@ -1701,7 +1704,8 @@ def build_hypnogram_events(
     plot_events: list[dict[str, object]],
     n_epochs: int,
 ) -> tuple[list[list[object]], list[list[object]]]:
-    """Prepare bounded/binned recording event lists for 60 FPS hypnogram canvas rendering."""
+    """Prepare bounded/binned recording event lists for hypnogram canvas rendering."""
+    # Recordings with >250 events are bucketed (~200 bins) and thinned to <=120 lines while preserving rare landmarks.
     marker_events: list[dict[str, object]] = []
     line_events: list[dict[str, object]] = []
     if not plot_events:
@@ -1791,22 +1795,6 @@ def normalize_export_fmt_key(fmt_choice: str) -> str:
     if ".vmrk" in low:
         return "vmrk"
     return "markers"
-
-
-def suggest_export_filename(fmt_key: str, stem: str) -> tuple[str, bool]:
-    """Return suggested filename and whether the format supports embedding original events."""
-    bids_base = re.sub(r"_(eeg|ieeg|meg|psg)$", "", stem, flags=re.IGNORECASE)
-    if fmt_key == "txt":
-        return f"{stem}.txt", False
-    if fmt_key == "bids_tsv":
-        return f"{bids_base}_events.tsv", True
-    if fmt_key == "mne_csv":
-        return f"{stem}_annotations.csv", True
-    if fmt_key == "rich_csv":
-        return f"{stem}_hypnogram.csv", False
-    if fmt_key == "vmrk":
-        return f"{stem}.vmrk", True
-    return f"{stem}.Markers", True
 
 
 def resolve_export_filename(fmt_key: str, raw_name: str, stem: str) -> str:

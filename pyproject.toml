@@ -1,8 +1,9 @@
 [project]
 name = "onera"
 version = "1.0.0"
-description = "Interactive EEG pipeline for sleep scoring and pre-awakening analysis"
+description = "Interactive EEG analysis pipelines"
 readme = "README.md"
+license = "BSD-3-Clause"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.115.0",

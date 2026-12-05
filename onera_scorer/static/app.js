@@ -25,10 +25,6 @@
     return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
   }
 
-  function isCalibrationMarker(desc) {
-    return /eyes?|teeth|blink|calib|biocal/i.test(String(desc || ""));
-  }
-
   function apiJson(url, opts) {
     return fetch(url, opts).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
@@ -40,7 +36,6 @@
     });
   }
 
-  /* ---- Theme Management (Light -> Night -> Dark OLED) ---- */
   var THEME_ORDER = ["light", "night", "dark"];
 
   function detectInitialTheme() {
@@ -98,7 +93,6 @@
     applyTheme(THEME_ORDER[nextIdx], true);
   }
 
-  /* ---- Searchable Combobox ---- */
   function createComboBox(containerEl, onSelect) {
     var options = [];
     var value = "";
@@ -191,12 +185,10 @@
         triggerText.textContent = value || "(None)";
         trigger.disabled = options.length === 0;
         closeMenu();
-      },
-      getValue: function () { return value; }
+      }
     };
   }
 
-  /* ---- Chip Multi-Select ---- */
   function createMultiSelect(containerEl, onChange) {
     var allOptions = [];
     var selected = [];
@@ -315,7 +307,6 @@
     };
   }
 
-  /* ---- Application State ---- */
   var state = {
     recMeta: null,
     ignorePairs: [["", ""]],
@@ -329,7 +320,18 @@
     autoAdvance: true,
     isFS: false,
     showKeys: false,
-    progressES: null
+    progressES: null,
+    sessionGen: 0,
+    editQueue: Promise.resolve(),
+    editSeq: 0,
+    pendingEdits: 0,
+    epochEditSeq: {},
+    localUndoStack: [],
+    serverHadPreexistingUndo: false,
+    maReviewedSet: new Set(),
+    sessionStats: { meanConf: 0, meanAgr: 0 },
+    domCache: { row1: "", row2: "", votes: "", consIrr: "", fsSum: "" },
+    probBarNodes: null
   };
 
   var recCombo = null;
@@ -364,7 +366,6 @@
     }
   }
 
-  /* ---- Recording Config & Ignore Pairs ---- */
   function fillSelect(selEl, opts, selectedVal, noneLabel) {
     selEl.innerHTML = "";
     if (noneLabel !== null && noneLabel !== undefined) {
@@ -726,7 +727,6 @@
       });
   }
 
-  /* ---- Consensus Label Inference ---- */
   function stripScoringExt(name) {
     var s = String(name || "").trim();
     if (/\.onera\.json$/i.test(s)) return s.slice(0, -11);
@@ -738,6 +738,7 @@
     var s2 = stripScoringExt(name2);
     if (!s1 || !s2 || s1 === s2) return ["Scorer 1", "Scorer 2"];
 
+    // Trim shared prefix/suffix only along delimiter boundaries so words like RaterA/RaterB stay intact.
     var maxP = Math.min(s1.length, s2.length);
     var pLen = 0;
     while (pLen < maxP && s1[pLen] === s2[pLen]) pLen++;
@@ -805,7 +806,6 @@
     });
   }
 
-  /* ---- Scoring Start & SSE Progress ---- */
   function startScoring(mode) {
     if (!state.recMeta) return;
     if (state.progressES) {
@@ -945,7 +945,6 @@
       });
   }
 
-  /* ---- Workspace Rendering & Derived Hypnogram State ---- */
   function computeHypnoDerived() {
     var sess = state.session;
     var nEp = sess.n_ep;
@@ -974,10 +973,12 @@
         yv = STAGE_Y_MAP[st];
         lastScoredY = yv;
       } else if (st === "ART") {
+        // Inherit neighboring sleep stage Y so ART spans keep the trace continuous while drawing in coral.
         yv = lastScoredY !== null ? lastScoredY : firstScoredY;
         artIdx.push(i);
         isArtArr[i] = 1;
       } else if (st === "UNS") {
+        // Place Manual unscored epochs on a dedicated row below N3 (-0.65).
         yv = isManual ? -0.65 : 4.0;
       } else {
         yv = 4.0;
@@ -1049,6 +1050,7 @@
           else visKind.push("norm");
           visR.push(isSel ? 5.0 : ((isFl || isEd) ? 4.0 : 3.2));
         }
+        // lblEd encoding: 0=flagged, 1=edited/resolved, 2=ART
         if (isEd || isFl || isA) {
           lblIdx.push(j);
           lblEd.push(isA ? 2 : ((isCons ? isRes : isEd) ? 1 : 0));
@@ -1213,14 +1215,12 @@
         pillHtml("Note:", ep.flag_reason[idx]);
     } else {
       var nFlagged = (sess.flagged_indices || []).length;
-      var nEdited = 0, sumConf = 0, sumAgr = 0;
+      var nEdited = 0;
       for (var k = 0; k < nEp; k++) {
         if (ep.is_manual_edit[k]) nEdited++;
-        sumConf += Number(ep.confidence_pct[k] || 0);
-        sumAgr += Number(ep.agreement_pct[k] || 0);
       }
-      var meanConf = nEp > 0 ? sumConf / nEp : 0;
-      var meanAgr = nEp > 0 ? sumAgr / nEp : 0;
+      var meanConf = state.sessionStats ? state.sessionStats.meanConf : 0;
+      var meanAgr = state.sessionStats ? state.sessionStats.meanAgr : 0;
       var isMultiEeg = (sess.active_eegs || []).length > 1;
       row1 =
         pillHtml("Recording:", sess.recording_label, null, null, null, false, "onera-fs-hide-pill") +
@@ -1256,13 +1256,55 @@
     return { row1: row1, row2: row2 };
   }
 
+  function ensureProbBarNodes() {
+    var container = $("prob_bars");
+    if (!container) return null;
+    if (state.probBarNodes && state.probBarNodes.length === PROB_DISPLAY_INDICES.length && container.children.length === PROB_DISPLAY_INDICES.length) {
+      return state.probBarNodes;
+    }
+    container.innerHTML = "";
+    var nodes = [];
+    for (var di = 0; di < PROB_DISPLAY_INDICES.length; di++) {
+      var si = PROB_DISPLAY_INDICES[di];
+      var sname = STAGE_ORDER[si];
+      var bar = document.createElement("div");
+      bar.className = "onera-prob-bar";
+      var fill = document.createElement("span");
+      fill.className = "onera-prob-fill";
+      var thrEl = document.createElement("span");
+      thrEl.className = "onera-prob-thresh";
+      var lbl = document.createElement("span");
+      lbl.className = "onera-prob-lbl";
+      lbl.textContent = sname;
+      var val = document.createElement("span");
+      val.className = "onera-prob-val";
+      bar.appendChild(fill);
+      bar.appendChild(thrEl);
+      bar.appendChild(lbl);
+      bar.appendChild(val);
+      container.appendChild(bar);
+      nodes.push({ si: si, sname: sname, bar: bar, fill: fill, thr: thrEl, val: val });
+    }
+    state.probBarNodes = nodes;
+    return nodes;
+  }
+
   function updateSummaryAndSidebar() {
     if (!state.session) return;
+    var isManual = Boolean(state.session.is_manual_mode);
     var rows = buildSummaryRowsHtml();
-    $("summary_row_global").innerHTML = rows.row1;
-    $("summary_row_epoch").innerHTML = rows.row2;
+    if (!(state.isFS && !isManual)) {
+      if (state.domCache.row1 !== rows.row1) {
+        $("summary_row_global").innerHTML = rows.row1;
+        state.domCache.row1 = rows.row1;
+      }
+      if (state.domCache.row2 !== rows.row2) {
+        $("summary_row_epoch").innerHTML = rows.row2;
+        state.domCache.row2 = rows.row2;
+      }
+    }
 
-    if (!state.session.is_manual_mode) {
+    if (!isManual) {
       var sess = state.session;
       var idx = state.activeEp;
       var ep = sess.epochs;
@@ -1329,11 +1371,15 @@
         var agrStr = (irr.agree_pct !== null && irr.agree_pct !== undefined) ? (Number(irr.agree_pct).toFixed(1) + "%") : "n/a";
         var kapStr = (irr.kappa !== null && irr.kappa !== undefined) ? Number(irr.kappa).toFixed(3) : "n/a";
         var tieNote = cons.auto_resolve_yasa ? ("<div>YASA Ties Broken: <strong>" + Number(cons.n_yasa_resolved || 0) + "</strong></div>") : "";
-        $("cons_irr_box").innerHTML =
+        var irrHtml =
           "<div>Agree: <strong>" + escHtml(agrStr) + "</strong> · κ = <strong>" + escHtml(kapStr) + "</strong></div>" +
           "<div>Resolved: <strong>" + Number(counts.n_resolved || 0) + "</strong> / " + Number(counts.total_flagged || 0) +
           " (<strong>" + Number(counts.n_unresolved || 0) + "</strong> left)</div>" +
           tieNote;
+        if (state.domCache.consIrr !== irrHtml) {
+          $("cons_irr_box").innerHTML = irrHtml;
+          state.domCache.consIrr = irrHtml;
+        }
       } else {
         var epConf = Number(ep.confidence_pct[idx] || 0);
         var lowConf = epConf < thresh;
@@ -1350,32 +1396,41 @@
         var votesStr = isConsMode && ep.raw_yasa_stage
           ? ("YASA (" + winStage + "): " + (ep.pass_votes[idx] || "—"))
           : ep.pass_votes[idx];
-        $("prob_votes").innerHTML = "Votes: <strong style='color:var(--onera-fg);'>" + escHtml(votesStr) + "</strong>";
+        var votesHtml = "Votes: <strong style='color:var(--onera-fg);'>" + escHtml(votesStr) + "</strong>";
+        if (state.domCache.votes !== votesHtml) {
+          $("prob_votes").innerHTML = votesHtml;
+          state.domCache.votes = votesHtml;
+        }
         $("prob_thresh_lbl").textContent = "Thresh " + Math.round(thresh) + "%";
 
-        var barsHtml = "";
-        for (var di = 0; di < PROB_DISPLAY_INDICES.length; di++) {
-          var si = PROB_DISPLAY_INDICES[di];
-          var sname = STAGE_ORDER[si];
-          var pv = Number(probs[si] || 0);
-          var isW = sname === winStage;
-          var pvW = Math.min(100.0, Math.max(0.0, pv));
-          var fillBg = isW ? "var(--onera-prob-win-bg)" : "var(--onera-prob-sec-bg)";
-          var barBorder = isW ? " style='border-color:var(--onera-sky-border);'" : "";
-          barsHtml +=
-            "<div class='onera-prob-bar" + (isW ? " is-winner" : "") + "'" + barBorder +
-            " title='" + escHtml(sname) + ": " + pv.toFixed(1) + "% (threshold " + Math.round(thresh) + "%)'>" +
-            "<span class='onera-prob-fill' style='width:" + pvW.toFixed(1) + "%;background:" + fillBg + ";'></span>" +
-            "<span class='onera-prob-thresh' style='left:" + thLeft.toFixed(1) + "%;'></span>" +
-            "<span class='onera-prob-lbl'>" + escHtml(sname) + "</span>" +
-            "<span class='onera-prob-val'>" + pv.toFixed(1) + "%</span></div>";
+        var barNodes = ensureProbBarNodes();
+        if (barNodes) {
+          var thStr = thLeft.toFixed(1) + "%";
+          for (var di = 0; di < barNodes.length; di++) {
+            var bn = barNodes[di];
+            var pv = Number(probs[bn.si] || 0);
+            var isW = bn.sname === winStage;
+            var pvW = Math.min(100.0, Math.max(0.0, pv));
+            bn.bar.classList.toggle("is-winner", isW);
+            bn.bar.style.borderColor = isW ? "var(--onera-sky-border)" : "";
+            bn.bar.title = bn.sname + ": " + pv.toFixed(1) + "% (threshold " + Math.round(thresh) + "%)";
+            bn.fill.style.width = pvW.toFixed(1) + "%";
+            bn.fill.style.background = isW ? "var(--onera-prob-win-bg)" : "var(--onera-prob-sec-bg)";
+            bn.thr.style.left = thStr;
+            bn.val.textContent = pv.toFixed(1) + "%";
+          }
         }
-        $("prob_bars").innerHTML = barsHtml;
       }
 
-      $("prob_summary_fs").innerHTML =
-        "<div class='onera-prob-sum-grp'>" + rows.row2 + "</div>" +
-        "<div class='onera-prob-sum-grp'>" + rows.row1 + "</div>";
+      if (state.isFS) {
+        var fsHtml =
+          "<div class='onera-prob-sum-grp'>" + rows.row2 + "</div>" +
+          "<div class='onera-prob-sum-grp'>" + rows.row1 + "</div>";
+        if (state.domCache.fsSum !== fsHtml) {
+          $("prob_summary_fs").innerHTML = fsHtml;
+          state.domCache.fsSum = fsHtml;
+        }
+      }
     }
   }
 
@@ -1434,35 +1489,289 @@
     if ($("cons_accept_s2_btn")) $("cons_accept_s2_btn").disabled = !hasSel;
   }
 
-  function applyPatchResponse(res) {
+  function formatEpochOverlayLocal(idx) {
+    var sess = state.session;
+    var ep = sess.epochs;
+    var isManual = Boolean(sess.is_manual_mode);
+    var isCons = Boolean(sess.is_consensus_mode && sess.consensus);
+    var hasYasa = Boolean(sess.has_yasa);
+    var showAgr = (sess.active_eegs || []).length > 1;
+    var finalSt = ep.final_stage[idx];
+    var autoSt = ep.auto_stage[idx];
+    var isEd = Boolean(ep.is_manual_edit[idx]);
+    var hasMa = Boolean(ep.has_ma[idx]);
+    var tStart = ep.time_start[idx];
+    var tEnd = ep.time_end[idx];
+    var confRaw = ep.confidence_pct ? ep.confidence_pct[idx] : null;
+    var confFinite = confRaw !== null && confRaw !== undefined && isFinite(Number(confRaw));
+    var agrRaw = ep.agreement_pct ? ep.agreement_pct[idx] : null;
+    var agrFinite = agrRaw !== null && agrRaw !== undefined && isFinite(Number(agrRaw));
+    var flagReason = ep.flag_reason[idx] || "";
+    var stStr, hover;
+
+    if (isCons) {
+      var cons = sess.consensus;
+      var s1St = cons.scorer1_stage[idx];
+      var s2St = cons.scorer2_stage[idx];
+      stStr = isEd
+        ? (s1St !== s2St ? ("Resolved: " + finalSt) : ("Override: " + autoSt + " → " + finalSt))
+        : ep.base_status[idx];
+      var s1Disp = s1St + (cons.scorer1_ma[idx] ? "+MA" : "");
+      var s2Disp = s2St + (cons.scorer2_ma[idx] ? "+MA" : "");
+      var yasaSt = (ep.raw_yasa_stage && ep.raw_yasa_stage[idx]) || "";
+      var yasaLine = (hasYasa && yasaSt && confFinite)
+        ? ("YASA: <b>" + escHtml(yasaSt) + "</b> (" + Number(confRaw).toFixed(1) + "%)<br>")
+        : "";
+      hover =
+        "<b>Ep #" + (idx + 1) + "</b> (" + tStart + "–" + tEnd + ")<br>" +
+        "Stage: <b>" + finalSt + "</b> (" + escHtml(stStr) + ")<br>" +
+        escHtml(cons.scorer1_label || "Scorer 1") + ": <b>" + escHtml(s1Disp) + "</b> | " +
+        escHtml(cons.scorer2_label || "Scorer 2") + ": <b>" + escHtml(s2Disp) + "</b><br>" +
+        yasaLine +
+        "Note: " + escHtml(flagReason);
+    } else if (isEd) {
+      if (isManual) {
+        stStr = (autoSt === "UNS" || finalSt === autoSt)
+          ? ("Manual: " + finalSt)
+          : ("Override: " + autoSt + " → Manual: " + finalSt);
+        hover =
+          "<b>Ep #" + (idx + 1) + "</b> (" + tStart + "–" + tEnd + ")<br>" +
+          "Stage: <b>" + finalSt + "</b> (" + escHtml(stStr) + ")<br>" +
+          "Note: " + escHtml(flagReason);
+      } else {
+        stStr = finalSt !== autoSt
+          ? ("Auto: " + autoSt + " → Manual: " + finalSt)
+          : ("Manual: " + finalSt);
+        var agrPart = (showAgr && agrFinite) ? (" | Agree: " + Number(agrRaw).toFixed(0) + "%") : "";
+        var confLine = confFinite ? ("Confidence: <b>" + Number(confRaw).toFixed(1) + "%</b>" + agrPart + "<br>") : "";
+        hover =
+          "<b>Ep #" + (idx + 1) + "</b> (" + tStart + "–" + tEnd + ")<br>" +
+          "Stage: <b>" + finalSt + "</b> (" + escHtml(stStr) + ")<br>" +
+          confLine +
+          "Note: " + escHtml(flagReason);
+      }
+    } else {
+      stStr = ep.base_status[idx];
+      hover = String(ep.hover_text[idx] || "").replace("Stage: <b>" + finalSt + " +MA</b>", "Stage: <b>" + finalSt + "</b>");
+    }
+
+    if (hasMa) {
+      hover = hover.replace("Stage: <b>" + finalSt + "</b>", "Stage: <b>" + finalSt + " +MA</b>");
+    }
+    return { status: stStr, hover_text: hover };
+  }
+
+  function recomputeConsensusCountsLocal() {
+    var sess = state.session;
+    if (!sess || !sess.is_consensus_mode || !sess.consensus) return;
+    var cons = sess.consensus;
+    var flagged = sess.flagged_indices || [];
+    var stageDiff = cons.stage_diff || [];
+    var maDiff = cons.ma_diff || [];
+    var flagMaDiffs = Boolean(cons.flag_ma_diffs);
+    var isEd = sess.epochs.is_manual_edit;
+    var unresolved = [];
+    var nUnresStage = 0;
+    for (var i = 0; i < flagged.length; i++) {
+      var idx = flagged[i];
+      var stUnres = Boolean(stageDiff[idx]) && !isEd[idx];
+      var maUnres = Boolean(flagMaDiffs && maDiff[idx]) && !state.maReviewedSet.has(idx) && !isEd[idx];
+      if (stUnres || maUnres) {
+        unresolved.push(idx);
+        if (stUnres) nUnresStage++;
+      }
+    }
+    var unresSet = new Set(unresolved);
+    var resolved = flagged.filter(function (idx) { return !unresSet.has(idx); });
+    cons.counts = {
+      total_flagged: flagged.length,
+      n_resolved: resolved.length,
+      n_unresolved: unresolved.length,
+      n_unresolved_stage: nUnresStage,
+      unresolved_indices: unresolved,
+      resolved_indices: resolved
+    };
+  }
+
+  function recomputeSessionDerivedMetaLocal() {
+    var sess = state.session;
+    if (!sess) return;
+    var finals = sess.epochs.final_stage;
+    sess.has_s4 = finals.indexOf("S4") >= 0;
+    if (sess.is_manual_mode) {
+      var jumps = [];
+      for (var i = 0; i < finals.length; i++) {
+        if (finals[i] === "UNS") jumps.push(i);
+      }
+      sess.jump_indices = jumps;
+    }
+    recomputeConsensusCountsLocal();
+  }
+
+  function computeUpcomingJumpTargets() {
+    var sess = state.session;
+    if (!sess) return [];
+    var cur = state.activeEp;
+    var out = [];
+    var seen = new Set();
+    var pushTarget = function (ep) {
+      if (ep === undefined || ep === null || seen.has(ep)) return;
+      seen.add(ep);
+      out.push(ep);
+    };
+
+    var isManual = Boolean(sess.is_manual_mode);
+    var isCons = Boolean(sess.is_consensus_mode && sess.consensus);
+    var list = [];
+    var prevSource = [];
+    if (isManual) {
+      list = sess.jump_indices || [];
+      prevSource = list;
+    } else if (isCons) {
+      list = (sess.consensus.counts && sess.consensus.counts.unresolved_indices) || [];
+      prevSource = sess.flagged_indices || [];
+    } else {
+      var flAll = sess.flagged_indices || [];
+      var editedArr = sess.epochs.is_manual_edit;
+      list = flAll.filter(function (i) { return !editedArr[i]; });
+      prevSource = flAll;
+    }
+
+    var after = [];
+    var before = [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] > cur) after.push(list[i]);
+      else if (list[i] < cur) before.push(list[i]);
+    }
+    var orderedFwd = after.concat(before);
+    for (var fi = 0; fi < orderedFwd.length && out.length < 12; fi++) {
+      pushTarget(orderedFwd[fi]);
+    }
+    for (var pi = prevSource.length - 1, pCnt = 0; pi >= 0 && pCnt < 3; pi--) {
+      if (prevSource[pi] < cur) {
+        pushTarget(prevSource[pi]);
+        pCnt++;
+      }
+    }
+    if (state.localUndoStack.length > 0) {
+      var topSnap = state.localUndoStack[state.localUndoStack.length - 1];
+      if (topSnap && topSnap.length) pushTarget(topSnap[0].idx);
+    }
+    return out;
+  }
+
+  function syncWavePrefetchTargets() {
+    if (!waveView || !state.session) return;
+    waveView.setPrefetchTargets(computeUpcomingJumpTargets());
+  }
+
+  function applyPatchResponse(res, seq, applyAll) {
     if (!state.session || !res) return;
     var ep = state.session.epochs;
     (res.patches || []).forEach(function (p) {
       var i = p.idx;
+      if (!applyAll && seq !== undefined && state.epochEditSeq[i] !== seq) return;
       ep.final_stage[i] = p.final_stage;
       ep.is_manual_edit[i] = p.is_manual_edit;
       ep.has_ma[i] = p.has_ma;
       ep.status[i] = p.status;
       ep.hover_text[i] = p.hover_text;
     });
-    state.session.can_undo = Boolean(res.can_undo);
-    state.session.has_s4 = Boolean(res.has_s4);
-    state.session.jump_indices = res.jump_indices || [];
-    if (state.session.consensus && res.consensus_counts) {
-      state.session.consensus.counts = res.consensus_counts;
+    if (applyAll || state.pendingEdits === 0) {
+      state.session.can_undo = Boolean(res.can_undo);
+      state.session.has_s4 = Boolean(res.has_s4);
+      state.session.jump_indices = res.jump_indices || [];
+      if (state.session.consensus && res.consensus_counts) {
+        state.session.consensus.counts = res.consensus_counts;
+      }
+      updateExportConflictCallout();
     }
-    updateExportConflictCallout();
+  }
+
+  function enqueueMutation(url, payloadObj, seq, touchedEpochs, opts) {
+    var myGen = state.sessionGen;
+    state.pendingEdits++;
+    for (var ti = 0; ti < touchedEpochs.length; ti++) {
+      state.epochEditSeq[touchedEpochs[ti]] = seq;
+    }
+    var reqOpts = { method: "POST" };
+    if (payloadObj !== null && payloadObj !== undefined) {
+      reqOpts.headers = { "Content-Type": "application/json" };
+      reqOpts.body = JSON.stringify(payloadObj);
+    }
+    state.editQueue = state.editQueue.then(function () {
+      if (myGen !== state.sessionGen) return;
+      return apiJson(url, reqOpts).then(function (res) {
+        if (myGen !== state.sessionGen) return;
+        state.pendingEdits = Math.max(0, state.pendingEdits - 1);
+        var drained = state.pendingEdits === 0;
+        var applyAll = Boolean(drained && opts && opts.applyAllOnDrain);
+        applyPatchResponse(res, seq, applyAll);
+        if (drained) {
+          if (opts && typeof opts.onDrained === "function") opts.onDrained(res);
+          hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
+          updateSummaryAndSidebar();
+          updateToolbarState();
+          syncWavePrefetchTargets();
+        }
+      }).catch(function (err) {
+        if (myGen !== state.sessionGen) return;
+        state.pendingEdits = 0;
+        state.epochEditSeq = {};
+        state.localUndoStack = [];
+        apiJson("/api/session").then(function (sess) {
+          if (myGen === state.sessionGen) applySession(sess);
+        }).catch(function () {});
+        alert(((opts && opts.errPrefix) || "Edit failed: ") + err.message);
+      });
+    });
   }
 
   function applySession(sess) {
+    state.sessionGen++;
+    state.editQueue = Promise.resolve();
+    state.editSeq = 0;
+    state.pendingEdits = 0;
+    state.epochEditSeq = {};
+    state.localUndoStack = [];
+    state.serverHadPreexistingUndo = Boolean(sess.can_undo);
+    state.maReviewedSet = new Set();
+    state.domCache = { row1: "", row2: "", votes: "", consIrr: "", fsSum: "" };
+
     state.session = sess;
     state.activeEp = sess.init_active_ep || 0;
     state.selectedEps = (sess.init_selected_eps || [state.activeEp]).slice();
     state.showAll = false;
     $("chk_show_all").checked = false;
 
+    var nEp = sess.n_ep || 0;
+    var sumConf = 0, sumAgr = 0;
+    if (!sess.is_manual_mode && sess.epochs) {
+      var cArr = sess.epochs.confidence_pct || [];
+      var aArr = sess.epochs.agreement_pct || [];
+      for (var si = 0; si < nEp; si++) {
+        sumConf += Number(cArr[si] || 0);
+        sumAgr += Number(aArr[si] || 0);
+      }
+    }
+    state.sessionStats = {
+      meanConf: nEp > 0 ? sumConf / nEp : 0,
+      meanAgr: nEp > 0 ? sumAgr / nEp : 0
+    };
+
     var isManual = Boolean(sess.is_manual_mode);
     var isCons = Boolean(sess.is_consensus_mode);
+    if (isCons && sess.consensus && sess.consensus.counts) {
+      var resArr = sess.consensus.counts.resolved_indices || [];
+      var edArr = sess.epochs.is_manual_edit || [];
+      var maDiffArr = sess.consensus.ma_diff || [];
+      if (sess.consensus.flag_ma_diffs) {
+        for (var ri = 0; ri < resArr.length; ri++) {
+          var rIdx = resArr[ri];
+          if (maDiffArr[rIdx] && !edArr[rIdx]) state.maReviewedSet.add(rIdx);
+        }
+      }
+    }
     if (isCons) setConsensusExpanded(true);
     var hasYasa = Boolean(sess.has_yasa);
     var modeAttr = isCons ? "consensus" : (isManual ? "manual" : "auto");
@@ -1506,11 +1815,11 @@
 
     hypnoView.setSession(sess, computeHypnoDerived(), state.activeEp, state.selectedEps);
     waveView.setSession(sess, state.activeEp);
+    syncWavePrefetchTargets();
     updateAddChannelSelect();
     updateSummaryAndSidebar();
     updateToolbarState();
 
-    // Initialize Export Panel
     $("export_dir_input").value = sess.default_output_dir || $("output_dir_input").value || ".";
     syncExportFormatFields();
     updateExportConflictCallout();
@@ -1520,15 +1829,16 @@
     $("export_download_btn").classList.add("hidden");
   }
 
-  /* ---- Navigation & Stage Mutations ---- */
   function jumpSingle(newIdx, jumpOpts) {
     if (!state.session) return;
     var mx = Math.max(0, state.session.n_ep - 1);
     var clamped = Math.max(0, Math.min(mx, Math.round(Number(newIdx) || 0)));
     state.activeEp = clamped;
     state.selectedEps = [clamped];
+    var anim = Boolean(jumpOpts && (jumpOpts.animate !== undefined ? jumpOpts.animate : jumpOpts.animateAdjacent));
     hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, true);
-    waveView.jumpToEpoch(clamped, { animate: Boolean(jumpOpts && jumpOpts.animateAdjacent) });
+    waveView.jumpToEpoch(clamped, { animate: anim });
+    syncWavePrefetchTargets();
     updateSummaryAndSidebar();
     updateToolbarState();
   }
@@ -1577,80 +1887,172 @@
       state.selectedEps = [];
     }
     hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, ensureVis);
+    syncWavePrefetchTargets();
     updateSummaryAndSidebar();
     updateToolbarState();
+    updateExportConflictCallout();
+  }
+
+  function snapshotEpochsForUndo(targets) {
+    var ep = state.session.epochs;
+    return targets.map(function (idx) {
+      return {
+        idx: idx,
+        final_stage: ep.final_stage[idx],
+        is_manual_edit: Boolean(ep.is_manual_edit[idx]),
+        has_ma: Boolean(ep.has_ma[idx]),
+        status: ep.status[idx],
+        hover_text: ep.hover_text[idx],
+        ma_reviewed: state.maReviewedSet.has(idx)
+      };
+    });
   }
 
   function applyStage(newStage) {
     if (!state.session || !state.selectedEps.length) return;
     var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
-    apiJson("/api/edits/stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ epochs: targets, stage: newStage })
-    }).then(function (res) {
-      applyPatchResponse(res);
-      advanceAfterMutation(targets);
-    }).catch(function (err) {
-      alert("Edit failed: " + err.message);
-    });
+    var snap = snapshotEpochsForUndo(targets);
+    state.localUndoStack.push(snap);
+    var ep = state.session.epochs;
+    for (var i = 0; i < targets.length; i++) {
+      var idx = targets[i];
+      ep.final_stage[idx] = newStage;
+      ep.is_manual_edit[idx] = true;
+      var ov = formatEpochOverlayLocal(idx);
+      ep.status[idx] = ov.status;
+      ep.hover_text[idx] = ov.hover_text;
+    }
+    state.session.can_undo = true;
+    recomputeSessionDerivedMetaLocal();
+    advanceAfterMutation(targets);
+
+    var seq = ++state.editSeq;
+    enqueueMutation("/api/edits/stage", { epochs: targets, stage: newStage }, seq, targets, { errPrefix: "Edit failed: " });
   }
 
   function acceptConsensusScorer(scorerNum) {
     if (!state.session || !state.selectedEps.length) return;
+    var sess = state.session;
+    if (!sess.is_consensus_mode || !sess.consensus) return;
     var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
-    apiJson("/api/edits/consensus_accept", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ epochs: targets, scorer: scorerNum })
-    }).then(function (res) {
-      applyPatchResponse(res);
-      advanceAfterMutation(targets);
-    }).catch(function (err) {
-      alert("Consensus accept failed: " + err.message);
-    });
+    var snap = snapshotEpochsForUndo(targets);
+    state.localUndoStack.push(snap);
+    var cons = sess.consensus;
+    var flagMaDiffs = Boolean(cons.flag_ma_diffs);
+    var sVals = scorerNum === 1 ? cons.scorer1_stage : cons.scorer2_stage;
+    var maVals = scorerNum === 1 ? cons.scorer1_ma : cons.scorer2_ma;
+    var ep = sess.epochs;
+    for (var i = 0; i < targets.length; i++) {
+      var idx = targets[i];
+      ep.final_stage[idx] = String(sVals[idx]);
+      ep.is_manual_edit[idx] = true;
+      if (flagMaDiffs) ep.has_ma[idx] = Boolean(maVals[idx]);
+      state.maReviewedSet.add(idx);
+      var ov = formatEpochOverlayLocal(idx);
+      ep.status[idx] = ov.status;
+      ep.hover_text[idx] = ov.hover_text;
+    }
+    sess.can_undo = true;
+    recomputeSessionDerivedMetaLocal();
+    advanceAfterMutation(targets);
+
+    var seq = ++state.editSeq;
+    enqueueMutation("/api/edits/consensus_accept", { epochs: targets, scorer: scorerNum }, seq, targets, { errPrefix: "Consensus accept failed: " });
   }
 
   function toggleMa() {
     if (!state.session || !state.selectedEps.length) return;
-    apiJson("/api/edits/ma", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ epochs: state.selectedEps })
-    }).then(function (res) {
-      applyPatchResponse(res);
-      hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
-      updateSummaryAndSidebar();
-      updateToolbarState();
-    }).catch(function (err) {
-      alert("+MA toggle failed: " + err.message);
-    });
+    var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
+    var snap = snapshotEpochsForUndo(targets);
+    state.localUndoStack.push(snap);
+    var ep = state.session.epochs;
+    var isCons = Boolean(state.session.is_consensus_mode && state.session.consensus);
+    var allHaveMa = targets.every(function (idx) { return Boolean(ep.has_ma[idx]); });
+    var nextMa = !allHaveMa;
+    for (var i = 0; i < targets.length; i++) {
+      var idx = targets[i];
+      ep.has_ma[idx] = nextMa;
+      if (isCons) state.maReviewedSet.add(idx);
+      var ov = formatEpochOverlayLocal(idx);
+      ep.status[idx] = ov.status;
+      ep.hover_text[idx] = ov.hover_text;
+    }
+    state.session.can_undo = true;
+    recomputeSessionDerivedMetaLocal();
+    hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
+    updateSummaryAndSidebar();
+    updateToolbarState();
+    updateExportConflictCallout();
+
+    var seq = ++state.editSeq;
+    enqueueMutation("/api/edits/ma", { epochs: targets }, seq, targets, { errPrefix: "+MA toggle failed: " });
   }
 
   function revertLast() {
     if (!state.session) return;
-    apiJson("/api/edits/undo", { method: "POST" }).then(function (res) {
-      applyPatchResponse(res);
-      var restored = res.restored_epochs || [];
+    if (state.localUndoStack.length > 0) {
+      var snap = state.localUndoStack.pop();
+      var ep = state.session.epochs;
+      var restored = [];
+      for (var i = 0; i < snap.length; i++) {
+        var item = snap[i];
+        var idx = item.idx;
+        restored.push(idx);
+        ep.final_stage[idx] = item.final_stage;
+        ep.is_manual_edit[idx] = item.is_manual_edit;
+        ep.has_ma[idx] = item.has_ma;
+        ep.status[idx] = item.status;
+        ep.hover_text[idx] = item.hover_text;
+        if (item.ma_reviewed) state.maReviewedSet.add(idx);
+        else state.maReviewedSet.delete(idx);
+      }
+      state.session.can_undo = (state.localUndoStack.length > 0) || state.serverHadPreexistingUndo;
+      recomputeSessionDerivedMetaLocal();
       if (restored.length) {
         state.activeEp = restored[0];
         state.selectedEps = restored.slice();
-        waveView.jumpToEpoch(state.activeEp);
+        waveView.jumpToEpoch(state.activeEp, { animate: true });
         hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, true);
       }
+      syncWavePrefetchTargets();
       updateSummaryAndSidebar();
       updateToolbarState();
+      updateExportConflictCallout();
+
+      var seq = ++state.editSeq;
+      enqueueMutation("/api/edits/undo", null, seq, restored, { errPrefix: "Undo failed: " });
+      return;
+    }
+    if (!state.session.can_undo) return;
+    var seqSrv = ++state.editSeq;
+    enqueueMutation("/api/edits/undo", null, seqSrv, [], {
+      errPrefix: "Undo failed: ",
+      applyAllOnDrain: true,
+      onDrained: function (res) {
+        state.serverHadPreexistingUndo = Boolean(res && res.can_undo);
+        var restored = (res && res.restored_epochs) || [];
+        if (restored.length) {
+          state.activeEp = restored[0];
+          state.selectedEps = restored.slice();
+          waveView.jumpToEpoch(state.activeEp, { animate: true });
+          hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, true);
+        }
+      }
     });
   }
 
   function clearAllEdits() {
     if (!state.session) return;
-    apiJson("/api/edits/clear", { method: "POST" }).then(function (res) {
-      applyPatchResponse(res);
-      state.selectedEps = [];
-      hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
-      updateSummaryAndSidebar();
-      updateToolbarState();
+    state.localUndoStack = [];
+    state.serverHadPreexistingUndo = false;
+    state.maReviewedSet.clear();
+    var seq = ++state.editSeq;
+    enqueueMutation("/api/edits/clear", null, seq, [], {
+      errPrefix: "Clear failed: ",
+      applyAllOnDrain: true,
+      onDrained: function () {
+        state.selectedEps = [];
+      }
     });
   }
 
@@ -1662,7 +2064,6 @@
     updateToolbarState();
   }
 
-  /* ---- Full-Screen Workspace ---- */
   function getFsEl() {
     return document.fullscreenElement || document.webkitFullscreenElement || null;
   }
@@ -1677,6 +2078,7 @@
     var kBtn = $("onera_keys_btn");
     if (kBtn) kBtn.classList.toggle("is-active", state.showKeys);
     $("workspace_toolbar").classList.toggle("onera-fs-show-keys", state.showKeys);
+    updateSummaryAndSidebar();
     requestAnimationFrame(function () {
       if (hypnoView) hypnoView.resizeAndDraw();
       if (waveView) waveView.resizeAndDraw();
@@ -1687,6 +2089,7 @@
     return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_fullscreen === "function");
   }
 
+  // Uses pywebview native fullscreen inside Hub, falling back to browser Fullscreen API standalone.
   function toggleFS() {
     state.isFS = !state.isFS;
     if (hasNativeFs()) {
@@ -1716,7 +2119,6 @@
     }
   }
 
-  /* ---- Export Helpers ---- */
   function syncExportFormatFields() {
     if (!state.session) return;
     var fmt = $("export_format_select").value;
@@ -1760,8 +2162,8 @@
     }
   }
 
-  /* ---- Boot & Wiring ---- */
   function init() {
+    // Hold an open SSE stream so backend LifecycleManager detects tab closure for auto-exit.
     var lifecycleSource = null;
     var lifecycleUnloading = false;
     var lifecycleRetryTimer = null;
@@ -1844,6 +2246,7 @@
         }
         waveView.jumpToEpoch(state.activeEp);
         hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
+        syncWavePrefetchTargets();
         updateSummaryAndSidebar();
         updateToolbarState();
       }
@@ -1866,6 +2269,7 @@
         state.activeEp = epIdx;
         state.selectedEps = [epIdx];
         hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, true);
+        syncWavePrefetchTargets();
         updateSummaryAndSidebar();
         updateToolbarState();
       },
@@ -1978,8 +2382,7 @@
               "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
             "</ol>" +
           "</div>" +
-          "<div class='how-tip'><strong>Quick tip:</strong> Use the <strong>Full Screen</strong> mode for a better viewing experience. Score with the <strong>keyboard shortcuts</strong>! You can also <strong>Show All Epochs</strong> and edit what YASA scored, and select multiple epochs by holding <strong>Shift</strong>.</div>" +
-        "</div>";
+          "<div class='how-tip'><strong>Quick tip:</strong> Use the <strong>Full Screen</strong> mode for a better viewing experience. Score with the <strong>keyboard shortcuts</strong>! You can also <strong>Show All Epochs</strong> and edit what YASA scored, and select multiple epochs by holding <strong>Shift</strong>.</div>";
       }
     }
 
@@ -2137,7 +2540,7 @@
       var cur = state.activeEp;
       var tgt = fl[fl.length - 1];
       for (var i = fl.length - 1; i >= 0; i--) { if (fl[i] < cur) { tgt = fl[i]; break; } }
-      jumpSingle(tgt);
+      jumpSingle(tgt, { animate: true });
     };
     $("btn_next_flag").onclick = function () {
       if (!state.session) return;
@@ -2146,10 +2549,10 @@
       var cur = state.activeEp;
       var tgt = fl[0];
       for (var i = 0; i < fl.length; i++) { if (fl[i] > cur) { tgt = fl[i]; break; } }
-      jumpSingle(tgt);
+      jumpSingle(tgt, { animate: true });
     };
-    $("btn_prev_ep").onclick = function () { jumpSingle(state.activeEp - 1, { animateAdjacent: true }); };
-    $("btn_next_ep").onclick = function () { jumpSingle(state.activeEp + 1, { animateAdjacent: true }); };
+    $("btn_prev_ep").onclick = function () { jumpSingle(state.activeEp - 1, { animate: true }); };
+    $("btn_next_ep").onclick = function () { jumpSingle(state.activeEp + 1, { animate: true }); };
     $("btn_unselect").onclick = unselectEpochs;
 
     $("btn_stage_w").onclick = function () { applyStage("W"); };
@@ -2165,6 +2568,7 @@
 
     $("chk_auto_advance").onchange = function () {
       state.autoAdvance = $("chk_auto_advance").checked;
+      syncWavePrefetchTargets();
     };
     $("chk_show_all").onchange = function () {
       if (!state.session) return;
@@ -2195,6 +2599,7 @@
     document.addEventListener("fullscreenchange", onFsChange);
     document.addEventListener("webkitfullscreenchange", onFsChange);
 
+    // Capture phase intercepts scoring shortcuts before focused buttons or sliders consume them.
     window.addEventListener("keydown", function (e) {
       var modalEl = $("how_it_works_modal");
       if (e.key === "Escape" && modalEl && !modalEl.classList.contains("hidden")) {
@@ -2237,6 +2642,7 @@
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+      // Check both e.code and e.key so numpad and non-US layouts (e.g. AZERTY) work reliably.
       var c = e.code || "", k = e.key || "";
       var act = null;
       if (c === "Digit0" || c === "Numpad0" || k === "0") act = "W";
@@ -2256,8 +2662,9 @@
       if (e.repeat && act !== "PREV" && act !== "NEXT" && act !== "AMP_UP" && act !== "AMP_DOWN") return;
 
       e.preventDefault();
-      if (act === "PREV") jumpSingle(state.activeEp - 1, { animateAdjacent: true });
-      else if (act === "NEXT") jumpSingle(state.activeEp + 1, { animateAdjacent: true });
+      if (act === "PREV") jumpSingle(state.activeEp - 1, { animate: true });
+      else if (act === "NEXT") jumpSingle(state.activeEp + 1, { animate: true });
+      // Smaller full-scale uV zooms traces taller, so AMP_UP steps -1 and AMP_DOWN steps +1.
       else if (act === "AMP_UP") { if (waveView) waveView.stepAmpScale(-1); }
       else if (act === "AMP_DOWN") { if (waveView) waveView.stepAmpScale(1); }
       else if (act === "REVERT") { if (state.session.can_undo) revertLast(); }
@@ -2269,10 +2676,12 @@
     $("export_format_select").onchange = syncExportFormatFields;
     $("export_preview_btn").onclick = function () {
       var payload = getExportPayload();
-      apiJson("/api/export/preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+      state.editQueue.then(function () {
+        return apiJson("/api/export/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
       }).then(function (res) {
         showExportUnscored(res.n_unscored, res.fmt_key);
         if (typeof res.n_unresolved_conflicts === "number") {
@@ -2299,10 +2708,12 @@
 
     $("export_save_btn").onclick = function () {
       var payload = getExportPayload();
-      apiJson("/api/export/save", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+      state.editQueue.then(function () {
+        return apiJson("/api/export/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
       }).then(function (res) {
         showExportUnscored(res.n_unscored, payload.fmt_key);
         if (typeof res.n_unresolved_conflicts === "number") {
@@ -2329,10 +2740,12 @@
 
     $("export_download_btn").onclick = function () {
       var payload = getExportPayload();
-      fetch("/api/export/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+      state.editQueue.then(function () {
+        return fetch("/api/export/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
       }).then(function (res) {
         if (!res.ok) throw new Error("Download failed (" + res.status + ")");
         var cd = res.headers.get("Content-Disposition") || "";
@@ -2353,7 +2766,6 @@
       });
     };
 
-    // Hydrate initial server state on load/refresh
     apiJson("/api/state").then(function (initSt) {
       if (initSt.version && $("about_version_pill")) {
         $("about_version_pill").textContent = "v" + initSt.version;
@@ -2378,7 +2790,6 @@
       }
     }).catch(function () {});
 
-    // Non-blocking background check for a newer GitHub Release
     apiJson("/api/update-check").then(function (info) {
       if (!info || !info.available || !info.latest_version) return;
       if ($("update_pill_label")) {

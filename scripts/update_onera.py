@@ -3,15 +3,14 @@
 Downloads the latest published GitHub Release (preferring the clean release ZIP
 asset, falling back to zipball_url or the main branch snapshot when no release
 exists yet), replaces application files in place while strictly preserving
-.venv, .git, .onera_sessions, demo_data, __pycache__, and all user folders,
-preserves executable bits on macOS .command launchers, and finishes with
-`uv sync`.
+.venv, .git, .onera_sessions, .onera_prefs.json, demo_data, __pycache__, and
+all user folders, restores executable bits on macOS .command launchers, and
+finishes with `uv sync`.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -24,12 +23,13 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 try:
     import tomllib
-except ImportError:  # pragma: no cover - fallback for Python <3.11
+except ImportError:  # pragma: no cover - fallback for system Python <3.11 outside .venv
     tomllib = None  # type: ignore[assignment]
 
 REPO = "alexandru-lupu-sci/Onera"
@@ -38,6 +38,7 @@ RELEASES_URL = f"https://github.com/{REPO}/releases"
 BRANCH_ZIP_URL = f"https://github.com/{REPO}/archive/refs/heads/{{branch}}.zip"
 APP_DIR = Path(__file__).resolve().parent.parent
 
+# Stored lowercase for case-insensitive matching across Windows, macOS, and Linux.
 PRESERVED_NAMES = frozenset(
     {
         ".venv",
@@ -127,6 +128,7 @@ def read_local_version(project_dir: Path = APP_DIR) -> str:
         except Exception:
             pass
 
+    # Regex fallback keeps the standalone updater working on system Python <3.11.
     text = raw_bytes.decode("utf-8", errors="replace")
     match = re.search(r'(?m)^\s*version\s*=\s*["\']([^"\']+)["\']', text)
     return normalize_version(match.group(1)) if match else "0.0.0"
@@ -135,7 +137,8 @@ def read_local_version(project_dir: Path = APP_DIR) -> str:
 def _detect_running_onera_windows(exclude_pids: set[int]) -> list[str]:
     ps_cmd = (
         "Get-CimInstance Win32_Process | "
-        "Where-Object { $_.CommandLine -and ($_.CommandLine -match 'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py|generate_demo_data\\.py') } | "
+        "Where-Object { $_.CommandLine -and ($_.CommandLine -match "
+        "'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py|generate_demo_data\\.py') } | "
         "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
     )
     try:
@@ -202,7 +205,8 @@ def _detect_running_onera_posix(exclude_pids: set[int]) -> list[str]:
 
 
 def detect_running_onera() -> list[str]:
-    """Detect whether Onera SleepScorer or PreAwakening appears to be running."""
+    """Detect whether any Onera Hub, analysis, or demo process appears to be running."""
+    # Exclude this process and its parent shell so the updater does not match itself.
     exclude_pids = {os.getpid()}
     if hasattr(os, "getppid"):
         exclude_pids.add(os.getppid())
@@ -293,6 +297,7 @@ def safe_extract_zip(zip_path: Path, extract_dir: Path) -> Path:
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.infolist():
                 target_path = (extract_dir / member.filename).resolve()
+                # Reject path-traversal entries ("zip-slip") before extracting anything.
                 if not target_path.is_relative_to(extract_resolved):
                     raise UpdaterError(f"Refusing to extract unsafe archive path: {member.filename}")
             zf.extractall(extract_dir)
@@ -302,6 +307,7 @@ def safe_extract_zip(zip_path: Path, extract_dir: Path) -> Path:
     if (extract_dir / "pyproject.toml").is_file():
         return extract_dir
 
+    # Unwrap single-root archives (e.g. GitHub source zipballs) while ignoring macOS metadata dirs.
     children = [p for p in extract_dir.iterdir() if p.name != "__MACOSX"]
     if len(children) == 1 and children[0].is_dir() and (children[0] / "pyproject.toml").is_file():
         return children[0]
@@ -318,6 +324,7 @@ def _is_preserved(name: str) -> bool:
 def _copy_file_with_perms(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
+    # zipfile.extractall() strips Unix mode bits, so restore +x on macOS/Linux launchers.
     if os.name != "nt" and dst.suffix.lower() in EXECUTABLE_SUFFIXES:
         mode = dst.stat().st_mode
         dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -327,7 +334,8 @@ def _sync_app_directory(src_dir: Path, dst_dir: Path) -> int:
     """Replace files inside an application subdirectory (e.g. `onera_scorer/`).
 
     Removes stale files that no longer exist in *src_dir* while preserving
-    `__pycache__` and `.onera_sessions`.
+    every entry in `PRESERVED_NAMES` (such as `__pycache__`, `.onera_sessions`,
+    and `.onera_prefs.json`).
     """
     dst_dir.mkdir(parents=True, exist_ok=True)
     updated_count = 0
@@ -377,8 +385,10 @@ def _sync_app_directory(src_dir: Path, dst_dir: Path) -> int:
 def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int:
     """Copy application files and directories from *source_root* into *target_root*.
 
-    Strictly preserves `.venv`, `.git`, `.onera_sessions`, `demo_data`,
-    `__pycache__`, and any user-created folders in *target_root*.
+    Top-level user-created files and folders not present in *source_root* are
+    untouched; managed subdirectories prune removed app files while preserving
+    `PRESERVED_NAMES` (`.venv`, `.git`, `.onera_sessions`, `.onera_prefs.json`,
+    `demo_data`, `__pycache__`).
     """
     updated_files = 0
     try:
@@ -398,6 +408,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
             "and try updating again."
         ) from exc
     except OSError as exc:
+        # Win32: 5=ERROR_ACCESS_DENIED, 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION
         if getattr(exc, "winerror", None) in (5, 32, 33):
             raise UpdaterError(
                 f"A file is currently in use ({exc.filename or exc}).\n"
@@ -480,9 +491,6 @@ def check_for_update(project_dir: Path = APP_DIR, timeout: float = 3.0) -> dict[
     }
     try:
         release = fetch_latest_release(current_version, timeout=timeout)
-    except UpdaterError as exc:
-        base["error"] = str(exc)
-        return base
     except Exception as exc:
         base["error"] = str(exc)
         return base
@@ -578,6 +586,7 @@ def download_and_apply_update(
                     "already_up_to_date": True,
                 }
 
+    # Compare manifest hashes before/after so Hub can run `uv sync` externally after exiting .venv.
     before_pyproject = _hash_file(project_dir / "pyproject.toml")
     before_uv_lock = _hash_file(project_dir / "uv.lock")
 
@@ -638,7 +647,7 @@ def run_updater(args: argparse.Namespace) -> int:
     target_label: str
     download_url: str
     asset_label: str
-    release_url: str = f"https://github.com/{REPO}/releases"
+    release_url: str = RELEASES_URL
 
     if args.branch:
         branch = args.branch.strip()

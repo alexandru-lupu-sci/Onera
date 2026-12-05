@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
+import json
 import queue
 import webbrowser
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -150,8 +151,6 @@ async def stream_events(request: Request) -> StreamingResponse:
     sub_queue = hub_manager.subscribe()
 
     async def _event_stream():
-        import json
-
         tick = 0
         try:
             initial = json.dumps(hub_manager.get_state())
@@ -165,6 +164,7 @@ async def stream_events(request: Request) -> StreamingResponse:
                     continue
                 except queue.Empty:
                     pass
+                # Poll at 0.15s for prompt disconnect detection; ping every ~5s to keep SSE alive.
                 await asyncio.sleep(0.15)
                 tick += 1
                 if tick % 33 == 0:

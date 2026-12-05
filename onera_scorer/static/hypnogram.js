@@ -15,7 +15,6 @@
 
     var ctx = canvas ? canvas.getContext("2d") : null;
     var viewStates = {};
-    var curRev = null;
     var st = null;
     var payload = null;
     var isArt = new Uint8Array(0);
@@ -27,6 +26,9 @@
     var boxRect = null;
     var isDragging = false, dragKind = null, dragStartPx = null, dragStartX0 = 0, dragStartX1 = 0, dragMoved = false;
     var drawRaf = null, panAnimId = null;
+    var cachedW = 0, cachedH = 0;
+    var labelSpriteCache = new Map();
+    var labelSpriteMeta = "";
     function normTheme(t) {
       if (t === "night" || t === "dark" || t === "light") return t;
       return t ? "dark" : "light";
@@ -35,7 +37,7 @@
     var cachedTheme = null;
     var wakeHatchCache = {};
 
-    function getWakeHatchPattern(ctx, mode, stripeColor) {
+    function getWakeHatchPattern(targetCtx, mode, stripeColor) {
       if (wakeHatchCache[mode]) return wakeHatchCache[mode];
       try {
         var patCanvas = document.createElement("canvas");
@@ -53,7 +55,7 @@
         pctx.moveTo(4, 12);
         pctx.lineTo(12, 4);
         pctx.stroke();
-        var pat = ctx.createPattern(patCanvas, "repeat");
+        var pat = targetCtx.createPattern(patCanvas, "repeat");
         wakeHatchCache[mode] = pat;
         return pat;
       } catch (e) {
@@ -88,12 +90,62 @@
       }
     }
 
+    // Snap 1 px strokes to half-pixel centers so gridlines and frame borders stay crisp.
     function snapHalf(v) { return Math.floor(v) + 0.5; }
 
+    function refreshMetrics() {
+      var w = (wrap && wrap.clientWidth) || (canvas && canvas.clientWidth) || 0;
+      var h = (wrap && wrap.clientHeight) || (canvas && canvas.clientHeight) || 0;
+      if (w > 0) cachedW = w;
+      if (h > 0) cachedH = h;
+    }
+
     function getMetrics() {
-      var W = (wrap && wrap.clientWidth) || (canvas && canvas.clientWidth) || 800;
-      var H = (wrap && wrap.clientHeight) || (canvas && canvas.clientHeight) || 280;
+      if (cachedW <= 0 || cachedH <= 0) refreshMetrics();
+      var W = cachedW || 800;
+      var H = cachedH || 280;
       return { W: W, H: H, plotW: Math.max(40, W - padL - padR), plotH: Math.max(40, H - padT - padB) };
+    }
+
+    function lowerBound(arr, target) {
+      var lo = 0, hi = arr.length;
+      while (lo < hi) {
+        var mid = (lo + hi) >>> 1;
+        if (arr[mid] < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    }
+
+    function getLabelSprite(txt, fillCol, haloCol, dpr, mode) {
+      var metaKey = mode + "|" + dpr.toFixed(3);
+      if (labelSpriteMeta !== metaKey || labelSpriteCache.size > 400) {
+        labelSpriteCache.clear();
+        labelSpriteMeta = metaKey;
+      }
+      var key = txt + "|" + fillCol;
+      var existing = labelSpriteCache.get(key);
+      if (existing) return existing;
+      var spW = Math.ceil(txt.length * 6.4) + 10;
+      var spH = 17;
+      var scv = document.createElement("canvas");
+      scv.width = Math.max(1, Math.round(spW * dpr));
+      scv.height = Math.max(1, Math.round(spH * dpr));
+      var sctx = scv.getContext("2d");
+      if (!sctx) return null;
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sctx.font = "600 9.5px sans-serif";
+      sctx.textAlign = "center";
+      sctx.textBaseline = "top";
+      sctx.lineWidth = 2.6;
+      sctx.lineJoin = "round";
+      sctx.strokeStyle = haloCol;
+      sctx.strokeText(txt, spW * 0.5, 2);
+      sctx.fillStyle = fillCol;
+      sctx.fillText(txt, spW * 0.5, 2);
+      var entry = { cv: scv, w: spW, h: spH };
+      labelSpriteCache.set(key, entry);
+      return entry;
     }
 
     function xToPx(x, m) { return padL + ((x - st.x0) / (st.x1 - st.x0)) * m.plotW; }
@@ -197,6 +249,7 @@
 
     function showTip(htmlStr, cx, cy, m) {
       if (!tip) return;
+      // Measure off-screen at (0,0) while hidden so container-edge text wrapping does not skew box dimensions.
       var needMeasure = !tipVisible || htmlStr !== lastTipHtml;
       if (needMeasure) {
         tip.style.visibility = "hidden";
@@ -223,6 +276,7 @@
       var m = getMetrics();
       if (m.W <= 0 || m.H <= 0) return false;
       var th = getHypTheme();
+      // Cap backing-store scale at 4x DPR to bound GPU memory on zoomed displays.
       var dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
       var bw = Math.round(m.W * dpr), bh = Math.round(m.H * dpr);
       if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
@@ -243,7 +297,7 @@
       ctx.rect(padL, padT, plotW, plotH);
       ctx.clip();
 
-      // 1. Wake override shaded intervals (cool neutral slate + 45 deg diagonal hatching)
+      // Wake override shaded intervals (cool neutral slate + 45 deg diagonal hatching)
       var wake = payload.wake || [];
       if (wake.length) {
         var hatchPat = getWakeHatchPattern(ctx, th._mode, th.wakeStripe);
@@ -270,18 +324,16 @@
         }
       }
 
-      // 2. Horizontal stage gridlines
       ctx.strokeStyle = th.grid;
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       for (var yi = 0; yi < payload.yTicks.length; yi++) {
-        var gy = snapHalf(toY(payload.yTicks[yi]));
-        ctx.moveTo(padL, gy);
-        ctx.lineTo(padL + plotW, gy);
+        var gridY = snapHalf(toY(payload.yTicks[yi]));
+        ctx.moveTo(padL, gridY);
+        ctx.lineTo(padL + plotW, gridY);
       }
       ctx.stroke();
 
-      // 3. Event vertical lines
       if (st.showEvents && payload.lEv.length) {
         ctx.lineWidth = 1.0;
         ctx.beginPath();
@@ -308,7 +360,7 @@
         if (hasLights) { ctx.strokeStyle = th.evLightsLine; ctx.stroke(); }
       }
 
-      // 4. Optional Confidence (%) curve (Auto mode)
+      // Optional Confidence (%) curve in Auto mode
       if (!payload.isManual && st.showConf && payload.conf.length) {
         var c0 = Math.max(0, Math.floor(st.x0) - 2);
         var c1 = Math.min(payload.nEp - 1, Math.ceil(st.x1) + 1);
@@ -324,7 +376,7 @@
         }
       }
 
-      // 5. Step hypnogram polyline (non-ART segments in pastel slate-blue, ART segments in coral)
+      // Step hypnogram polyline: Manual UNS (< -0.5) breaks the run; ART lifts the primary stroke and bridges in coral.
       var sY = payload.stageY;
       var sStart = Math.max(0, Math.floor(st.x0) - 2);
       var sEnd = Math.min(payload.nEp - 1, Math.ceil(st.x1) + 1);
@@ -385,6 +437,7 @@
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
           var hasGhost = false;
+          // Scorer 2 dashed ghost drops vertically from/back to the primary trace at disagreement edges.
           for (var gi = sStart; gi <= sEnd; gi++) {
             if (!s2Mask[gi] || s2Y[gi] < -0.2) continue;
             var gxL = toX(gi + 1), gxR = toX(gi + 2), gy = toY(s2Y[gi]);
@@ -406,12 +459,14 @@
         }
       }
 
-      // 6. Interactive epoch dots batched by theme-aware pastel color (ART as coral squares)
+      // Interactive epoch dots batched by theme-aware pastel color (ART as coral squares)
       var visIdx = payload.visIdx, visKind = payload.visKind || [], visR = payload.visR;
       var colGroups = {}, artDots = [];
-      for (var vi = 0; vi < visIdx.length; vi++) {
+      var visStart = lowerBound(visIdx, Math.floor(st.x0) - 2);
+      for (var vi = visStart; vi < visIdx.length; vi++) {
         var ep1 = visIdx[vi] + 1;
-        if (ep1 < st.x0 - 1 || ep1 > st.x1 + 1) continue;
+        if (ep1 > st.x1 + 1) break;
+        if (ep1 < st.x0 - 1) continue;
         var origIdx = visIdx[vi];
         if (isArt[origIdx]) {
           artDots.push(toX(ep1), toY(sY[origIdx]), st.selSet.has(origIdx) ? 4.8 : 4.0);
@@ -422,14 +477,14 @@
         var rad = st.selSet.has(origIdx) ? 5.0 : visR[vi];
         var grp = colGroups[col];
         if (!grp) { grp = []; colGroups[col] = grp; }
-        grp.push(toX(ep1), toY(sY[origIdx]), rad, origIdx);
+        grp.push(toX(ep1), toY(sY[origIdx]), rad);
       }
       var colKeys = Object.keys(colGroups);
       for (var cki = 0; cki < colKeys.length; cki++) {
         var ck = colKeys[cki], arr = colGroups[ck];
         ctx.fillStyle = ck;
         ctx.beginPath();
-        for (var ai = 0; ai < arr.length; ai += 4) {
+        for (var ai = 0; ai < arr.length; ai += 3) {
           var dx = arr[ai], dy = arr[ai + 1], dr = arr[ai + 2];
           ctx.moveTo(dx + dr, dy);
           ctx.arc(dx, dy, dr, 0, Math.PI * 2);
@@ -447,7 +502,6 @@
         }
       }
 
-      // Hover halo
       if (hoverKind === "epoch" && hoverIdx >= 0 && hoverIdx < visIdx.length) {
         var hOrig = visIdx[hoverIdx];
         var hx = toX(hOrig + 1), hy = toY(sY[hOrig]);
@@ -458,7 +512,7 @@
         ctx.stroke();
       }
 
-      // 7. Highlight dots (preserving flagged/edited colors) + understated neutral focus rings on selected epochs
+      // Selected epoch highlight dots and focus rings (preserving flagged/edited colors)
       if (st.selSet.size > 0) {
         var selGroups = {};
         st.selSet.forEach(function (selI) {
@@ -476,8 +530,8 @@
           var sgk = sgKeys[sgi], sArr = selGroups[sgk];
           ctx.fillStyle = sgk;
           ctx.beginPath();
-          for (var si = 0; si < sArr.length; si += 2) {
-            var srx = sArr[si], sry = sArr[si + 1];
+          for (var sri = 0; sri < sArr.length; sri += 2) {
+            var srx = sArr[sri], sry = sArr[sri + 1];
             ctx.moveTo(srx + 4.8, sry);
             ctx.arc(srx, sry, 4.8, 0, Math.PI * 2);
           }
@@ -521,18 +575,15 @@
         ctx.stroke();
       }
 
-      // 8. Dynamically decluttered Epoch # labels (Auto mode)
+      // Dynamically decluttered Epoch # labels in Auto mode (cached haloed sprites)
       if (!payload.isManual && st.showLabels && payload.lblIdx.length) {
         var lIdx = payload.lblIdx, lEd = payload.lblEd;
         var lastXByRow = {};
-        ctx.font = "600 9.5px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = th.lblHalo;
-        for (var bi = 0; bi < lIdx.length; bi++) {
+        var lblStart = lowerBound(lIdx, Math.floor(st.x0) - 2);
+        for (var bi = lblStart; bi < lIdx.length; bi++) {
           var lOrig = lIdx[bi], epN = lOrig + 1;
-          if (epN < st.x0 - 1 || epN > st.x1 + 1) continue;
+          if (epN > st.x1 + 1) break;
+          if (epN < st.x0 - 1) continue;
           var lx = toX(epN), lyVal = sY[lOrig], ly = toY(lyVal) + 7.5;
           var rowKey = lyVal.toFixed(2);
           var prevPx = (rowKey in lastXByRow) ? lastXByRow[rowKey] : -1e9;
@@ -541,13 +592,15 @@
           var minGap = Math.max(28, tw + 10);
           if ((lx - prevPx) < minGap) continue;
           lastXByRow[rowKey] = lx;
-          ctx.strokeText(txt, lx, ly);
-          ctx.fillStyle = (lEd[bi] === 2) ? th.lblArt : (lEd[bi] ? th.lblEdit : th.lblFlag);
-          ctx.fillText(txt, lx, ly);
+          var lblCol = (lEd[bi] === 2) ? th.lblArt : (lEd[bi] ? th.lblEdit : th.lblFlag);
+          var sp = getLabelSprite(txt, lblCol, th.lblHalo, dpr, th._mode);
+          if (sp) {
+            ctx.drawImage(sp.cv, lx - sp.w * 0.5, ly - 2, sp.w, sp.h);
+          }
         }
       }
 
-      // 9. Top-border Event Marker diamonds
+      // Top-border Event Marker diamonds
       if (st.showEvents && payload.mEv.length) {
         var evTopY = Math.max(padT + 6, toY(4.25));
         for (var mi = 0; mi < payload.mEv.length; mi++) {
@@ -569,7 +622,6 @@
         }
       }
 
-      // 10. Box-select drag overlay
       if (boxRect) {
         var bx = Math.min(boxRect.x0, boxRect.x1), by = Math.min(boxRect.y0, boxRect.y1);
         var bw2 = Math.abs(boxRect.x1 - boxRect.x0), bh2 = Math.abs(boxRect.y1 - boxRect.y0);
@@ -585,7 +637,6 @@
 
       ctx.restore();
 
-      // Plot frame border
       var fX0 = snapHalf(padL), fY0 = snapHalf(padT), fX1 = snapHalf(padL + plotW), fY1 = snapHalf(padT + plotH);
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1.0;
@@ -595,7 +646,6 @@
       ctx.lineTo(fX1, fY1);
       ctx.stroke();
 
-      // Y-axis stage labels
       ctx.fillStyle = th.text;
       ctx.font = "600 10.5px sans-serif";
       ctx.textAlign = "right";
@@ -688,9 +738,11 @@
       }
       var bestEp = -1, bestEpD = 14;
       var visIdx = payload.visIdx, sY = payload.stageY;
-      for (var vi = 0; vi < visIdx.length; vi++) {
+      var hitStart = lowerBound(visIdx, Math.floor(st.x0) - 2);
+      for (var vi = hitStart; vi < visIdx.length; vi++) {
         var origIdx = visIdx[vi], ep1 = origIdx + 1;
-        if (ep1 < st.x0 - 1 || ep1 > st.x1 + 1) continue;
+        if (ep1 > st.x1 + 1) break;
+        if (ep1 < st.x0 - 1) continue;
         var d2 = Math.hypot(cx - xToPx(ep1, m), cy - yToPx(sY[origIdx], m));
         if (d2 < bestEpD) { bestEpD = d2; bestEp = vi; }
       }
@@ -704,21 +756,27 @@
     }
 
     function animateEnsureVisible(activeEp) {
-      if (!payload || !st) return;
+      if (!payload || !st) return false;
       var fb = getFullBounds();
       var curSpan = st.x1 - st.x0;
-      if (curSpan >= fb.fullSpan - 1e-6) return;
+      if (curSpan >= fb.fullSpan - 1e-6) return false;
       var pad = curSpan * 0.08;
       var tx = activeEp + 1;
-      if (tx >= (st.x0 + pad) && tx <= (st.x1 - pad)) return;
+      if (tx >= (st.x0 + pad) && tx <= (st.x1 - pad)) return false;
       var tgt = clampRange(tx - curSpan * 0.5, tx + curSpan * 0.5);
       var sX0 = st.x0, sX1 = st.x1, eX0 = tgt[0], eX1 = tgt[1];
-      if (Math.abs(eX0 - sX0) <= 1e-3 && Math.abs(eX1 - sX1) <= 1e-3) return;
+      if (Math.abs(eX0 - sX0) <= 1e-3 && Math.abs(eX1 - sX1) <= 1e-3) return false;
+      if (drawRaf !== null) {
+        cancelAnimationFrame(drawRaf);
+        drawRaf = null;
+      }
+      var dist = Math.abs(eX0 - sX0);
+      var dur = Math.round(130 + Math.min(1, dist / Math.max(1, curSpan)) * 70);
       var t0 = null;
       stopPanAnim();
       function step(ts) {
         if (t0 === null) t0 = ts;
-        var p = Math.min(1, (ts - t0) / 160);
+        var p = Math.min(1, (ts - t0) / dur);
         var ease = 1 - Math.pow(1 - p, 3);
         st.x0 = sX0 + (eX0 - sX0) * ease;
         st.x1 = sX1 + (eX1 - sX1) * ease;
@@ -727,6 +785,7 @@
         else panAnimId = null;
       }
       panAnimId = requestAnimationFrame(step);
+      return true;
     }
 
     if (canvas) {
@@ -745,6 +804,7 @@
         var fb = getFullBounds();
         var dx = e.deltaX || 0;
         var dy = e.deltaY || 0;
+        // Normalize wheel deltaMode (1=lines, 2=pages), pan on trackpad horizontal scroll, and boost gain on ctrl+pinch zoom.
         if (e.deltaMode === 1) { dx *= 16; dy *= 16; }
         else if (e.deltaMode === 2) { dx *= Math.max(100, m.W || 600); dy *= Math.max(100, m.H || 300); }
 
@@ -915,9 +975,9 @@
     if (lBtnEl) lBtnEl.onclick = function () { if (st) { st.showLabels = !st.showLabels; updateButtonsUI(); draw(); } };
 
     if (typeof ResizeObserver !== "undefined" && wrap) {
-      new ResizeObserver(function () { scheduleDraw(); }).observe(wrap);
+      new ResizeObserver(function () { refreshMetrics(); scheduleDraw(); }).observe(wrap);
     }
-    window.addEventListener("resize", function () { scheduleDraw(); });
+    window.addEventListener("resize", function () { refreshMetrics(); scheduleDraw(); });
 
     function applyDerived(derived) {
       payload.stageY = derived.stageY;
@@ -959,8 +1019,9 @@
         var isManual = Boolean(sessionData.is_manual_mode);
         var hasYasa = sessionData.has_yasa !== undefined ? Boolean(sessionData.has_yasa) : !isManual;
         padL = isManual ? 60 : 58;
-        curRev = sessionData.recording_id + "__" + sessionData.scoring_mode + "__" + sessionData.thresh;
+        var curRev = sessionData.recording_id + "__" + sessionData.scoring_mode + "__" + sessionData.thresh;
 
+        // Map 0-100% confidence linearly onto [0, 4] stage Y-axis (matches "W (100%)" label).
         var confScaled = [];
         if (hasYasa && sessionData.epochs && sessionData.epochs.confidence_pct) {
           var cp = sessionData.epochs.confidence_pct;
@@ -968,10 +1029,9 @@
             confScaled.push(cp[i] === null ? 0 : Math.round((cp[i] / 25.0) * 100) / 100);
           }
         }
+        // 1-based epoch coordinates: epoch i spans [i+1, i+2], dot at i+1, x=1 maps to t=0s, with 0.5-epoch padding.
         payload = {
-          uiRev: curRev,
           isManual: isManual,
-          hasYasa: hasYasa,
           nEp: nEp,
           fullMin: 0.5,
           fullMax: nEp + 1.5,
@@ -987,6 +1047,7 @@
 
         var prevSt = viewStates[curRev];
         var fb = getFullBounds();
+        // Open on a 240-epoch (~2h) window so long nights stay readable, centering if activeEp > 180.
         if (!prevSt || !prevSt.initialized) {
           var initSpan = 240.0;
           var initEpX = Math.max(1, Math.min(nEp, (activeEp || 0) + 1));
@@ -1027,6 +1088,7 @@
         }
 
         updateButtonsUI();
+        refreshMetrics();
         draw();
       },
 
@@ -1034,8 +1096,8 @@
         if (!payload || !st) return;
         applyDerived(derived);
         st.selSet = new Set(selEps || []);
-        if (ensureVisible) animateEnsureVisible(activeEp);
-        scheduleDraw();
+        var startedAnim = ensureVisible ? animateEnsureVisible(activeEp) : false;
+        if (!startedAnim) scheduleDraw();
       },
 
       previewEpoch: function (epIdx) {
@@ -1062,11 +1124,14 @@
       setTheme: function (theme) {
         themeMode = normTheme(theme);
         cachedTheme = null;
+        labelSpriteCache.clear();
+        labelSpriteMeta = "";
         updateButtonsUI();
         scheduleDraw();
       },
 
       resizeAndDraw: function () {
+        refreshMetrics();
         scheduleDraw();
       }
     };

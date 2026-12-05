@@ -24,16 +24,13 @@
     var t = (theme === "light" || theme === "night" || theme === "dark") ? theme : "light";
     if (t === "dark") {
       return {
-        mode: "dark",
         bg: "#000000",
-        surface2: "#000000",
         fg: "#d4d8de",
         muted: "#848b96",
         grid: "#16181d",
         frame: "#1f2228",
         stageLine: "#d4d8de",
         art: "#ad6168",
-        uns: "#5a606b",
         psdLine: "#d4d8de",
         psdFill: "rgba(132,139,150,0.20)",
         awakeShade: "rgba(201, 106, 114, 0.08)",
@@ -44,16 +41,13 @@
     }
     if (t === "night") {
       return {
-        mode: "night",
         bg: "#12151a",
-        surface2: "#212730",
         fg: "#e8edf5",
         muted: "#a3b0c2",
         grid: "rgba(148, 168, 196, 0.10)",
         frame: "#303846",
         stageLine: "#9db9d9",
         art: "#d4747e",
-        uns: "#758398",
         psdLine: "#e8edf5",
         psdFill: "rgba(147, 180, 219, 0.18)",
         awakeShade: "rgba(212, 116, 126, 0.09)",
@@ -63,16 +57,13 @@
       };
     }
     return {
-      mode: "light",
       bg: "#ffffff",
-      surface2: "#f1f3f6",
       fg: "#1e242c",
       muted: "#5e6775",
       grid: "rgba(94,103,117,0.16)",
       frame: "rgba(94,103,117,0.34)",
       stageLine: "#1e242c",
       art: "#c44d56",
-      uns: "#9aa0aa",
       psdLine: "#1e242c",
       psdFill: "rgba(94,103,117,0.22)",
       awakeShade: "rgba(196, 77, 86, 0.08)",
@@ -82,6 +73,7 @@
     };
   }
 
+  // Offset strokes to .5 px so 1 px lines stay crisp on device pixels.
   function snapHalf(v) { return Math.floor(v) + 0.5; }
   function pad2(n) { return n < 10 ? "0" + n : String(n); }
 
@@ -176,7 +168,6 @@
     return cand;
   }
 
-  /* ---- Rich PNG Export with Title, Subtitle & Legend ---- */
   function exportPng(canvas, filename, meta) {
     if (!canvas) return;
     meta = meta || {};
@@ -185,8 +176,8 @@
     var legendItems = meta.legendItems || [];
     var th = getThemePalette(meta.theme || "light");
 
-    if (!title && !subtitle && !legendItems.length) {
-      canvas.toBlob(function (blob) {
+    function saveCanvasPng(targetCanvas) {
+      targetCanvas.toBlob(function (blob) {
         if (!blob) return;
         var url = URL.createObjectURL(blob);
         var a = document.createElement("a");
@@ -197,6 +188,10 @@
         document.body.removeChild(a);
         setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
       }, "image/png");
+    }
+
+    if (!title && !subtitle && !legendItems.length) {
+      saveCanvasPng(canvas);
       return;
     }
 
@@ -279,24 +274,11 @@
     octx.restore();
 
     octx.drawImage(canvas, 0, Math.round(headerH * dpr));
-
-    out.toBlob(function (blob) {
-      if (!blob) return;
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement("a");
-      a.href = url;
-      a.download = filename || "onera_plot.png";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    }, "image/png");
+    saveCanvasPng(out);
   }
 
-  /* =====================================================================
-     1. Whole-Night Hypnogram Canvas (Black Line + Visual Marker Edit/Hide)
-     ===================================================================== */
   function createHypnogramPlot(canvas, tooltipEl, legendEl, actionsEl, popoverEl, onVisualChange) {
+    var HYP_PAD = { L: 48, R: 16 };
     var theme = "light";
     var data = null;
     var view = { x0: 0, x1: 8 };
@@ -310,7 +292,6 @@
     var hiddenIds = new Set();
     var renames = {}; // uid -> newLabel
     var tagBoxes = [];
-    var hoveredTag = null;
     var overActions = false;
     var hideActionsTimer = null;
 
@@ -434,6 +415,7 @@
       });
     }
 
+    // Hold ART/UNS on the nearest adjacent scored stage level to preserve staircase continuity.
     function resolveArtY(stages, idx) {
       for (var i = idx - 1; i >= 0; i--) {
         if (stages[i] in STAGE_Y) return STAGE_Y[stages[i]];
@@ -449,7 +431,6 @@
       hideActionsTimer = setTimeout(function () {
         if (!overActions && actionsEl) {
           actionsEl.classList.add("hidden");
-          hoveredTag = null;
         }
       }, 150);
     }
@@ -512,7 +493,6 @@
     function showMarkerActions(tag) {
       if (!actionsEl || !tag) return;
       clearTimeout(hideActionsTimer);
-      hoveredTag = tag;
       actionsEl.style.left = Math.round(tag.cx) + "px";
       actionsEl.style.top = Math.max(24, Math.round(tag.y0 - 2)) + "px";
       actionsEl.innerHTML =
@@ -529,7 +509,6 @@
         e.stopPropagation();
         hiddenIds.add(tag.uid);
         actionsEl.classList.add("hidden");
-        hoveredTag = null;
         renderLegend();
         if (onVisualChange) onVisualChange();
         scheduleDraw();
@@ -572,8 +551,8 @@
 
       var hasClock = typeof data.start_time_sec === "number" && isFinite(data.start_time_sec);
       var nRows = Math.min(4, Math.max(1, Number(data.n_marker_rows) || 1));
-      var padL = 48;
-      var padR = 16;
+      var padL = HYP_PAD.L;
+      var padR = HYP_PAD.R;
       var padT = 26 + nRows * 14;
       var padB = hasClock ? 54 : 34;
       var plotW = Math.max(60, W - padL - padR);
@@ -588,7 +567,7 @@
       ctx.rect(padL, padT, plotW, plotH);
       ctx.clip();
 
-      // 1. Pre-awakening shaded windows (skip hidden awakenings)
+      // Pre-awakening shaded windows (skip hidden awakenings)
       var wins = data.windows || [];
       if (wins.length) {
         ctx.fillStyle = th.awakeShade;
@@ -601,7 +580,6 @@
         }
       }
 
-      // 2. Horizontal grid lines
       ctx.strokeStyle = th.grid;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -612,7 +590,7 @@
       }
       ctx.stroke();
 
-      // 3. Stage staircase (solid black in Light mode)
+      // Stage staircase
       var stages = data.stages;
       var epHr = (Number(data.epoch_sec) || 30) / 3600.0;
       var iStart = Math.max(0, Math.floor(view.x0 / epHr) - 1);
@@ -639,7 +617,6 @@
       }
       ctx.stroke();
 
-      // Highlight ART segments in coral/red
       ctx.lineWidth = 2.4;
       for (var idx2 = iStart; idx2 <= iEnd; idx2++) {
         if (stages[idx2] !== "ART") continue;
@@ -653,7 +630,7 @@
         ctx.stroke();
       }
 
-      // 4. Visible marker vertical lines inside plot (subtle dashed guides)
+      // Visible marker guides
       for (var mi = 0; mi < visMarkers.length; mi++) {
         var mk = visMarkers[mi];
         if (mk.time_hr < view.x0 || mk.time_hr > view.x1) continue;
@@ -718,12 +695,10 @@
         });
       }
 
-      // Frame border
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
       ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
 
-      // Y-axis stage labels
       ctx.fillStyle = th.fg;
       ctx.font = "700 11px sans-serif";
       ctx.textAlign = "right";
@@ -766,7 +741,6 @@
         H - 14
       );
 
-      // Hover crosshair
       if (hoverX !== null && hoverX >= padL && hoverX <= padL + plotW) {
         ctx.save();
         ctx.strokeStyle = th.muted;
@@ -785,7 +759,7 @@
       e.preventDefault();
       var rect = canvas.getBoundingClientRect();
       var cx = e.clientX - rect.left;
-      var padL = 48, padR = 16;
+      var padL = HYP_PAD.L, padR = HYP_PAD.R;
       var plotW = Math.max(60, rect.width - padL - padR);
       var frac = Math.max(0, Math.min(1, (cx - padL) / plotW));
       var xAt = view.x0 + frac * (view.x1 - view.x0);
@@ -813,7 +787,7 @@
     window.addEventListener("mousemove", function (e) {
       if (!dragging || !data) return;
       var rect = canvas.getBoundingClientRect();
-      var plotW = Math.max(60, rect.width - 64);
+      var plotW = Math.max(60, rect.width - HYP_PAD.L - HYP_PAD.R);
       var dxHr = ((e.clientX - dragStartX) / plotW) * (dragStartX1 - dragStartX0);
       var next = clampView(dragStartX0 - dxHr, dragStartX1 - dxHr);
       view.x0 = next[0];
@@ -859,7 +833,7 @@
         hideMarkerActionsSoon();
       }
 
-      var padL = 48, padR = 16;
+      var padL = HYP_PAD.L, padR = HYP_PAD.R;
       var plotW = Math.max(60, rect.width - padL - padR);
       if (cx < padL || cx > padL + plotW) {
         hoverX = null;
@@ -943,10 +917,8 @@
     };
   }
 
-  /* =====================================================================
-     2. PSD Line Chart (Black Line + Grey Confidence + Clean PSD Toggle)
-     ===================================================================== */
   function createPsdChart(canvas, tooltipEl) {
+    var PSD_PAD = { L: 58, R: 16 };
     var theme = "light";
     var curve = null;
     var bands = [];
@@ -1004,7 +976,7 @@
         return;
       }
 
-      var padL = 58, padR = 16, padT = 18, padB = 38;
+      var padL = PSD_PAD.L, padR = PSD_PAD.R, padT = 18, padB = 38;
       var plotW = Math.max(50, W - padL - padR);
       var plotH = Math.max(50, H - padT - padB);
       var freqs = curve.freqs;
@@ -1042,7 +1014,6 @@
         }
       }
 
-      // Grid lines
       var xStep = niceStep(fMax - fMin, 7);
       var yStep = niceStep(yMax - yMin, 6);
       ctx.strokeStyle = th.grid;
@@ -1060,7 +1031,7 @@
       }
       ctx.stroke();
 
-      // Grey ±1 SD confidence band
+      // ±1 SD confidence band
       var meanDb = curve.mean_db;
       var stdDb = curve.std_db || [];
       if (stdDb.length === freqs.length) {
@@ -1079,7 +1050,7 @@
         ctx.fill();
       }
 
-      // Black Mean PSD line
+      // Mean PSD curve
       ctx.strokeStyle = th.psdLine;
       ctx.lineWidth = 2.0;
       ctx.beginPath();
@@ -1091,7 +1062,6 @@
       }
       ctx.stroke();
 
-      // Hover crosshair & dot
       if (hoverIdx >= 0 && hoverIdx < freqs.length) {
         var hx = toX(freqs[hoverIdx]);
         var hy = toY(meanDb[hoverIdx]);
@@ -1111,7 +1081,6 @@
 
       ctx.restore();
 
-      // Frame & Ticks
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
       ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
@@ -1147,7 +1116,7 @@
       var rect = canvas.getBoundingClientRect();
       var cx = e.clientX - rect.left;
       var cy = e.clientY - rect.top;
-      var padL = 58, padR = 16;
+      var padL = PSD_PAD.L, padR = PSD_PAD.R;
       var plotW = Math.max(50, rect.width - padL - padR);
       if (cx < padL || cx > padL + plotW) {
         hoverIdx = -1;
@@ -1202,9 +1171,6 @@
     };
   }
 
-  /* =====================================================================
-     3. Artifact Rejection Pill Summary Chart (Sleep-Scorer style)
-     ===================================================================== */
   function roundRectPath(ctx, x, y, w, h, r) {
     var rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -1280,7 +1246,6 @@
       var rowH = Math.max(24, Math.floor((availH - gap * (nRows - 1)) / nRows));
       var boxW = Math.max(80, W - padX * 2);
 
-      // Summary top line
       var retCount = items[0] ? items[0].value : 0;
       var retPct = totalCount > 0 ? (100.0 * retCount / totalCount).toFixed(1) : "0.0";
       ctx.fillStyle = th.fg;
@@ -1304,34 +1269,29 @@
         yCursor += rowH + gap;
         rowBoxes.push({ idx: i, x0: padX, y0: ry, x1: padX + boxW, y1: ry + rowH });
 
-        // Base pill container
         ctx.save();
         roundRectPath(ctx, snapHalf(padX), snapHalf(ry), boxW, rowH, 7);
         ctx.fillStyle = (theme === "light") ? "#f4f5f7" : th.bg;
         ctx.fill();
         ctx.clip();
 
-        // Horizontal proportional fill
         if (frac > 0) {
           var fillW = Math.max(4, boxW * frac);
           ctx.fillStyle = col.fill;
           ctx.fillRect(padX, ry, fillW, rowH);
         }
 
-        // Left accent stripe when rejected count > 0 or Retained
         if (it.value > 0) {
           ctx.fillStyle = col.solid;
           ctx.fillRect(padX, ry, 3.5, rowH);
         }
         ctx.restore();
 
-        // Border highlight on hover or non-zero active row
         roundRectPath(ctx, snapHalf(padX), snapHalf(ry), boxW, rowH, 7);
         ctx.lineWidth = isHover ? 1.8 : 1;
         ctx.strokeStyle = isHover ? col.solid : (it.value > 0 ? col.border : th.grid);
         ctx.stroke();
 
-        // Text: short label on left, count + pct on right
         var shortLbl = SHORT_LABELS[it.label] || it.label;
         var pctStr = totalCount > 0 ? (100.0 * it.value / totalCount).toFixed(1) + "%" : "0.0%";
         ctx.fillStyle = (it.value > 0 || isHover) ? th.fg : th.muted;
@@ -1414,9 +1374,6 @@
     };
   }
 
-  /* =====================================================================
-     Colormaps & Byte Decoding (Shared by Topomaps & Spectrogram)
-     ===================================================================== */
   var CMAP_STOPS = {
     RdBu_r: [
       [0.00, [5, 48, 97]],
@@ -1496,9 +1453,6 @@
     return arr;
   }
 
-  /* =====================================================================
-     4. Fast Canvas Scalp Topomap Strip (Whole-Window, Dynamic & Split-Screen)
-     ===================================================================== */
   function createTopomapStrip(canvas, tooltipEl) {
     var theme = "light";
     var data = null;
@@ -1539,6 +1493,7 @@
             var v10 = u8[r * res + c + 1];
             var v11 = u8[(r + 1) * res + c + 1];
             var v01 = u8[(r + 1) * res + c];
+            // 4-bit corner bitmask (v00=8, v10=4, v11=2, v01=1) selects marching-squares edge intersections.
             var idx = (v00 >= lvl ? 8 : 0) | (v10 >= lvl ? 4 : 0) | (v11 >= lvl ? 2 : 0) | (v01 >= lvl ? 1 : 0);
             if (idx === 0 || idx === 15) continue;
 
@@ -1671,7 +1626,8 @@
           }
           octx.putImageData(img, 0, 0);
 
-          // Clip to MNE head outline and blit smoothed grid + contours
+          // Clip to MNE head outline so bilinear offscreen scaling blends smoothly without edge bleed,
+          // then overlay marching-squares isolines at 20/40/60/80% intensity.
           ctx.save();
           if (geom.head && geom.head.length >= 3) {
             ctx.beginPath();
@@ -1692,7 +1648,6 @@
           drawIsolines(ctx, u8, res, headX, headY, headSize, [51, 102, 153, 204]);
           ctx.restore();
 
-          // Draw nose, ears, head outline & sensor dots
           ctx.strokeStyle = th.fg;
           ctx.lineWidth = 1.35;
           strokePolyline(ctx, geom.nose, headX, headY, headSize);
@@ -1708,7 +1663,6 @@
             ctx.fill();
           }
 
-          // Vertical colorbar beside each topomap
           var cbX = headX + headSize + 10;
           var cbY = headY + headSize * 0.1;
           var cbW = 8;
@@ -1795,10 +1749,8 @@
     };
   }
 
-  /* =====================================================================
-     5. Synchronized Topomap Timeline (Window Hover & Split-Screen Resize)
-     ===================================================================== */
   function createTopoTimeline(canvas, tooltipEl, callbacks) {
+    var TL_PAD = { L: 68, R: 14 };
     callbacks = callbacks || {};
     var theme = "light";
     var tl = null;
@@ -1821,7 +1773,7 @@
     }
 
     function pxToMin(cx, width) {
-      var padL = 68, padR = 14;
+      var padL = TL_PAD.L, padR = TL_PAD.R;
       var plotW = Math.max(60, width - padL - padR);
       var dur = (tl && tl.total_dur_min) ? Number(tl.total_dur_min) : 10;
       var frac = Math.max(0, Math.min(1, (cx - padL) / plotW));
@@ -1843,10 +1795,11 @@
       ctx.fillRect(0, 0, W, H);
 
       if (!tl) return;
-      var padL = 68, padR = 14, padT = 10, padB = 34;
+      var padL = TL_PAD.L, padR = TL_PAD.R, padT = 10, padB = 34;
       var plotW = Math.max(60, W - padL - padR);
       var plotH = Math.max(40, H - padT - padB);
       var dur = Math.max(0.1, Number(tl.total_dur_min) || 10);
+      // X maps relative minutes [-dur, 0] (0 = awakening); Y stacks tracks bottom-to-top [0..1].
       var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
       var toY = function (frac) { return padT + plotH * (1.0 - frac); };
 
@@ -1918,7 +1871,6 @@
         ctx.fillRect(ax0, ayTop, Math.max(1.5, ax1 - ax0), ayBot - ayTop);
       }
 
-      // Active sub-window highlight(s)
       for (var wi = 0; wi < activeWindows.length; wi++) {
         var wItem = activeWindows[wi];
         var wx0 = toX(wItem.t_low), wx1 = toX(wItem.t_high);
@@ -1938,7 +1890,6 @@
         ctx.lineTo(wx1, padT + plotH);
         ctx.stroke();
 
-        // Draw resize edge handles in split-screen mode
         if (isSplitActive()) {
           var handleX = (wi === 0) ? wx0 : wx1;
           ctx.fillStyle = "#d35400";
@@ -1948,7 +1899,6 @@
 
       ctx.restore();
 
-      // Frame & row labels
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
       ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
@@ -1961,7 +1911,6 @@
       ctx.fillText("Events", padL - 7, toY(0.55));
       ctx.fillText("Artifacts", padL - 7, toY(0.89));
 
-      // X-axis ticks & clean axis title
       var stepM = dur <= 15 ? 1 : (dur <= 30 ? 2 : niceStep(dur, 10));
       ctx.fillStyle = th.muted;
       ctx.font = "500 10.5px sans-serif";
@@ -1999,6 +1948,7 @@
       var clampedSec = Math.max(4, rawSec);
       var locked = callbacks.isSplitLocked ? callbacks.isSplitLocked() : true;
 
+      // Clamp split-screen intervals to >= 4s (one Welch/spectral epoch) and keep symmetric unless unlocked via Shift/Alt.
       if (locked && !shiftOrAlt) {
         var sym = Math.min(clampedSec, maxPreSec, maxPostSec);
         curPreSec = sym;
@@ -2061,7 +2011,7 @@
       var rect = canvas.getBoundingClientRect();
       var cx = e.clientX - rect.left;
       var cy = e.clientY - rect.top;
-      var padL = 68, padR = 14;
+      var padL = TL_PAD.L, padR = TL_PAD.R;
       if (cx < padL || cx > rect.width - padR) {
         hideTip(tooltipEl);
         return;
@@ -2116,10 +2066,8 @@
     };
   }
 
-  /* =====================================================================
-     6. Power-Domain STFT Spectrogram Canvas (6 LUTs + Removable Markers)
-     ===================================================================== */
   function createSpectrogramChart(canvas, tooltipEl, actionsEl, onMarkerChange) {
+    var SPEC_PAD = { L: 56, R: 86, B: 40 };
     var theme = "light";
     var spec = null;
     var specBytes = null;
@@ -2193,6 +2141,7 @@
       var out = img.data;
       var lut = getColormapLut(cmapName);
 
+      // Flip frequency rows because the spectrogram matrix stores f_min at row 0 while canvas Y grows downward.
       for (var dstR = 0; dstR < nF; dstR++) {
         var srcR = nF - 1 - dstR;
         var srcRowOff = srcR * nT;
@@ -2227,7 +2176,7 @@
         return !hiddenEventIds.has(eventUid(ev));
       });
       var hasEvents = visEvents.length > 0;
-      var padL = 56, padR = 86, padT = hasEvents ? 42 : 22, padB = 40;
+      var padL = SPEC_PAD.L, padR = SPEC_PAD.R, padT = hasEvents ? 42 : 22, padB = SPEC_PAD.B;
       var plotW = Math.max(80, W - padL - padR);
       var plotH = Math.max(80, H - padT - padB);
       var tMin = Number(spec.t_min);
@@ -2238,13 +2187,12 @@
       var toX = function (t) { return padL + ((t - tMin) / Math.max(1e-6, tMax - tMin)) * plotW; };
       var toY = function (f) { return padT + plotH - ((f - fMin) / Math.max(1e-6, fMax - fMin)) * plotH; };
 
-      // 1. Heatmap image blit
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(offCanvas, padL, padT, plotW, plotH);
       ctx.restore();
 
-      // 2. Rejected artifact epochs bar along top border
+      // Rejected artifact intervals along top border
       if (rejectedIntervals && rejectedIntervals.length) {
         ctx.fillStyle = "rgba(231, 76, 60, 0.92)";
         for (var ai = 0; ai < rejectedIntervals.length; ai++) {
@@ -2256,7 +2204,7 @@
         }
       }
 
-      // 3. Visible experimental event vertical dashed lines & staggered badges
+      // Black-outlined white event lines remain legible over any colormap.
       if (hasEvents) {
         ctx.font = "700 10px sans-serif";
         ctx.textAlign = "center";
@@ -2299,7 +2247,6 @@
         }
       }
 
-      // 4. Frame & axes ticks
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
       ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
@@ -2343,7 +2290,6 @@
       ctx.fillText("Frequency (Hz)", 0, 0);
       ctx.restore();
 
-      // 5. Colorbar on the right
       var cbX = padL + plotW + 14;
       var cbW = 14;
       var lut = getColormapLut(cmapName);
@@ -2404,7 +2350,7 @@
 
       var visEvents = (spec.events || []).filter(function (ev) { return !hiddenEventIds.has(eventUid(ev)); });
       var hasEvents = visEvents.length > 0;
-      var padL = 56, padR = 86, padT = hasEvents ? 42 : 22, padB = 40;
+      var padL = SPEC_PAD.L, padR = SPEC_PAD.R, padT = hasEvents ? 42 : 22, padB = SPEC_PAD.B;
       var plotW = Math.max(80, rect.width - padL - padR);
       var plotH = Math.max(80, rect.height - padT - padB);
       if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {

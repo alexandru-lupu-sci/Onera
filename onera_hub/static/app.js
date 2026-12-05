@@ -4,7 +4,6 @@
 
   var THEME_ORDER = ["light", "night", "dark"];
   var currentTheme = "light";
-  var hubState = null;
   var eventSource = null;
   var reconnectTimer = null;
 
@@ -200,7 +199,6 @@
 
   function renderState(state) {
     if (!state) return;
-    hubState = state;
     if (state.theme && state.theme !== currentTheme) {
       applyTheme(state.theme, true);
     }
@@ -224,6 +222,7 @@
         try { eventSource.close(); } catch (e) {}
         eventSource = null;
       }
+      // Retry SSE after 1.5s if the Hub restarts or a transient socket drop occurs.
       if (!reconnectTimer) {
         reconnectTimer = setTimeout(function () {
           reconnectTimer = null;
@@ -362,6 +361,7 @@
       }
     });
 
+    // Route external links through the backend so pywebview opens them in the system browser.
     document.querySelectorAll('a[data-external="1"]').forEach(function (link) {
       link.addEventListener("click", function (ev) {
         var href = link.getAttribute("href");

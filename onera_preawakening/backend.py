@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import json
-from pathlib import Path
 import re
 import threading
 import tomllib
 import urllib.request
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -35,6 +35,7 @@ def _normalize_version(raw: str) -> str:
 
 
 def _parse_version_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
+    """Build a comparable SemVer tuple (final releases sort above pre-releases without TypeError)."""
     cleaned = _normalize_version(raw)
     base, _, _build = cleaned.partition("+")
     core_str, has_pre, pre_str = base.partition("-")
@@ -117,6 +118,7 @@ def _check_github_latest_release(timeout: float = 3.0) -> dict[str, Any]:
 
 
 def _get_cached_update_check() -> dict[str, Any]:
+    """Check GitHub Releases once per process, keeping network I/O outside the cache lock."""
     global _update_cache
     with _update_cache_lock:
         if _update_cache is not None:
@@ -168,16 +170,6 @@ class LifecycleManager:
                 pass
         self._shutdown_task = None
 
-    def reset(self) -> None:
-        self.mark_shutting_down()
-        self.auto_exit_enabled = False
-        self.active_clients = 0
-        self.ever_connected = False
-        self.grace_seconds = 5.0
-        self.is_shutting_down = False
-        self._shutdown_callback = None
-        self._shutdown_triggered = False
-
     def on_connect(self) -> None:
         self.active_clients += 1
         self.ever_connected = True
@@ -204,6 +196,7 @@ class LifecycleManager:
                 self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
 
     async def _grace_shutdown_loop(self) -> None:
+        """Wait out the refresh grace window and any active DSP/batch jobs before exiting."""
         try:
             await asyncio.sleep(self.grace_seconds)
             if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
@@ -229,9 +222,6 @@ class LifecycleManager:
 lifecycle = LifecycleManager()
 
 
-# ------------------------------------------------------------------
-# Request Models
-# ------------------------------------------------------------------
 class ScanRequest(BaseModel):
     data_dir: str
     markers_dir: str = ""
@@ -304,9 +294,6 @@ class ExportCsvRequest(BaseModel):
     filename: str = ""
 
 
-# ------------------------------------------------------------------
-# Core Shell & Lifecycle Routes
-# ------------------------------------------------------------------
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(
@@ -365,9 +352,6 @@ async def stream_lifecycle(request: Request) -> StreamingResponse:
     )
 
 
-# ------------------------------------------------------------------
-# Discovery, Targeting & Whole-Night Routes
-# ------------------------------------------------------------------
 @app.post("/api/scan")
 def scan_dirs(req: ScanRequest) -> dict[str, Any]:
     try:
@@ -410,10 +394,8 @@ def update_hypno_markers(req: HypnoMarkersRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# ------------------------------------------------------------------
-# Signal Pre-Processing & Job Progress SSE
-# ------------------------------------------------------------------
 def _stream_job_progress(job_id: str) -> StreamingResponse:
+    """Stream job progress over SSE, deduplicating unchanged polling ticks."""
     async def _event_stream():
         last_sig = None
         while True:
@@ -461,9 +443,6 @@ def get_preprocess_result() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# ------------------------------------------------------------------
-# Awakening Inspection, Artifact Rejection & Spectral PSD
-# ------------------------------------------------------------------
 @app.post("/api/awakening/select")
 def select_awakening(req: AwakeningSelectRequest) -> dict[str, Any]:
     try:
@@ -488,13 +467,10 @@ def compute_spectral(req: SpectralComputeRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# ------------------------------------------------------------------
-# Scalp Topomaps & STFT Spectrogram
-# ------------------------------------------------------------------
 @app.get("/api/topomap/whole")
 def get_whole_topomap(theme: str = Query("light")) -> dict[str, Any]:
     try:
-        return manager.get_whole_topomap(theme=theme)
+        return manager.get_whole_topomap()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -507,7 +483,6 @@ def get_dynamic_topomap(req: DynamicTopoRequest) -> dict[str, Any]:
             scale_mode=req.scale_mode,
             compare_stim=req.compare_stim,
             slider_min=req.slider_min,
-            theme=req.theme,
             pre_win_sec=req.pre_win_sec,
             post_win_sec=req.post_win_sec,
         )
@@ -523,9 +498,6 @@ def compute_spectrogram(req: SpectrogramRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# ------------------------------------------------------------------
-# Batch Session Summary & CSV Export
-# ------------------------------------------------------------------
 @app.post("/api/batch/start")
 def start_batch() -> dict[str, str]:
     try:

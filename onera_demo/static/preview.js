@@ -30,6 +30,7 @@
       patCanvas.height = 8;
       var pctx = patCanvas.getContext("2d");
       if (!pctx) return null;
+      // Draw center and corner-wrapping diagonals so 8x8 tile edges join seamlessly.
       pctx.strokeStyle = stripeColor;
       pctx.lineWidth = 1;
       pctx.beginPath();
@@ -117,7 +118,6 @@
     var activeBrush = "W";
     var isPainting = false;
     var lastPaintedEp = -1;
-    var hoverEp = -1;
     var padL = 44, padR = 12, padT = 14, padB = 22;
 
     function getMetrics() {
@@ -135,6 +135,7 @@
     }
 
     function yToPx(y, m) {
+      // Reserve 0.35-unit padding above W (4) and below N3 (0) so traces clear the frame border.
       return padT + m.plotH - ((y + 0.35) / 4.7) * m.plotH;
     }
 
@@ -274,7 +275,6 @@
       var tickCount = Math.min(8, Math.max(2, Math.floor(m.plotW / 110)));
       ctx.fillStyle = th.text;
       ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-      ctx.textAlign = "center";
       ctx.textBaseline = "top";
       for (var ti = 0; ti <= tickCount; ti++) {
         var frac = ti / tickCount;
@@ -294,11 +294,9 @@
       var m = getMetrics();
       if (px < padL || px > padL + m.plotW || py < padT || py > padT + m.plotH) {
         tip.style.display = "none";
-        hoverEp = -1;
         return;
       }
       var ep = epFromPx(px, m);
-      hoverEp = ep;
       if (ep < 0 || ep >= stagePlan.length) {
         tip.style.display = "none";
         return;
@@ -330,6 +328,7 @@
         lastPaintedEp = -1;
       }
       if (ep !== lastPaintedEp) {
+        // Interpolate fast drags for stage brushes, but skip +MA so toggles don't flip unexpectedly.
         if (lastPaintedEp >= 0 && Math.abs(ep - lastPaintedEp) > 1 && activeBrush !== "MA") {
           var step = ep > lastPaintedEp ? 1 : -1;
           for (var k = lastPaintedEp + step; k !== ep + step; k += step) {
@@ -430,6 +429,7 @@
       if (!canvas || !ctx) return;
       var chs = payload ? selectVisibleChannels(payload.channels) : [];
       var nCh = Math.max(1, chs.length);
+      // Scale container height to channel count so lanes stay readable when switching filters.
       var targetCssH = Math.max(250, Math.min(540, nCh * 48 + 38));
       if (wrap && wrap.style.height !== targetCssH + "px") {
         wrap.style.height = targetCssH + "px";
@@ -465,9 +465,8 @@
       var winSec = payload.window_sec || 30;
       var startSec = payload.start_sec || 0;
 
-      // 5s vertical gridlines + time axis
+      // Vertical time gridlines (2s steps in 10s zoom, 5s otherwise) + time axis
       ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-      ctx.textAlign = "center";
       ctx.textBaseline = "top";
       var stepSec = winSec <= 10 ? 2 : 5;
       for (var t = 0; t <= winSec; t += stepSec) {
@@ -527,7 +526,7 @@
           halfUv = Math.min(600, maxAbs * 1.15);
         }
 
-        // Plot trace
+        // Clip each trace to its lane so high-amplitude artifacts cannot bleed into neighbors.
         if (samples.length > 1) {
           ctx.save();
           ctx.beginPath();
@@ -594,7 +593,6 @@
         ctx.fillText("⚠ " + art.kind, ax + (ax > padL + plotW - 90 ? -4 : 4), padT + plotH - 3);
       });
 
-      // Outer border
       ctx.strokeStyle = th.border;
       ctx.lineWidth = 1;
       ctx.strokeRect(padL + 0.5, padT + 0.5, plotW - 1, plotH - 1);

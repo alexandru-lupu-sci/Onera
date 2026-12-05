@@ -35,7 +35,6 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  /* ---- Theme Management (Default Light -> Night -> Dark OLED) ---- */
   var THEME_ORDER = ["light", "night", "dark"];
   function detectInitialTheme() {
     try {
@@ -67,6 +66,7 @@
     lastWholeTopoData: null,
     lastDynTopoData: null,
     lastTfrPayload: null,
+    // Monotonic sequence IDs discard stale HTTP responses arriving out of order during rapid scrubbing.
     lastDynTopoReqSeq: 0,
     lastWholeTopoReqSeq: 0,
     lastArtReqSeq: 0,
@@ -96,6 +96,7 @@
     document.documentElement.classList.toggle("night", currentTheme === "night");
     if (persist) {
       try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
+      // Skip echoing back to Hub when the change originated from window.__oneraApplyTheme.
       if (!fromHub && window.pywebview && window.pywebview.api && typeof window.pywebview.api.notify_theme === "function") {
         try { window.pywebview.api.notify_theme(currentTheme); } catch (e) {}
       }
@@ -171,7 +172,6 @@
     applyTheme(THEME_ORDER[nextIdx], true);
   }
 
-  /* ---- Slider Track Fill Sync ---- */
   function syncSliderTrack(sl) {
     if (!sl || !sl.style) return;
     var min = sl.min !== "" ? Number(sl.min) : 0;
@@ -181,12 +181,12 @@
     sl.style.setProperty("--slider-pct", Math.max(0, Math.min(100, pct)).toFixed(1) + "%");
   }
 
-  /* ---- Collapsible Section Helpers ---- */
   function setSectionCollapsed(secEl, collapsed) {
     if (!secEl) return;
     secEl.classList.toggle("is-collapsed", collapsed);
     var btn = secEl.querySelector(".section-collapse-btn");
     if (btn) btn.textContent = collapsed ? "▸ Expand" : "▾ Collapse";
+    // Topomaps start collapsed; fetch lazily on first expand if not yet computed.
     if (!collapsed && secEl.id === "topomap_section" && state.preprocessed) {
       if (!state.lastWholeTopoData) scheduleWholeTopomap(10);
       if (!state.lastDynTopoData) scheduleDynamicTopomap(10);
@@ -200,6 +200,7 @@
     }
   }
 
+  // Delay auto-collapse by 40s so users can inspect Before/After filter PSDs first.
   function schedulePrepAutoCollapse(meta) {
     clearPrepAutoCollapseTimer();
     if ($("prep_collapsed_status") && meta) {
@@ -212,7 +213,6 @@
     }, 40000);
   }
 
-  /* ---- Searchable Combobox ---- */
   function createComboBox(containerEl, onSelect) {
     var options = [];
     var value = "";
@@ -306,12 +306,10 @@
         triggerText.textContent = value || "(None)";
         trigger.disabled = options.length === 0;
         closeMenu();
-      },
-      getValue: function () { return value; }
+      }
     };
   }
 
-  /* ---- Chip Multi-Select ---- */
   function createMultiSelect(containerEl, onChange, placeholderText) {
     var allOptions = [];
     var selected = [];
@@ -435,7 +433,6 @@
     };
   }
 
-  /* ---- Sortable / Searchable / Continuous or Paginated Data Table ---- */
   function formatCellHtml(col, val) {
     if (val == null || val === "") return "<span style='color:var(--onera-muted);'>—</span>";
     var s = String(val);
@@ -578,7 +575,6 @@
     drawTable();
   }
 
-  /* ---- Segmented Control Helper ---- */
   function wireSegmentedControl(containerEl, onChange) {
     if (!containerEl) return;
     var btns = containerEl.querySelectorAll(".segmented-btn");
@@ -598,11 +594,10 @@
     });
   }
 
-  /* ---- Contextual "How It Works" Content ---- */
   var HOW_CONTENT = {
     import: {
       title: "1. Import & Targeting",
-      what: "Pairs your raw EEG recordings (.vhdr) with their sleep scoring files (.Markers or .vmrk) and sets which awakening events you want to analyze.",
+      what: "Pairs your raw EEG recordings (.vhdr, .edf, .bdf, .fif, .set, .gdf) with their sleep scoring/event files (.Markers, .vmrk, .tsv, .csv, .txt, .onera.json, or embedded annotations) and sets which awakening events you want to analyze.",
       steps: [
         "Enter your Raw Data Path (and a Markers Path if your scorings live in a separate folder), then click <strong>Scan &amp; Load Directories</strong>.",
         "Pick a recording from the dropdown and check that the sampling rate matches your file.",
@@ -712,7 +707,6 @@
     $("how_modal").classList.add("hidden");
   }
 
-  /* ---- Helper for Export PNG Metadata ---- */
   function getRecLabel() {
     return (state.overview && state.overview.current_recording_label) || "Recording";
   }
@@ -722,7 +716,6 @@
     return extra ? (base + " | " + extra) : base;
   }
 
-  /* ---- UI Hydration & Renderers ---- */
   var recCombo = null;
   var eventMarkersMs = null;
   var hypnoMarkersMs = null;
@@ -752,7 +745,7 @@
 
     $("scan_callout").className = "onera-callout is-info";
     $("scan_callout").innerHTML =
-      "Found <strong>" + ov.n_recordings + "</strong> recording(s) (<strong>" + ov.n_paired + "</strong> paired with <code>.vhdr</code>).";
+      "Found <strong>" + ov.n_recordings + "</strong> recording(s) (<strong>" + ov.n_paired + "</strong> paired with raw EEG).";
 
     $("recording_selector_row").classList.remove("hidden");
     $("recording_meta_card").classList.remove("hidden");
@@ -766,7 +759,7 @@
 
     var metaHtml =
       "<span class='meta-pill'><span class='meta-pill-lbl'>Recording:</span> <strong>" + escHtml(ov.current_recording_label || "—") + "</strong></span>" +
-      "<span class='meta-pill'><span class='meta-pill-lbl'>Raw Header:</span> <strong>" + escHtml(ov.vhdr_name || "Unpaired") + "</strong></span>" +
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Raw EEG:</span> <strong>" + escHtml(ov.raw_name || ov.vhdr_name || "Unpaired") + "</strong></span>" +
       "<span class='meta-pill'><span class='meta-pill-lbl'>Header FS:</span> <strong>" + (ov.detected_session_fs ? (ov.detected_session_fs + " Hz") : "Auto (500 Hz)") + "</strong></span>" +
       "<span class='meta-pill'><span class='meta-pill-lbl'>Awakenings:</span> <strong>" + (ov.n_awakenings || 0) + "</strong></span>";
     $("recording_meta_pills").innerHTML = metaHtml;
@@ -787,10 +780,10 @@
       $("fs_mismatch_callout").classList.add("hidden");
     }
 
-    if (!ov.has_vhdr) {
+    if (!(ov.has_raw || ov.has_vhdr)) {
       $("vhdr_missing_callout").innerHTML =
-        "⚠️ <strong>No matching <code>.vhdr</code> file found</strong> for <code>" + escHtml(ov.current_recording_id) +
-        "</code>. Whole-night staging &amp; hypnogram work, but signal preprocessing requires a paired <code>.vhdr</code>.";
+        "⚠️ <strong>No matching raw EEG file found</strong> for <code>" + escHtml(ov.current_recording_id) +
+        "</code>. Whole-night staging &amp; hypnogram work, but signal preprocessing requires a paired raw EEG recording (.vhdr, .edf, .bdf, .fif, .set, .gdf).";
       $("vhdr_missing_callout").classList.remove("hidden");
       $("run_preprocess_btn").disabled = true;
     } else {
@@ -911,7 +904,7 @@
         "<span class='kpi-sub'>" + escHtml(k[1]) + "</span>";
       kpiGrid.appendChild(card);
     });
-    renderDataTable($("yasa_stats_table_wrap"), statsTable, { pageSize: 5, searchable: false });
+    renderDataTable($("yasa_stats_table_wrap"), statsTable, { pageSize: 5 });
   }
 
   function hidePostPreprocessSections() {
@@ -1156,7 +1149,6 @@
     }
   }
 
-  /* ---- API Workflows ---- */
   function scanDirectories() {
     clearPrepAutoCollapseTimer();
     var dataDir = $("data_dir_input").value.trim();
@@ -1558,8 +1550,7 @@
     if (res.default_filename) $("export_filename_input").value = res.default_filename;
     syncExportFilenameExtension();
     $("export_save_callout").classList.add("hidden");
-    // Render all ~64 rows continuously without pagination
-    renderDataTable($("batch_table_wrap"), res.table, { paginate: false, searchable: true });
+    renderDataTable($("batch_table_wrap"), res.table, { paginate: false });
   }
 
   function downloadTableFile(tableName, fmt) {
@@ -1583,8 +1574,8 @@
     });
   }
 
-  /* ---- Boot & Event Wiring ---- */
   function init() {
+    // Hold an open SSE stream so backend LifecycleManager detects tab closure for auto-exit.
     var lifecycleSource = null;
     var lifecycleUnloading = false;
     var lifecycleRetryTimer = null;

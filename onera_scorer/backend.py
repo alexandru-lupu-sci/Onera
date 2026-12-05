@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import json
 import re
 import threading
 import tomllib
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ def _normalize_version(raw: str) -> str:
 
 
 def _parse_version_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
+    """Build a comparable SemVer tuple (final releases sort above pre-releases without TypeError)."""
     cleaned = _normalize_version(raw)
     base, _, _build = cleaned.partition("+")
     core_str, has_pre, pre_str = base.partition("-")
@@ -117,6 +118,7 @@ def _check_github_latest_release(timeout: float = 3.0) -> dict[str, Any]:
 
 
 def _get_cached_update_check() -> dict[str, Any]:
+    """Check GitHub Releases once per process, keeping network I/O outside the cache lock."""
     global _update_cache
     with _update_cache_lock:
         if _update_cache is not None:
@@ -167,16 +169,6 @@ class LifecycleManager:
             except Exception:
                 pass
         self._shutdown_task = None
-
-    def reset(self) -> None:
-        self.mark_shutting_down()
-        self.auto_exit_enabled = False
-        self.active_clients = 0
-        self.ever_connected = False
-        self.grace_seconds = 5.0
-        self.is_shutting_down = False
-        self._shutdown_callback = None
-        self._shutdown_triggered = False
 
     def on_connect(self) -> None:
         self.active_clients += 1
@@ -478,8 +470,9 @@ def ensure_channel(req: EnsureChannelRequest) -> dict[str, Any]:
 
 @app.get("/api/waveforms")
 def get_waveforms(
-    start_ep: int = Query(..., ge=0),
-    end_ep: int = Query(..., gt=0),
+    start_ep: int | None = Query(None, ge=0),
+    end_ep: int | None = Query(None, gt=0),
+    epochs: str | None = Query(None),
     channels: list[str] = Query(...),
 ) -> Response:
     try:
@@ -489,13 +482,23 @@ def get_waveforms(
                 if manager.scored_bundle is not None
                 else []
             )
+        # Support both repeated (?channels=C3&channels=C4) and comma-joined params without splitting names containing commas.
         expanded: list[str] = []
         for item in channels:
             if item in known_chs or "," not in item:
                 expanded.append(item)
             else:
                 expanded.extend(part for part in item.split(",") if part)
-        raw_bytes = manager.build_waveforms_binary(start_ep, end_ep, expanded)
+        if epochs is not None and epochs.strip():
+            tokens = [tok.strip() for tok in epochs.split(",") if tok.strip()]
+            if not tokens:
+                raise ValueError("Empty epochs parameter.")
+            ep_list = [int(tok) for tok in tokens]
+            raw_bytes = manager.build_waveforms_binary_epochs(ep_list, expanded)
+        else:
+            if start_ep is None or end_ep is None:
+                raise ValueError("Provide either epochs or start_ep and end_ep.")
+            raw_bytes = manager.build_waveforms_binary(start_ep, end_ep, expanded)
         return Response(content=raw_bytes, media_type="application/octet-stream")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

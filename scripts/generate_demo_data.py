@@ -14,16 +14,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
 import re
 import signal
 import socket
 import sys
 import threading
 import time
-from typing import Any
 import webbrowser
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy import signal as sp_signal
@@ -32,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DEMO_DIR = REPO_ROOT / "demo_data"
 
 CH_NAMES = ["F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2", "EOG1", "EMG1", "M1", "M2"]
+VALID_STAGES = ("W", "N1", "N2", "N3", "REM")
 
 # Spatial topography weights across the 8 cortical EEG derivations:
 # (sdelta/fdelta, theta, alpha, sigma, beta)
@@ -51,6 +52,7 @@ def _pink_noise(rng: np.random.Generator, n: int, sfreq: float, beta: float = 1.
     """Synthesize unit-variance 1/f^beta noise in the frequency domain."""
     freqs = np.fft.rfftfreq(n, d=1.0 / sfreq)
     spec = rng.standard_normal(len(freqs)) + 1j * rng.standard_normal(len(freqs))
+    # Amplitude scales by 1/f^(beta/2) so PSD scales as 1/f^beta; scale[0]=0 removes DC.
     scale = np.zeros_like(freqs)
     scale[1:] = 1.0 / (freqs[1:] ** (beta / 2.0))
     y = np.fft.irfft(spec * scale, n=n)
@@ -62,6 +64,7 @@ def _band_noise(
 ) -> np.ndarray:
     """Synthesize unit-variance band-limited noise via 4th-order zero-phase Butterworth filter."""
     nyq = sfreq / 2.0
+    # Keep upper cutoff strictly below Nyquist at low sampling rates (e.g. EMG 75 Hz at 100 Hz fs).
     hi_eff = min(hi, nyq - 1.0)
     sos = sp_signal.butter(4, [lo, hi_eff], btype="bandpass", fs=sfreq, output="sos")
     x = sp_signal.sosfiltfilt(sos, rng.standard_normal(n))
@@ -167,6 +170,7 @@ def synthesize_psg(
                 sp_env += np.exp(-0.5 * ((t_ep - st_s) / 0.40) ** 2)
             kc_center = 10.0 + (ei % 3) * 4.0
             kt = t_ep - kc_center
+            # Biphasic K-complex: -65 uV negative peak followed by +35 uV rebound 380 ms later.
             kc = g_delta * (-65.0 * np.exp(-0.5 * (kt / 0.14) ** 2) + 35.0 * np.exp(-0.5 * ((kt - 0.38) / 0.18) ** 2))
             spindle_burst = (18.0 * g_sigma) * sp_env * n_sigma[sl]
             eog[sl] = g_eog * (6.0 * n_sdelta[sl] + 4.0 * n_eog_slow[sl])
@@ -193,6 +197,7 @@ def synthesize_psg(
         a_be_eff = a_be * g_beta
         a_pk_eff = a_pk * (float(pink_noise_uv) / 1.6 if pink_noise_uv != 1.6 else 1.0)
 
+        # Weight shared carriers by 10-20 topography for realistic spatial gradients and coherence.
         for ci, ch in enumerate(CH_NAMES[:n_eeg]):
             w_del, w_th, w_al, w_sg, w_be = SPATIAL_WEIGHTS[ch]
             sig = (
@@ -257,7 +262,7 @@ def synthesize_psg(
             env_e = np.hanning(i1 - i0)
             emg[i0:i1] += env_e * 95.0 * g_emg * n_emg[i0:i1]
 
-    # Add common-mode mastoid drift + optional line noise
+    # Common-mode slow drift across EEG and mastoids cancels under linked-mastoid re-referencing.
     drift_scale = float(drift_uv) / 20.0
     drift = drift_scale * (20.0 * np.sin(2.0 * np.pi * 0.35 * t) + 10.0 * np.sin(2.0 * np.pi * 0.12 * t))
     if line_noise_hz > 0 and line_noise_hz < (sfreq / 2.0) and line_noise_uv > 0:
@@ -276,6 +281,7 @@ def synthesize_psg(
     full_uv[10] = m1
     full_uv[11] = m2
 
+    # Always synthesize all 12 channels before slicing so RNG draws stay deterministic per seed.
     if active_channels == CH_NAMES:
         return full_uv
     keep_idx = [CH_NAMES.index(ch) for ch in active_channels]
@@ -303,6 +309,7 @@ def write_brainvision_and_markers(
     vhdr_path = out_dir / f"{raw_stem}.vhdr"
     markers_path = out_dir / f"{markers_stem}.Markers"
 
+    # BrainVision INT_16 multiplexed layout: +-3276.7 uV range at 0.1 uV/bit, transposed to n_times x n_ch.
     resolution_uv = 0.1
     scaled = np.clip(np.round(data_uv / resolution_uv), -32767, 32767).astype("<i2")
     scaled.T.tofile(eeg_path)
@@ -338,6 +345,7 @@ def write_brainvision_and_markers(
         "[Marker Infos]",
         f"Mk1=New Segment,,1,1,0,{start_timestamp}",
     ]
+    # BrainVision .vmrk and .Markers positions are 1-indexed; crop_offset_sec shifts .Markers to LightsOff.
     for idx, (desc, t_sec) in enumerate(sorted_events, start=2):
         pos = 1 + int(round(t_sec * sfreq))
         vmrk_lines.append(f"Mk{idx}=Comment,{desc},{pos},1,0")
@@ -360,6 +368,7 @@ def write_brainvision_and_markers(
         label = f"{st}+MA" if ei in ma_epochs else st
         marker_rows.append((pos, "Sleep Stage", label, pos, ep_samps))
 
+    # Place Comment triggers before Sleep Stage entries when sharing the exact sample position.
     marker_rows.sort(key=lambda r: (r[0], 0 if r[1] != "Sleep Stage" else 1))
     interval_ms = 1000.0 / sfreq
     mk_lines = [
@@ -439,7 +448,7 @@ def _build_recording_spec(
     name_prefix: str,
     include_events: bool,
     include_artifacts: bool,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Build stage plan, events, artifacts, and folder/stem metadata for one recording."""
     if duration_min == 30:
         stage_plan = _plan_30min()
@@ -493,6 +502,7 @@ def _build_recording_spec(
         arts = {"movement": 735.0, "step": 825.0, "emg_burst": 920.0}
         ma_epochs = {18, 58}
 
+    # In mixed layout, rec 1 stays flat/uncropped while rec 2+ use BIDS + LightsOff cropping to exercise both modes.
     use_bids = (layout == "bids") or (layout == "mixed" and rec_index >= 2)
     safe_prefix = _sanitize_prefix(name_prefix)
     if use_bids:
@@ -573,24 +583,24 @@ def generate_demo_dataset(
         )
         rec_seed = seed + (rec_idx - 1) * 101
         data_uv = synthesize_psg(
-            stage_plan=spec["stage_plan"],  # type: ignore[arg-type]
-            stim_intervals_sec=spec["stim_intervals"],  # type: ignore[arg-type]
-            artifact_times_sec=spec["artifact_times"],  # type: ignore[arg-type]
+            stage_plan=spec["stage_plan"],
+            stim_intervals_sec=spec["stim_intervals"],
+            artifact_times_sec=spec["artifact_times"],
             sfreq=float(sfreq),
             seed=rec_seed,
             line_noise_hz=float(line_noise_hz),
         )
-        target_dir = root / spec["sub_rel"]  # type: ignore[operator]
+        target_dir = root / spec["sub_rel"]
         paths = write_brainvision_and_markers(
             target_dir,
             raw_stem=str(spec["raw_stem"]),
             markers_stem=str(spec["markers_stem"]),
             sfreq=float(sfreq),
             data_uv=data_uv,
-            stage_plan=spec["stage_plan"],  # type: ignore[arg-type]
-            ma_epochs=spec["ma_epochs"],  # type: ignore[arg-type]
-            exp_events_sec=spec["exp_events"],  # type: ignore[arg-type]
-            crop_offset_sec=float(spec["crop_offset_sec"]),  # type: ignore[arg-type]
+            stage_plan=spec["stage_plan"],
+            ma_epochs=spec["ma_epochs"],
+            exp_events_sec=spec["exp_events"],
+            crop_offset_sec=float(spec["crop_offset_sec"]),
             start_timestamp=str(spec["start_timestamp"]),
         )
         created.append(paths)
@@ -600,11 +610,8 @@ def generate_demo_dataset(
 
 def _estimate_size_mb(durations: list[int], sfreq: int, n_channels: int = len(CH_NAMES)) -> float:
     total_samples = sum(d * 60 * sfreq for d in durations)
-    # n_channels * 2 bytes per sample (INT_16) plus small header/marker overhead
+    # Raw INT_16 .eeg payload size in MiB (n_channels * 2 bytes per sample).
     return (total_samples * max(1, n_channels) * 2) / (1024.0 * 1024.0)
-
-
-VALID_STAGES = ("W", "N1", "N2", "N3", "REM")
 
 
 def build_natural_stage_plan(
@@ -718,7 +725,7 @@ def auto_events_and_artifacts(
         sleep_eps = [i for i, st in enumerate(stage_plan) if st in ("N2", "N3", "REM")]
         if sleep_eps:
             n_probes = 1 if total_sec < 1200 else (2 if total_sec < 2700 else 3)
-            span_start = max(1, int(round(sleep_eps[0])))
+            span_start = max(1, sleep_eps[0])
             span_end = max(span_start + 1, sleep_eps[-1])
             anchors = np.linspace(span_start + 1, span_end, num=n_probes + 2, dtype=int)[1:-1]
             for idx_a, ep_a in enumerate(anchors):
@@ -738,7 +745,7 @@ def auto_events_and_artifacts(
                     if t_dr1 > t_dr0 + 5.0:
                         exp_events.append(("Stop_DreamReport", round(t_dr1, 1)))
 
-        # Micro-arousals (+MA) on N1/N2/REM epochs
+        # Micro-arousals (+MA) on sleep epochs (N1/N2/N3/REM)
         candidates = [i for i, st in enumerate(stage_plan) if st != "W"]
         if candidates:
             n_ma = max(1, min(6, n_ep // 40 or 1))
@@ -753,7 +760,7 @@ def auto_events_and_artifacts(
 
     exp_events.sort(key=lambda x: x[1])
 
-    # Artifacts
+    # Spread selected artifact types evenly across the recording based on density
     active_types = [t for t in (artifact_types or []) if t in ("movement", "step", "emg_burst")]
     density = (artifact_density or "low").lower()
     if density == "high":
@@ -786,6 +793,7 @@ def auto_events_and_artifacts(
 
 
 def _downsample_minmax(arr: np.ndarray, max_points: int) -> list[float]:
+    """Decimate signal to chronological [min, max] pairs per bin so fast spikes stay visible."""
     n = int(arr.shape[0])
     if n <= max_points or max_points < 4:
         return np.round(arr, 2).tolist()
@@ -868,6 +876,7 @@ def synthesize_preview_epoch(
         if shifted:
             local_arts[k] = shifted
 
+    # Include M1/M2 temporarily for linked-mastoid referencing even when deselected in UI; omitted from payload below.
     synth_channels = list(active_channels)
     if reference_mastoid:
         for m_ch in ("M1", "M2"):
@@ -914,7 +923,7 @@ def synthesize_preview_epoch(
     sig_for_psd = win_uv[psd_ch_idx]
     nperseg = min(len(sig_for_psd), max(64, int(round(4.0 * sfreq))))
     freqs, psd = sp_signal.welch(sig_for_psd, fs=float(sfreq), nperseg=nperseg)
-    trapz = getattr(np, "trapezoid", None) or np.trapz
+    trapz = getattr(np, "trapezoid", None) or np.trapz  # NumPy 2.0 removed np.trapz
 
     def _band_pwr(f_lo: float, f_hi: float) -> float:
         mask = (freqs >= f_lo) & (freqs < f_hi)
@@ -936,7 +945,6 @@ def synthesize_preview_epoch(
     }
     line_uv2 = _band_pwr(line_noise_hz - 1.5, line_noise_hz + 1.5) if line_noise_hz > 0 else 0.0
 
-    # Assemble visible channels
     ch_payload = []
     for ch in active_channels:
         idx = synth_channels.index(ch)
@@ -1172,6 +1180,7 @@ def generate_custom_dataset(
     preset_id = str(config.get("preset_id") or "")
     is_modified = bool(config.get("is_modified", True))
 
+    # Unmodified quick_demo delegates to generate_demo_dataset for bit-for-bit parity with CLI defaults.
     if preset_id == "quick_demo" and not is_modified:
         if progress_cb:
             progress_cb(0.15, "Synthesizing canonical Quick Onera Demo (60m flat + 30m BIDS)...")
@@ -1339,6 +1348,7 @@ def launch_web_app(
 
         def install_signal_handlers(self) -> None:
             super().install_signal_handlers()
+            # Hook terminal close (SIGHUP) and Windows console/Hub stop (SIGBREAK) for clean SSE exit.
             for sig_name in ("SIGHUP", "SIGBREAK"):
                 sig = getattr(signal, sig_name, None)
                 if sig is not None:
