@@ -601,91 +601,108 @@
   /* ---- Contextual "How It Works" Content ---- */
   var HOW_CONTENT = {
     import: {
-      title: "1. Recursive Discovery, Pairing & Targeting",
-      items: [
-        ["Automatic 4-Tier Pairing", "Recursively scans Raw Data (<code>.vhdr</code>) and Markers (<code>.Markers</code> / <code>.vmrk</code>) folders across flat, per-participant, or BIDS layouts, pairing each marker file to its raw EEG header automatically."],
-        ["Per-Recording Sampling Rate", "Auto-detects sampling rate from the active marker or <code>.vhdr</code> header and warns if the numeric input overrides the header rate."],
-        ["Targeting & Event Markers", "Defines the awakening trigger marker, pre-awakening lookback window (minutes), and optional experimental stimulation markers for latency tracking and topomap comparison."]
+      title: "1. Import & Targeting",
+      what: "Pairs your raw EEG recordings (.vhdr) with their sleep scoring files (.Markers or .vmrk) and sets which awakening events you want to analyze.",
+      steps: [
+        "Enter your Raw Data Path (and a Markers Path if your scorings live in a separate folder), then click <strong>Scan &amp; Load Directories</strong>.",
+        "Pick a recording from the dropdown and check that the sampling rate matches your file.",
+        "Select your awakening marker (for example <code>Start_DreamReport</code>) and how many minutes before each awakening to analyze.",
+        "Optionally select experimental markers (such as audio cues) to track how long before each awakening they occurred."
       ],
-      tip: "Leave Markers Path blank if your scored <code>.Markers</code> files live in the same folder hierarchy as your raw <code>.vhdr</code> recordings."
+      tip: "Leave Markers Path blank if your scoring files are already in the same folder tree as your raw EEG."
     },
     stages: {
       title: "2. Pre-Awakening Sleep Stages",
-      items: [
-        ["15-Second Midpoint Rule", "A 30-second scored sleep epoch is included if its 15-second midpoint falls inside <code>[t_awakening - window, t_awakening]</code>."],
-        ["Boundary Contamination Guard", "If the final 30s epoch straddles the awakening trigger and is scored <code>W</code>, <code>ART</code>, or <code>UNS</code>, it is excluded so Last Stage reflects pre-awakening physiology rather than dream-report wakefulness."],
-        ["Stimulus Latency", "Measures elapsed <code>MM:SS</code> from the most recent selected experimental event marker preceding the awakening."]
+      what: "Shows the sleep stages during the pre-awakening window before each awakening, along with time since the last experimental marker.",
+      steps: [
+        "Review each awakening row to see its last sleep stage, stage percentages, and marker timing.",
+        "Adjust the awakening marker or window length in Section 1 if needed—this table updates automatically.",
+        "Download the summary as <code>.csv</code> or <code>.xlsx</code> using the buttons in the header."
       ],
-      tip: "After running Signal Pre-Processing, click any row in the Pre-Awakening Sleep Stages table to jump straight to that awakening below."
+      tip: "After running Signal Pre-Processing below, click any row in this table to jump straight to that awakening."
     },
     hypno: {
-      title: "3. Whole-Night Hypnogram & YASA Macro-Architecture",
-      items: [
-        ["Timeline & Clock Alignment", "Automatically aligns cropped <code>.Markers</code> timelines (starting at LightsOff) to the raw <code>.vmrk</code> New Segment timestamp so the secondary X-axis displays accurate 24-hour clock time."],
-        ["Visual Marker Editing", "Hover any marker tag above the hypnogram to rename (<code>✎</code>) or visually hide (<code>×</code>) individual occurrences without modifying your source files. Exporting PNG captures your current visual edits and legend."]
+      title: "3. Whole-Night Hypnogram & Sleep Statistics",
+      what: "Displays the full-night hypnogram with clock time and calculates standard whole-night sleep statistics (TST, sleep efficiency, WASO, sleep latency, and stage percentages).",
+      steps: [
+        "Choose which recording markers appear on the hypnogram using the selector above the plot.",
+        "Scroll the mouse wheel to zoom in on a sleep cycle, drag to pan, or click <strong>Full Night</strong> to reset.",
+        "Hover any marker tag at the top of the plot to rename or hide it visually before saving a PNG."
       ],
-      tip: "Use the mouse wheel on the hypnogram to zoom into any sleep cycle, drag horizontally to pan, and double-click or click <strong>Full Night</strong> to reset."
+      tip: "Click <strong>Clinical Metric Definitions</strong> above the table if you need a quick refresher on abbreviations like SME or SFI."
     },
     preprocess: {
-      title: "4. Buffer-Padded Composite FIR Pre-Processing",
-      items: [
-        ["±20 s Buffer Padding & RAM Cache", "Extracts each pre-awakening window with <code>±20 s</code> raw buffers before filtering and caches raw windows in <code>float32</code> RAM (up to 1.5 GB) so adjusting filter cutoffs skips disk I/O."],
-        ["Channel Typing & Re-Referencing", "Automatically classifies cortical EEG, EOG, EMG, ECG, and Misc leads, drops excluded bad channels, and re-references active EEG to selected reference electrodes (e.g., <code>M1</code>, <code>M2</code>)."],
-        ["Composite Zero-Phase FIR", "Convolves the linear-phase bandpass (default <code>0.3–45 Hz</code> EEG/EOG; <code>10–90 Hz</code> EMG) and harmonic powerline notch (<code>50 Hz</code>) into a single FIR kernel applied via multi-threaded overlap-add FFT."]
+      title: "4. Signal Pre-Processing",
+      what: "Cleans the pre-awakening EEG by removing bad channels, re-referencing electrodes, and filtering out slow drift and powerline noise.",
+      steps: [
+        "Select your reference electrodes (e.g., <code>M1</code>, <code>M2</code>) and exclude any noisy or broken channels.",
+        "Check the high-pass, low-pass, and powerline notch (50/60 Hz) settings—the defaults work well for most sleep EEG.",
+        "Select which awakening to preview and click <strong>Run Signal Pre-Processing</strong>.",
+        "Compare the Before and After spectrum plots to confirm powerline noise and drift were cleanly removed."
       ],
-      tip: "Compare the BEFORE vs. AFTER Cortical EEG PSD plots to verify line-noise notch attenuation and filter roll-off. This section automatically collapses 40 seconds after completion."
+      tip: "Leaving the default filter cutoffs works well for most nights."
     },
     artifacts: {
-      title: "5. Decoupled Automated Artifact Rejection",
-      items: [
-        ["Zero-FFT Instant Sliders", "Per-epoch peak-to-peak, voltage step, chin EMG, and 4s Hamming Welch PSDs are precomputed once per awakening/epoch-length so moving any threshold slider updates retention counts and PSDs instantaneously."],
-        ["Global Epoch Masking", "If any active EEG channel (or EMG channel) violates a threshold during an epoch, that epoch is rejected across all channels to preserve spatial covariance for topomaps."]
+      title: "5. Artifact Rejection",
+      what: "Automatically detects and excludes noisy epochs caused by flatlines, large voltage spikes, sudden electrode jumps, or muscle bursts.",
+      steps: [
+        "Pick an epoch length (e.g., 4 s or 5 s) and switch between awakenings with the dropdown.",
+        "Move any threshold slider to exclude flatlines, huge spikes, or muscle bursts—watch the kept-epochs count and spectrum update live.",
+        "Check <strong>Top Artifact-Triggering Channels</strong> above the bar chart to see if one noisy electrode is causing most rejections."
       ],
-      tip: "Check <strong>Top Artifact-Triggering Channels</strong> above the bar chart—if a single detached electrode rejects most epochs, exclude it in Section 4 and re-run Pre-Processing."
+      tip: "If a single detached channel is rejecting most epochs, exclude it in Section 4 and re-run Pre-Processing."
     },
     spectral: {
-      title: "6. Welch Spectral Power (PSD) Analysis",
-      items: [
-        ["4 s Hamming Welch PSD", "Integrates clean-epoch PSDs (<code>0.25 Hz</code> resolution, 50% sub-window overlap when epoch length &gt; 4 s) across Clinical Sleep or Standard EEG bands via Simpson's rule (<code>YASA</code>)."],
-        ["Clean PSD Toggle & Exports", "Use <strong>Clean PSD</strong> to hide colored frequency band shading for publication-ready figures, and export channel bandpower tables as <code>.csv</code> or <code>.xlsx</code>."]
+      title: "6. Bandpower & Spectrum (PSD)",
+      what: "Measures brain activity across standard sleep frequency bands (Delta/SWA, Theta, Alpha, Spindles, Beta) using only your clean epochs.",
+      steps: [
+        "Pick a band preset (Clinical Sleep or Standard EEG) and choose <strong>Absolute</strong> or <strong>Relative (%)</strong> power.",
+        "Switch between <strong>Mean</strong> and <strong>Median</strong> across epochs to check if brief outliers affect the average.",
+        "Use <strong>Show / Hide Frequency Bands</strong> to toggle background band shading, then export tables or save a PNG."
       ],
-      tip: "Switch between <strong>Mean</strong> and <strong>Median</strong> aggregation to test robustness against residual brief outliers."
+      tip: "Relative (%) power makes it easier to compare participants with different overall EEG amplitudes."
     },
     topomap: {
-      title: "7. Whole-Window & Time-Resolved Scalp Topographies",
-      items: [
-        ["Interactive Timeline Scrubbing", "Click or drag directly inside the synchronized timeline canvas to move the integration window immediately across the pre-awakening period."],
-        ["Split-Screen Pre vs. Post Stimulus", "Locks onto the most recent experimental trigger to compare Baseline vs. Stimulation side-by-side (excluding straddling epochs). Drag either edge on the timeline to adapt widths to the second—hold <code>Shift</code>/<code>Alt</code> or uncheck <strong>Lock equal widths</strong> to resize one side independently."]
+      title: "7. Scalp Topomaps",
+      what: "Shows where each frequency band is strongest across the scalp over the whole pre-awakening window, a sliding sub-window, or before vs. after a stimulus.",
+      steps: [
+        "Inspect the whole-window scalp maps at the top for each frequency band.",
+        "Click or drag inside the timeline below to slide a shorter time window across the pre-awakening period.",
+        "Enable <strong>Pre vs. Post Stimulus</strong> to compare baseline activity against stimulation side-by-side."
       ],
-      tip: "Hover any scalp topomap to inspect exact electrode values, and click <strong>Save PNG</strong> to export with full title and subtitle."
+      tip: "Hover over any scalp map to read exact channel values, and click <strong>Save PNG</strong> to export the figure."
     },
     spectrogram: {
-      title: "8. Power-Domain STFT Spectrogram",
-      items: [
-        ["Power-Domain Channel Averaging", "Computes STFT density (<code>87.5%</code> overlap, Hamming window) per channel independently and averages in the linear power domain (<code>µV²/Hz</code>) before log-dB conversion."],
-        ["Visual Marker Removal", "Hover any event badge above the spectrogram to visually hide (<code>×</code>) that marker before saving your PNG, and click <strong>↺ Reset Markers</strong> to restore."]
+      title: "8. Time-Frequency Spectrogram",
+      what: "Shows how EEG frequencies change moment-by-moment leading up to the awakening.",
+      steps: [
+        "Choose a channel group (e.g., Frontal-Central or All EEG) or pick specific electrodes.",
+        "Adjust the frequency range and color scale if you want to highlight slow waves, alpha, or spindles.",
+        "Hover any event marker at the top to hide it visually before saving a PNG."
       ],
-      tip: "Use <strong>Frontal-Central</strong> or <strong>All EEG</strong> presets in the header to quickly inspect spindle/SWA dynamics across leads."
+      tip: "Use the <strong>Frontal-Central</strong> preset to quickly check slow-wave and spindle changes before awakening."
     },
     export: {
-      title: "9. Session Summary & Master Export",
-      items: [
-        ["Whole-Recording Batch Export", "Applies your current Epoch Length, Artifact Rejection thresholds, Band Preset, Metric, and Aggregation across every awakening in the recording in parallel."],
-        ["CSV & Excel (.xlsx) Support", "Preview all channel-rows continuously in one table and export to either <code>.csv</code> or formatted <code>.xlsx</code>."]
+      title: "9. Master Export",
+      what: "Applies your current cleaning, artifact rejection, and bandpower settings to every awakening in the recording and combines all results into one table.",
+      steps: [
+        "Verify your settings in Sections 4–6, then click <strong>Compute All Awakenings</strong>.",
+        "Preview and search the combined table to make sure all awakenings look right.",
+        "Choose a filename and click <strong>Save to Folder</strong> (or <strong>Browser Download</strong>) to export as <code>.csv</code> or <code>.xlsx</code>."
       ],
-      tip: "Use <strong>Save to Folder</strong> to write directly to disk, or <strong>Browser Download</strong> to save via your browser."
+      tip: "Make sure you finish adjusting artifact thresholds before computing the master export so every awakening uses the same criteria."
     }
   };
 
   function openHowModal(key) {
     var info = HOW_CONTENT[key] || HOW_CONTENT.import;
     $("how_modal_title").textContent = info.title;
-    var html = "";
-    info.items.forEach(function (pair) {
-      html += "<div class='how-item'><div class='how-item-title'>" + pair[0] + "</div><p>" + pair[1] + "</p></div>";
-    });
+    var stepsHtml = (info.steps || []).map(function (st) { return "<li>" + st + "</li>"; }).join("");
+    var html =
+      "<div class='how-item'><div class='how-item-title'>What this step does</div><p>" + info.what + "</p></div>" +
+      "<div class='how-item'><div class='how-item-title'>How to use it</div><ol class='how-modes-list'>" + stepsHtml + "</ol></div>";
     if (info.tip) {
-      html += "<div class='how-tip'><strong>Tip:</strong> " + info.tip + "</div>";
+      html += "<div class='how-tip'><strong>Quick tip:</strong> " + info.tip + "</div>";
     }
     $("how_modal_body").innerHTML = html;
     $("how_modal").classList.remove("hidden");
@@ -1863,7 +1880,6 @@
       state.psdShowBands = !state.psdShowBands;
       charts.spectralPsd.setShowBands(state.psdShowBands);
       $("toggle_psd_bands_btn").textContent = state.psdShowBands ? "Clean PSD (Hide Bands)" : "Show Frequency Bands";
-      $("toggle_psd_bands_btn").classList.toggle("btn-sky", !state.psdShowBands);
     };
     $("save_spectral_psd_png_btn").onclick = function () {
       var sp = state.lastSpectralPayload || {};

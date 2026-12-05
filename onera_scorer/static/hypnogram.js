@@ -33,6 +33,33 @@
     }
     var themeMode = normTheme(opts && (opts.theme !== undefined ? opts.theme : opts.isDark));
     var cachedTheme = null;
+    var wakeHatchCache = {};
+
+    function getWakeHatchPattern(ctx, mode, stripeColor) {
+      if (wakeHatchCache[mode]) return wakeHatchCache[mode];
+      try {
+        var patCanvas = document.createElement("canvas");
+        patCanvas.width = 8;
+        patCanvas.height = 8;
+        var pctx = patCanvas.getContext("2d");
+        if (!pctx) return null;
+        pctx.strokeStyle = stripeColor;
+        pctx.lineWidth = 1;
+        pctx.beginPath();
+        pctx.moveTo(0, 8);
+        pctx.lineTo(8, 0);
+        pctx.moveTo(-4, 4);
+        pctx.lineTo(4, -4);
+        pctx.moveTo(4, 12);
+        pctx.lineTo(12, 4);
+        pctx.stroke();
+        var pat = ctx.createPattern(patCanvas, "repeat");
+        wakeHatchCache[mode] = pat;
+        return pat;
+      } catch (e) {
+        return null;
+      }
+    }
     var lastCursor = "";
     var tipVisible = false, lastTipHtml = "", tipW = 180, tipH = 60, lastTipLeft = null, lastTipTop = null;
 
@@ -93,44 +120,47 @@
       if (mode === "dark") {
         cachedTheme = {
           _mode: "dark",
-          bg: "#000000", grid: "rgba(122,136,156,0.14)", frame: "rgba(122,136,156,0.28)",
-          text: "#a6b3c4", tickStroke: "rgba(122,136,156,0.34)",
-          stageLine: "#6fa3d4", s2Ghost: "rgba(176,148,214,0.72)", art: "#cc727c", artStroke: "#000000",
-          conf: "rgba(166,179,196,0.30)", wake: "rgba(208,152,74,0.12)",
-          evOtherLine: "rgba(160,136,204,0.26)", evLightsLine: "rgba(101,173,134,0.30)",
-          evOther: "#9e85c9", evLights: "#65ad86",
-          selDot: "#c99d62", selRing: "#b88442", hoverHalo: "rgba(200,210,223,0.45)",
-          boxFill: "rgba(111,163,212,0.16)", boxStroke: "#6fa3d4",
-          lblHalo: "rgba(0,0,0,0.92)", lblArt: "#cc727c", lblEdit: "#65ad86", lblFlag: "#cc727c",
-          dots: { art: "#cc727c", sel: "#c99d62", edit: "#65ad86", flag: "#cc727c", imp: "#6fa3d4", wake: "#b88442", uns: "#5c6878", norm: "#6fa3d4" }
+          bg: "#000000", grid: "#16181d", frame: "#1f2228",
+          text: "#9da4b0", tickStroke: "#2b303a",
+          stageLine: "#6a8eb3", s2Ghost: "rgba(132,139,150,0.65)", art: "#ad6168", artStroke: "#000000",
+          conf: "rgba(156,164,176,0.28)",
+          wake: "rgba(148, 163, 184, 0.06)", wakeStripe: "rgba(148, 163, 184, 0.09)", wakeEdge: "rgba(148, 163, 184, 0.18)",
+          evOtherLine: "rgba(106,142,179,0.26)", evLightsLine: "rgba(85,143,110,0.30)",
+          evOther: "#6a8eb3", evLights: "#558f6e",
+          selDot: "#d8dee9", selRing: "#d8dee9", selSep: "#000000", selHalo: "rgba(216, 222, 233, 0.16)", hoverHalo: "rgba(216, 222, 233, 0.36)",
+          boxFill: "rgba(106,142,179,0.16)", boxStroke: "#6a8eb3",
+          lblHalo: "rgba(0,0,0,0.92)", lblArt: "#ad6168", lblEdit: "#6a8eb3", lblFlag: "#ad6168",
+          dots: { art: "#ad6168", sel: "#d8dee9", edit: "#6a8eb3", flag: "#ad6168", imp: "#6a8eb3", wake: "#94a3b8", uns: "#5a606b", norm: "#6a8eb3" }
         };
       } else if (mode === "night") {
         cachedTheme = {
           _mode: "night",
-          bg: "#161f2e", grid: "rgba(148,163,184,0.16)", frame: "rgba(148,163,184,0.34)",
-          text: "#cbd5e1", tickStroke: "rgba(148,163,184,0.42)",
-          stageLine: "#85b6e5", s2Ghost: "rgba(198,170,242,0.74)", art: "#eb848e", artStroke: "#161f2e",
-          conf: "rgba(203,213,225,0.36)", wake: "rgba(245,198,134,0.18)",
-          evOtherLine: "rgba(186,159,224,0.32)", evLightsLine: "rgba(119,201,157,0.36)",
-          evOther: "#ba9fe0", evLights: "#77c99d",
-          selDot: "#f5c686", selRing: "#e6994d", hoverHalo: "rgba(226,232,240,0.55)",
-          boxFill: "rgba(121,179,232,0.18)", boxStroke: "#79b3e8",
-          lblHalo: "rgba(22,31,46,0.90)", lblArt: "#f099a2", lblEdit: "#86d4aa", lblFlag: "#f099a2",
-          dots: { art: "#eb848e", sel: "#f5c686", edit: "#78c79d", flag: "#eb848e", imp: "#79b3e8", wake: "#f0b873", uns: "#7d8da1", norm: "#79b3e8" }
+          bg: "#12151a", grid: "rgba(148, 168, 196, 0.10)", frame: "#303846",
+          text: "#a3b0c2", tickStroke: "rgba(148, 168, 196, 0.30)",
+          stageLine: "#9db9d9", s2Ghost: "rgba(163, 176, 194, 0.72)", art: "#e06370", artStroke: "#12151a",
+          conf: "rgba(163, 176, 194, 0.30)",
+          wake: "rgba(148, 168, 196, 0.07)", wakeStripe: "rgba(148, 168, 196, 0.11)", wakeEdge: "rgba(148, 168, 196, 0.22)",
+          evOtherLine: "rgba(110, 164, 222, 0.32)", evLightsLine: "rgba(104, 176, 140, 0.36)",
+          evOther: "#6ea4de", evLights: "#68b08c",
+          selDot: "#e2e8f0", selRing: "#e2e8f0", selSep: "#12151a", selHalo: "rgba(226, 232, 240, 0.16)", hoverHalo: "rgba(226, 232, 240, 0.42)",
+          boxFill: "rgba(110, 164, 222, 0.16)", boxStroke: "#6ea4de",
+          lblHalo: "rgba(18, 21, 26, 0.92)", lblArt: "#e06370", lblEdit: "#6ea4de", lblFlag: "#e06370",
+          dots: { art: "#e06370", sel: "#e2e8f0", edit: "#6ea4de", flag: "#e06370", imp: "#6ea4de", wake: "#94a3b8", uns: "#758398", norm: "#9db9d9" }
         };
       } else {
         cachedTheme = {
           _mode: "light",
-          bg: "#ffffff", grid: "rgba(100,116,139,0.18)", frame: "rgba(100,116,139,0.34)",
-          text: "#334155", tickStroke: "rgba(100,116,139,0.42)",
-          stageLine: "#4778a8", s2Ghost: "rgba(138,108,186,0.68)", art: "#de6b76", artStroke: "#ffffff",
-          conf: "rgba(71,85,105,0.38)", wake: "rgba(242,185,116,0.22)",
-          evOtherLine: "rgba(162,132,201,0.30)", evLightsLine: "rgba(93,176,133,0.36)",
-          evOther: "#9d7ec7", evLights: "#59ad82",
-          selDot: "#f2b974", selRing: "#d98236", hoverHalo: "rgba(51,65,85,0.48)",
-          boxFill: "rgba(91,155,213,0.14)", boxStroke: "#5b9bd5",
-          lblHalo: "rgba(255,255,255,0.88)", lblArt: "#c95461", lblEdit: "#3d8f66", lblFlag: "#c95461",
-          dots: { art: "#de6b76", sel: "#f2b974", edit: "#5fb388", flag: "#de6b76", imp: "#5b9bd5", wake: "#e8a85c", uns: "#9aa7b8", norm: "#5b9bd5" }
+          bg: "#ffffff", grid: "rgba(94,103,117,0.16)", frame: "rgba(94,103,117,0.32)",
+          text: "#2c3440", tickStroke: "rgba(94,103,117,0.38)",
+          stageLine: "#36516d", s2Ghost: "rgba(94,103,117,0.65)", art: "#dc3c48", artStroke: "#ffffff",
+          conf: "rgba(94,103,117,0.34)",
+          wake: "rgba(100, 116, 139, 0.08)", wakeStripe: "rgba(100, 116, 139, 0.11)", wakeEdge: "rgba(100, 116, 139, 0.22)",
+          evOtherLine: "rgba(43, 120, 197, 0.28)", evLightsLine: "rgba(61, 153, 100, 0.34)",
+          evOther: "#2b78c5", evLights: "#3d9964",
+          selDot: "#1e293b", selRing: "#1e293b", selSep: "#ffffff", selHalo: "rgba(30, 41, 59, 0.14)", hoverHalo: "rgba(30, 41, 59, 0.24)",
+          boxFill: "rgba(43, 120, 197, 0.14)", boxStroke: "#2b78c5",
+          lblHalo: "rgba(255,255,255,0.92)", lblArt: "#dc3c48", lblEdit: "#2b78c5", lblFlag: "#dc3c48",
+          dots: { art: "#dc3c48", sel: "#1e293b", edit: "#2b78c5", flag: "#dc3c48", imp: "#2b78c5", wake: "#64748b", uns: "#9aa0aa", norm: "#36516d" }
         };
       }
       return cachedTheme;
@@ -156,7 +186,7 @@
       if (pBtnEl) pBtnEl.classList.toggle("is-active", st.dragMode === "pan");
       if (bBtnEl) bBtnEl.classList.toggle("is-active", st.dragMode === "select");
       if (cBtnEl) cBtnEl.classList.toggle("is-active", !!st.showConf);
-      if (eBtnEl) eBtnEl.classList.toggle("is-active-lavender", !!st.showEvents);
+      if (eBtnEl) eBtnEl.classList.toggle("is-active", !!st.showEvents);
       if (lBtnEl) lBtnEl.classList.toggle("is-active", !!st.showLabels);
       syncCanvasCursor(false);
     }
@@ -213,15 +243,30 @@
       ctx.rect(padL, padT, plotW, plotH);
       ctx.clip();
 
-      // 1. Wake override shaded intervals
+      // 1. Wake override shaded intervals (cool neutral slate + 45 deg diagonal hatching)
       var wake = payload.wake || [];
       if (wake.length) {
-        ctx.fillStyle = th.wake;
+        var hatchPat = getWakeHatchPattern(ctx, th._mode, th.wakeStripe);
         for (var wi = 0; wi < wake.length; wi++) {
           var wx0 = wake[wi][0], wx1 = wake[wi][1];
           if (wx1 < st.x0 || wx0 > st.x1) continue;
-          var px0 = toX(wx0), px1 = toX(wx1);
-          ctx.fillRect(px0, padT, Math.max(1, px1 - px0), plotH);
+          var px0 = toX(wx0), px1 = toX(wx1), pw = Math.max(1, px1 - px0);
+          ctx.fillStyle = th.wake;
+          ctx.fillRect(px0, padT, pw, plotH);
+          if (hatchPat) {
+            ctx.fillStyle = hatchPat;
+            ctx.fillRect(px0, padT, pw, plotH);
+          }
+          if (th.wakeEdge && pw >= 3) {
+            ctx.strokeStyle = th.wakeEdge;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(snapHalf(px0), padT);
+            ctx.lineTo(snapHalf(px0), padT + plotH);
+            ctx.moveTo(snapHalf(px0 + pw), padT);
+            ctx.lineTo(snapHalf(px0 + pw), padT + plotH);
+            ctx.stroke();
+          }
         }
       }
 
@@ -413,7 +458,7 @@
         ctx.stroke();
       }
 
-      // 7. Highlight dots (preserving flagged/edited colors) + pastel amber rings on all selected epochs
+      // 7. Highlight dots (preserving flagged/edited colors) + understated neutral focus rings on selected epochs
       if (st.selSet.size > 0) {
         var selGroups = {};
         st.selSet.forEach(function (selI) {
@@ -433,20 +478,45 @@
           ctx.beginPath();
           for (var si = 0; si < sArr.length; si += 2) {
             var srx = sArr[si], sry = sArr[si + 1];
-            ctx.moveTo(srx + 5.0, sry);
-            ctx.arc(srx, sry, 5.0, 0, Math.PI * 2);
+            ctx.moveTo(srx + 4.8, sry);
+            ctx.arc(srx, sry, 4.8, 0, Math.PI * 2);
           }
           ctx.fill();
         }
+        if (th.selHalo) {
+          ctx.fillStyle = th.selHalo;
+          ctx.beginPath();
+          st.selSet.forEach(function (selI) {
+            var sx1 = selI + 1;
+            if (sx1 < st.x0 - 2 || sx1 > st.x1 + 2) return;
+            var rx = toX(sx1), ry = toY(sY[selI]);
+            ctx.moveTo(rx + 9.5, ry);
+            ctx.arc(rx, ry, 9.5, 0, Math.PI * 2);
+          });
+          ctx.fill();
+        }
+        if (th.selSep) {
+          ctx.strokeStyle = th.selSep;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          st.selSet.forEach(function (selI) {
+            var sx1 = selI + 1;
+            if (sx1 < st.x0 - 2 || sx1 > st.x1 + 2) return;
+            var rx = toX(sx1), ry = toY(sY[selI]);
+            ctx.moveTo(rx + 5.8, ry);
+            ctx.arc(rx, ry, 5.8, 0, Math.PI * 2);
+          });
+          ctx.stroke();
+        }
         ctx.strokeStyle = th.selRing;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2.0;
         ctx.beginPath();
         st.selSet.forEach(function (selI) {
           var sx1 = selI + 1;
           if (sx1 < st.x0 - 2 || sx1 > st.x1 + 2) return;
           var rx = toX(sx1), ry = toY(sY[selI]);
-          ctx.moveTo(rx + 7.5, ry);
-          ctx.arc(rx, ry, 7.5, 0, Math.PI * 2);
+          ctx.moveTo(rx + 7.2, ry);
+          ctx.arc(rx, ry, 7.2, 0, Math.PI * 2);
         });
         ctx.stroke();
       }

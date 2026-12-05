@@ -25,6 +25,7 @@ mne.set_log_level("ERROR")
 warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
 
 SUPPORTED_EEG_EXTS = (".vhdr", ".edf", ".bdf", ".fif", ".set", ".gdf")
+SCORING_FILE_EXTS = (".markers", ".vmrk", ".tsv", ".csv", ".txt")
 STAGE_ORDER = ["W", "N1", "N2", "N3", "REM"]
 AASM_STAGE_MAP = {"S4": "N3", "UNS": "?"}
 RK_STAGE_MAP = {
@@ -739,6 +740,207 @@ def parse_scoring_upload(
         meta["sidecar_used"] = False
     meta["warning"] = "; ".join(warn_m)
     return imp_stages, set(imp_ma), meta, sidecar, False
+
+
+def _read_sidecar_summary(sidecar_path: Path) -> dict[str, object] | None:
+    """Read lightweight metadata from an .onera.json sidecar without raising."""
+    try:
+        data = json.loads(sidecar_path.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or ("manual_edits" not in data and "final_stages" not in data):
+        return None
+
+    raw_finals = data.get("final_stages")
+    n_scored = 0
+    n_ep_finals = 0
+    if isinstance(raw_finals, list):
+        n_ep_finals = len(raw_finals)
+        for s in raw_finals:
+            if _STAGE_ALIASES.get(str(s or "").strip().upper(), "UNS") != "UNS":
+                n_scored += 1
+
+    raw_n = data.get("n_epochs")
+    n_epochs = int(raw_n) if isinstance(raw_n, (int, float)) else n_ep_finals
+    raw_edits = data.get("manual_edits")
+    raw_ma = data.get("ma_flags")
+    raw_ycfg = data.get("yasa_config")
+
+    return {
+        "stem": str(data.get("stem") or ""),
+        "recording_id": str(data.get("recording_id") or ""),
+        "scoring_mode": str(data.get("scoring_mode") or ""),
+        "n_epochs": n_epochs,
+        "n_scored": n_scored,
+        "n_edits": len(raw_edits) if isinstance(raw_edits, dict) else 0,
+        "n_ma": len(raw_ma) if isinstance(raw_ma, list) else 0,
+        "yasa_config": dict(raw_ycfg) if isinstance(raw_ycfg, dict) else {},
+    }
+
+
+def discover_saved_scorings(
+    eeg_path: Path,
+    recording_id: str,
+    output_dir: Path | None,
+) -> list[dict[str, object]]:
+    """Auto-discover saved Onera sessions and compatible scoring files for a recording."""
+    stem = get_recording_stem(eeg_path)
+    stem_low = stem.lower()
+
+    def _stem_matches(candidate_stem: str) -> bool:
+        cand = str(candidate_stem or "").strip().lower()
+        if not cand or not stem_low:
+            return False
+        return cand == stem_low or cand.startswith((f"{stem_low}_", f"{stem_low}-", f"{stem_low}."))
+
+    search_locs: list[tuple[Path, Path, str]] = []
+    seen_dirs: set[Path] = set()
+    rec_dir_resolved: Path | None = None
+    try:
+        if eeg_path.parent.is_dir():
+            rec_dir_resolved = eeg_path.parent.resolve()
+    except Exception:
+        rec_dir_resolved = None
+
+    candidates: list[tuple[Path | None, str]] = [
+        (output_dir, "Output folder"),
+        (eeg_path.parent, "Recording folder"),
+    ]
+    for raw_dir, loc_label in candidates:
+        if raw_dir is None:
+            continue
+        try:
+            if not raw_dir.is_dir():
+                continue
+            resolved = raw_dir.resolve()
+        except Exception:
+            continue
+        if resolved in seen_dirs:
+            continue
+        seen_dirs.add(resolved)
+        search_locs.append((raw_dir, resolved, loc_label))
+
+    sidecars_by_stem: dict[str, tuple[Path, dict[str, object], float]] = {}
+    matching_sidecars: list[tuple[str, Path, dict[str, object], float]] = []
+
+    for loc_path, _, _ in search_locs:
+        sdir = loc_path / ".onera_sessions"
+        if not sdir.is_dir():
+            continue
+        try:
+            entries = sorted(sdir.iterdir(), key=lambda p: p.name.lower())
+        except Exception:
+            continue
+        for p in entries:
+            if not p.is_file() or not p.name.lower().endswith(".onera.json"):
+                continue
+            summary = _read_sidecar_summary(p)
+            if summary is None:
+                continue
+            try:
+                mtime = float(p.stat().st_mtime)
+            except Exception:
+                mtime = 0.0
+            base_stem = p.name[:-11]
+            key = base_stem.lower()
+            if key not in sidecars_by_stem or mtime > sidecars_by_stem[key][2]:
+                sidecars_by_stem[key] = (p, summary, mtime)
+            if (
+                summary["recording_id"] == recording_id
+                or _stem_matches(str(summary["stem"]))
+                or _stem_matches(base_stem)
+            ):
+                matching_sidecars.append((key, p, summary, mtime))
+
+    items: list[dict[str, object]] = []
+    paired_sidecar_keys: set[str] = set()
+
+    for loc_path, loc_resolved, loc_label in search_locs:
+        try:
+            entries = list(loc_path.iterdir())
+        except Exception:
+            continue
+        for p in entries:
+            if not p.is_file():
+                continue
+            ext_low = p.suffix.lower()
+            if ext_low not in SCORING_FILE_EXTS or not _stem_matches(p.stem):
+                continue
+            if ext_low == ".vmrk" and rec_dir_resolved is not None and loc_resolved == rec_dir_resolved:
+                try:
+                    if "sleep stage" not in p.read_text(encoding="utf-8", errors="ignore").lower():
+                        continue
+                except Exception:
+                    continue
+            try:
+                mtime = float(p.stat().st_mtime)
+            except Exception:
+                mtime = 0.0
+
+            sc_entry = sidecars_by_stem.get(p.stem.lower())
+            if sc_entry is not None:
+                paired_sidecar_keys.add(p.stem.lower())
+                _, sc_sum, _ = sc_entry
+                has_sidecar = True
+                scoring_mode = str(sc_sum["scoring_mode"])
+                n_scored: int | None = int(sc_sum["n_scored"])  # type: ignore[arg-type]
+                n_epochs: int | None = int(sc_sum["n_epochs"])  # type: ignore[arg-type]
+                n_edits: int | None = int(sc_sum["n_edits"])  # type: ignore[arg-type]
+                yasa_config: dict[str, object] = dict(sc_sum["yasa_config"])  # type: ignore[arg-type]
+            else:
+                has_sidecar = False
+                scoring_mode = ""
+                n_scored = None
+                n_epochs = None
+                n_edits = None
+                yasa_config = {}
+
+            items.append({
+                "_path": p,
+                "filename": p.name,
+                "location": loc_label,
+                "format": p.suffix,
+                "mtime": mtime,
+                "mtime_label": datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
+                "has_sidecar": has_sidecar,
+                "scoring_mode": scoring_mode,
+                "n_scored": n_scored,
+                "n_epochs": n_epochs,
+                "n_edits": n_edits,
+                "yasa_config": yasa_config,
+            })
+
+    seen_standalone: set[Path] = set()
+    for key, sc_path, sc_sum, mtime in matching_sidecars:
+        if key in paired_sidecar_keys:
+            continue
+        try:
+            sc_resolved = sc_path.resolve()
+        except Exception:
+            sc_resolved = sc_path
+        if sc_resolved in seen_standalone:
+            continue
+        seen_standalone.add(sc_resolved)
+        items.append({
+            "_path": sc_path,
+            "filename": sc_path.name,
+            "location": ".onera_sessions",
+            "format": ".onera.json",
+            "mtime": mtime,
+            "mtime_label": datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
+            "has_sidecar": True,
+            "scoring_mode": str(sc_sum["scoring_mode"]),
+            "n_scored": int(sc_sum["n_scored"]),  # type: ignore[arg-type]
+            "n_epochs": int(sc_sum["n_epochs"]),  # type: ignore[arg-type]
+            "n_edits": int(sc_sum["n_edits"]),  # type: ignore[arg-type]
+            "yasa_config": dict(sc_sum["yasa_config"]),  # type: ignore[arg-type]
+        })
+
+    items.sort(key=lambda d: float(d["mtime"]), reverse=True)  # type: ignore[arg-type]
+    items = items[:25]
+    for idx, item in enumerate(items):
+        item["id"] = f"disc_{idx}"
+    return items
 
 
 def compute_inter_rater_metrics(

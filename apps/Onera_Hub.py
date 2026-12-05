@@ -46,14 +46,14 @@ _ensure_stdio()
 
 if os.name == "nt":
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Onera.SleepEEGSuite.Hub")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Onera.SleepEEGSuite")
     except Exception:
         pass
 
 import uvicorn  # noqa: E402
 
 from onera_hub.backend import app, hub_manager, lifecycle  # noqa: E402
-from onera_hub.manager import ICON_PATH, apply_windows_icon  # noqa: E402
+from onera_hub.manager import ICON_PATH, apply_window_icon  # noqa: E402
 
 
 def _pick_free_port(host: str) -> int:
@@ -182,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
             resizable=True,
         )
         hub_manager.set_hub_window(hub_win)
-        hub_win.events.shown += lambda: apply_windows_icon(hub_win, ICON_PATH)
+        hub_win.events.shown += lambda: apply_window_icon(hub_win, ICON_PATH)
+        hub_win.events.loaded += lambda: apply_window_icon(hub_win, ICON_PATH)
         hub_win.events.closed += lambda: hub_manager.shutdown_all()
 
         storage_dir = _REPO_ROOT / ".onera_sessions" / "webview_cache"

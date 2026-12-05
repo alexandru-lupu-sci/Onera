@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 from scipy import signal as scipy_signal
 
+from onera_prefs import get_pref, set_prefs
+
 from .eeg_io import (
     EMG_BINS_PER_EP,
     MAX_SMOOTH_PTS_PER_EP,
@@ -34,6 +36,7 @@ from .eeg_io import (
     compute_inter_rater_metrics,
     compute_wake_overrides,
     detect_vhdr_metadata,
+    discover_saved_scorings,
     extract_recording_events,
     extract_vmrk_events,
     fast_resample_to_100,
@@ -75,11 +78,15 @@ class SessionManager:
         self._lock = threading.RLock()
         self._jobs_lock = threading.Lock()
         default_dir = _default_start_dir()
-        self.data_dir: str = default_dir
-        self.output_dir: str = default_dir
+        saved_data_dir = get_pref("scorer", "data_dir")
+        saved_output_dir = get_pref("scorer", "output_dir")
+        self.data_dir: str = saved_data_dir or default_dir
+        self.output_dir: str = saved_output_dir or saved_data_dir or default_dir
+        self.saved_path_missing: bool = False
         self.scanned: bool = False
         self.recording_catalog: dict[str, Path] = {}
         self.selected_recording: dict[str, object] | None = None
+        self.discovered_scorings: dict[str, Path] = {}
 
         self.data_cache: dict[str, object] = {
             "file_key": None,
@@ -101,6 +108,19 @@ class SessionManager:
         self.undo_history: dict[str, list[tuple[str, dict]]] = {}
         self.jobs: dict[str, dict[str, object]] = {}
 
+        if saved_data_dir:
+            try:
+                saved_path = _normalize_user_path(saved_data_dir, ".")
+                if saved_path.is_dir():
+                    res = self.scan_directories(self.data_dir, self.output_dir, persist=False)
+                    recs = res.get("recordings") if isinstance(res, dict) else None
+                    if isinstance(recs, list) and recs:
+                        self.select_recording(str(recs[0]))
+                else:
+                    self.saved_path_missing = True
+            except Exception:
+                pass
+
     def _clear_data_cache_locked(self) -> None:
         self.data_cache["channels"].clear()  # type: ignore[union-attr]
         self.data_cache["yasa_passes"].clear()  # type: ignore[union-attr]
@@ -114,13 +134,14 @@ class SessionManager:
             return {
                 "data_dir": self.data_dir,
                 "output_dir": self.output_dir,
+                "saved_path_missing": self.saved_path_missing,
                 "scanned": self.scanned,
                 "recordings": list(self.recording_catalog.keys()),
                 "selected_recording": self._serialize_selected_recording(self.selected_recording) if self.selected_recording else None,
                 "has_session": has_bundle,
             }
 
-    def scan_directories(self, data_dir_str: str, output_dir_str: str) -> dict[str, object]:
+    def scan_directories(self, data_dir_str: str, output_dir_str: str, persist: bool = True) -> dict[str, object]:
         data_dir = _normalize_user_path(data_dir_str, ".")
         output_dir = _normalize_user_path(output_dir_str, str(data_dir)) if str(output_dir_str or "").strip() else data_dir
 
@@ -139,10 +160,14 @@ class SessionManager:
         with self._lock:
             self.data_dir = str(data_dir)
             self.output_dir = str(output_dir)
+            self.saved_path_missing = False
             self.scanned = True
             self.recording_catalog = catalog
             if not catalog:
                 self.selected_recording = None
+
+        if persist and exists:
+            set_prefs("scorer", {"data_dir": str(data_dir), "output_dir": str(output_dir)})
 
         return {
             "data_dir": str(data_dir),
@@ -151,6 +176,24 @@ class SessionManager:
             "count": len(catalog),
             "warning": warning,
         }
+
+    def _refresh_discovered_scorings(self, rec: dict[str, object]) -> list[dict[str, object]]:
+        with self._lock:
+            output_dir = _normalize_user_path(self.output_dir, ".")
+        items = discover_saved_scorings(
+            Path(str(rec["eeg_path"])),
+            str(rec["recording_id"]),
+            output_dir,
+        )
+        path_map: dict[str, Path] = {}
+        public_items: list[dict[str, object]] = []
+        for item in items:
+            item_id = str(item["id"])
+            path_map[item_id] = Path(item["_path"])  # type: ignore[arg-type]
+            public_items.append({k: v for k, v in item.items() if k != "_path"})
+        with self._lock:
+            self.discovered_scorings = path_map
+        return public_items
 
     def _serialize_selected_recording(self, rec: dict[str, object]) -> dict[str, object]:
         return {
@@ -166,6 +209,7 @@ class SessionManager:
             "ch_names": rec["ch_names"],
             "marker_labels": rec["marker_labels"],
             "defaults": rec["defaults"],
+            "saved_scorings": rec.get("saved_scorings", []),
         }
 
     def select_recording(self, rec_key: str) -> dict[str, object]:
@@ -233,6 +277,7 @@ class SessionManager:
             "events_path": events_path,
             "defaults": defaults,
         }
+        rec_info["saved_scorings"] = self._refresh_discovered_scorings(rec_info)
         with self._lock:
             self.selected_recording = rec_info
         return self._serialize_selected_recording(rec_info)
@@ -403,10 +448,21 @@ class SessionManager:
             raise ValueError(
                 "Please select both Scorer 1 and Scorer 2 scoring files before starting Consensus Mode."
             )
+        if is_resume_run and (not resume_bytes or not resume_filename) and config.get("resume_session_id"):
+            disc_id = str(config.get("resume_session_id"))
+            with self._lock:
+                disc_path = self.discovered_scorings.get(disc_id)
+            if disc_path is None or not disc_path.is_file():
+                raise ValueError(
+                    "Selected saved session file is no longer available on disk. "
+                    "Please re-scan or browse for the file."
+                )
+            resume_bytes = disc_path.read_bytes()
+            resume_filename = disc_path.name
         if is_resume_run and (not resume_bytes or not resume_filename):
             raise ValueError(
-                "Please select a saved scoring file (.Markers, .txt, .tsv, .csv, .vmrk, or .onera.json) "
-                "before clicking Resume Saved Scoring."
+                "Please select a detected session or browse for a scoring file "
+                "(.Markers, .txt, .tsv, .csv, .vmrk, or .onera.json) before clicking Resume / Edit Scoring."
             )
         if is_yasa_run and not config.get("primary_eeg"):
             raise ValueError("No primary EEG channel selected.")
@@ -2032,6 +2088,7 @@ class SessionManager:
         ) = self._prepare_export(req)
         target_dir.mkdir(parents=True, exist_ok=True)
         target_path.write_text(export_text, encoding="utf-8")
+        set_prefs("scorer", {"output_dir": str(target_dir)})
 
         sidecar_path_str = ""
         try:
@@ -2050,8 +2107,17 @@ class SessionManager:
         except Exception:
             pass
 
+        saved_scorings: list[dict[str, object]] | None = None
+        with self._lock:
+            sel_rec = dict(self.selected_recording) if self.selected_recording else None
+        if sel_rec is not None:
+            saved_scorings = self._refresh_discovered_scorings(sel_rec)
+            with self._lock:
+                if self.selected_recording is not None:
+                    self.selected_recording["saved_scorings"] = saved_scorings
+
         cmeta = dict(bundle.get("consensus_meta") or {})  # type: ignore[arg-type]
-        return {
+        resp: dict[str, object] = {
             "filename": fname,
             "target_path": str(target_path),
             "n_rows": n_rows,
@@ -2062,6 +2128,9 @@ class SessionManager:
             "preview": preview_str,
             "sidecar_relpath": sidecar_path_str,
         }
+        if saved_scorings is not None:
+            resp["saved_scorings"] = saved_scorings
+        return resp
 
     def download_export(self, req: dict[str, object]) -> tuple[bytes, str]:
         export_text, _, _, _, _, _, fname, _, _, _, _, _ = self._prepare_export(req)

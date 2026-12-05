@@ -32,38 +32,37 @@
 
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Local whole-night sleep architecture and targeted pre-awakening EEG analysis workstation built with FastAPI, MNE-Python, YASA, and HTML5 Canvas.
+          Analyze whole-night sleep structure and brain activity right before awakenings.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Smart Discovery &amp; Staging</span>
+              <span class="about-card-title">Whole-Night Sleep Metrics</span>
             </div>
-            <p>Recursively pairs <code>.Markers</code> / <code>.vmrk</code> scorings with raw BrainVision <code>.vhdr</code> headers, aligns cropped timelines, and computes YASA sleep macro-statistics.</p>
+            <p>Pairs your scored hypnograms with raw EEG files to show the full-night hypnogram and standard sleep statistics (TST, efficiency, WASO, stage %).</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Buffer-Padded FIR &amp; Cache</span>
+              <span class="about-card-title">Clean Your Signal</span>
             </div>
-            <p>Caches <code>±20 s</code> buffered windows in RAM and applies composite zero-phase bandpass + harmonic notch FIR filtering via multi-threaded overlap-add FFT.</p>
+            <p>Exclude noisy channels, re-reference your EEG, and apply standard sleep filters while checking the spectrum before and after.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Instant Artifact &amp; PSD</span>
+              <span class="about-card-title">Artifacts &amp; Bandpower</span>
             </div>
-            <p>Precomputes per-epoch metrics and 4 s Welch PSDs once so threshold sliders, Absolute/Relative %, and Mean/Median switching update in milliseconds.</p>
+            <p>Remove noisy segments with simple thresholds and measure EEG frequency bands (Delta/SWA, Theta, Alpha, Spindles, Beta) before each awakening.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Topomaps, STFT &amp; Export</span>
+              <span class="about-card-title">Maps, Spectrograms &amp; Export</span>
             </div>
-            <p>Whole-window, interactive sliding-window, and split-screen pre/post topographies, power-domain STFT spectrograms, and master <code>.csv</code> / <code>.xlsx</code> export.</p>
+            <p>View scalp topomaps and time-frequency spectrograms for each awakening, then export all results into one <code>.csv</code> or <code>.xlsx</code> table.</p>
           </div>
         </div>
         <div class="about-footer">
           <span id="about_version_pill" class="about-pill hidden"></span>
           <span class="about-pill">100% Local &amp; Private</span>
-          <span class="about-pill">Light · Night · Dark OLED themes</span>
         </div>
       </div>
     </header>
@@ -94,7 +93,7 @@
       <div class="section-header">
         <h2>1. Import &amp; Targeting</h2>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="import">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="import">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -109,7 +108,7 @@
             <label class="field-label" for="markers_dir_input">📂 Markers Path (.Markers / .vmrk):</label>
             <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
           </div>
-          <button type="button" id="scan_dirs_btn" class="btn btn-sky">Scan &amp; Load Directories</button>
+          <button type="button" id="scan_dirs_btn" class="btn">Scan &amp; Load Directories</button>
         </div>
 
         <div id="scan_callout" class="onera-callout is-info">
@@ -174,7 +173,7 @@
         <div class="section-header-actions">
           <button type="button" id="download_stages_csv_btn" class="btn btn-sm">⬇ CSV</button>
           <button type="button" id="download_stages_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="stages">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="stages">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -198,7 +197,7 @@
           <button type="button" id="hypno_save_png_btn" class="btn btn-sm">Save PNG</button>
           <button type="button" id="download_stats_csv_btn" class="btn btn-sm">⬇ Stats CSV</button>
           <button type="button" id="download_stats_xlsx_btn" class="btn btn-sm">⬇ Stats XLSX</button>
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="hypno">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="hypno">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -257,7 +256,7 @@
           <span id="prep_collapsed_status" class="meta-pill is-sage hidden"></span>
         </div>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="preprocess">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="preprocess">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -335,7 +334,7 @@
       <div class="section-header">
         <h2>5. Automated Artifact Rejection</h2>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="artifacts">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="artifacts">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -440,7 +439,7 @@
         <div class="section-header-actions">
           <button type="button" id="download_bp_csv_btn" class="btn btn-sm">⬇ CSV</button>
           <button type="button" id="download_bp_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="spectral">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="spectral">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -505,7 +504,7 @@
           <span class="section-collapsed-badge">Whole-Window &amp; Time-Resolved Topomaps</span>
         </div>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="topomap">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="topomap">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▸ Expand</button>
         </div>
       </div>
@@ -588,7 +587,7 @@
       <div class="section-header">
         <h2>8. Time-Frequency Spectrogram</h2>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="spectrogram">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="spectrogram">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -665,7 +664,7 @@
       <div class="section-header">
         <h2>9. Session Summary &amp; Master Export (All Awakenings)</h2>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sky btn-sm how-trigger-btn" data-how="export">? How It Works</button>
+          <button type="button" class="btn btn-sm how-trigger-btn" data-how="export">? How It Works</button>
           <button type="button" class="btn btn-sm section-collapse-btn" title="Collapse / Expand section">▾ Collapse</button>
         </div>
       </div>
@@ -709,7 +708,7 @@
               <input id="export_filename_input" type="text" class="text-input" />
             </div>
             <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
-            <button type="button" id="export_download_btn" class="btn btn-sky">⬇ Browser Download</button>
+            <button type="button" id="export_download_btn" class="btn">⬇ Browser Download</button>
           </div>
           <div id="export_save_callout" class="onera-callout hidden"></div>
           <div id="batch_table_wrap" class="batch-table-scroll"></div>
@@ -759,7 +758,7 @@
           </ol>
         </div>
         <div class="update-modal-footer">
-          <a id="update_release_link" class="btn btn-sky" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
+          <a id="update_release_link" class="btn" href="https://github.com/alexandru-lupu-sci/Onera/releases" target="_blank" rel="noopener">View Release Notes ↗</a>
           <span class="update-preserve-note">Keeps your <code>.venv</code>, sessions, and EEG folders intact.</span>
         </div>
       </div>

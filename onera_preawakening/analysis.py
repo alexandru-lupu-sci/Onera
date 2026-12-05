@@ -56,43 +56,43 @@ STANDARD_BANDS: list[tuple[float, float, str]] = [
 DEFAULT_REF_CANDIDATES: tuple[str, ...] = ("M1", "M2", "A1", "A2", "TP9", "TP10")
 
 MARKER_PALETTE: list[str] = [
-    "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e",
-    "#17becf", "#e377c2", "#8c564b", "#bcbd22", "#4e7bba",
+    "#4a739e", "#3f7d5c", "#387c78", "#5a6778",
+    "#5c7ea0", "#4d8a6a", "#4e8b87", "#6b7788",
 ]
 
 STAGE_COLORS: dict[str, str] = {
-    "W": "#f39c12",
+    "W": "#64748b",
     "N1": "#85c1e9",
     "N2": "#2e86c1",
     "N3": "#1b4f72",
-    "REM": "#8e44ad",
-    "ART": "#e74c3c",
+    "REM": "#5a9a74",
+    "ART": "#c44d56",
     "UNS": "#bdc3c7",
 }
 
 THEME_PALETTES: dict[str, dict[str, Any]] = {
     "light": {
         "bg": "#ffffff",
-        "fg": "#1e293b",
-        "muted": "#55657a",
-        "border": "#d8e1ec",
-        "warn": "#c0392b",
+        "fg": "#1e242c",
+        "muted": "#5e6775",
+        "border": "#e3e6ec",
+        "warn": "#c44d56",
         "is_dark": False,
     },
     "night": {
-        "bg": "#161f2e",
-        "fg": "#e2e8f0",
-        "muted": "#94a3b8",
-        "border": "#334155",
-        "warn": "#eb848e",
+        "bg": "#1d1f23",
+        "fg": "#e6e8ec",
+        "muted": "#9aa0aa",
+        "border": "#2d3037",
+        "warn": "#c96a72",
         "is_dark": True,
     },
     "dark": {
         "bg": "#000000",
-        "fg": "#c8d2df",
-        "muted": "#7a889c",
-        "border": "#192230",
-        "warn": "#cc727c",
+        "fg": "#d4d8de",
+        "muted": "#848b96",
+        "border": "#1f2228",
+        "warn": "#c96a72",
         "is_dark": True,
     },
 }
@@ -770,7 +770,7 @@ def compute_whole_night_hypnogram_payload(
 
     for i, marker_name in enumerate(sel_markers):
         is_awake = (marker_name == awake_marker)
-        m_color = "#d62728" if is_awake else MARKER_PALETTE[i % len(MARKER_PALETTE)]
+        m_color = "#c44d56" if is_awake else MARKER_PALETTE[i % len(MARKER_PALETTE)]
         abbrev = "A#" if is_awake else make_marker_abbrev(marker_name, used_abbrevs)
         legend_label = f"[{abbrev}] {marker_name} (Awakening)" if is_awake else f"[{abbrev}] {marker_name}"
         legend_items.append({

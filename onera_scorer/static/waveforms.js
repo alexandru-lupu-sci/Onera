@@ -294,53 +294,53 @@
       if (mode === "dark") {
         cachedWaveTheme = {
           _mode: "dark",
-          bg: "#000000", text: "#a6b3c4", label: "#c8d2df", axis: "#5a687c",
-          border: "#263347", dragBorder: "#6fa3d4",
-          zero: "rgba(122,136,156,0.22)", delta: "rgba(122,136,156,0.34)",
-          grid5s: "rgba(122,136,156,0.14)", epBound: "rgba(186,208,234,0.55)",
-          epBoundOverlay: "rgba(186,208,234,0.34)",
-          hlBg: "rgba(78,123,186,0.06)", dragBg: "rgba(78,123,186,0.16)",
-          epHi: "#7aa7d6", epMuted: "rgba(122,136,156,0.78)",
-          rmBg: "rgba(122,136,156,0.14)", rmBgHot: "rgba(204,114,124,0.22)",
-          rmStroke: "#7a889c", rmStrokeHot: "#cc727c",
-          grip: "#5a687c", gripHot: "#c8d2df", dropBar: "#6fa3d4",
-          evLights: "rgba(101,173,134,0.88)", evLightsBg: "rgba(20,42,32,0.85)",
-          evOther: "rgba(158,133,201,0.90)", evOtherBg: "rgba(32,25,48,0.86)",
-          traces: { eeg: "#79ace0", eog: "#62bfb0", emg: "#d6858f", ecg: "#a692d9", resp: "#64b897", misc: "#8e9eb3" }
+          bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
+          border: "#1f2228", dragBorder: "#6a8eb3",
+          zero: "#16181d", delta: "#1f2228",
+          grid5s: "#16181d", epBound: "rgba(180,192,208,0.42)",
+          epBoundOverlay: "rgba(180,192,208,0.26)",
+          hlBg: "rgba(106,142,179,0.04)", dragBg: "rgba(106,142,179,0.14)",
+          epHi: "#7ea4cc", epMuted: "rgba(132,139,150,0.78)",
+          rmBg: "rgba(132,139,150,0.14)", rmBgHot: "rgba(173,97,104,0.22)",
+          rmStroke: "#848b96", rmStrokeHot: "#ad6168",
+          grip: "#5c626d", gripHot: "#d4d8de", dropBar: "#6a8eb3",
+          evLights: "rgba(85,143,110,0.88)", evLightsBg: "#000000",
+          evOther: "rgba(106,142,179,0.90)", evOtherBg: "#000000",
+          traces: { eeg: "#79a0c8", eog: "#64b0a4", emg: "#c47d85", ecg: "#789eb8", resp: "#63ab8c", misc: "#8c94a0" }
         };
       } else if (mode === "night") {
         cachedWaveTheme = {
           _mode: "night",
-          bg: "#161f2e", text: "#cbd5e1", label: "#e2e8f0", axis: "#64748b",
-          border: "#475569", dragBorder: "#60a5fa",
-          zero: "rgba(148,163,184,0.28)", delta: "rgba(148,163,184,0.42)",
-          grid5s: "rgba(148,163,184,0.20)", epBound: "rgba(203,213,225,0.40)",
+          bg: "#12151a", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
+          border: "#303846", dragBorder: "#6ea4de",
+          zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(148, 168, 196, 0.30)",
+          grid5s: "rgba(148, 168, 196, 0.10)", epBound: "rgba(163, 176, 194, 0.36)",
           epBoundOverlay: null,
-          hlBg: "rgba(83,134,207,0.065)", dragBg: "rgba(83,134,207,0.16)",
-          epHi: "#7eb2f0", epMuted: "rgba(148,163,184,0.85)",
-          rmBg: "rgba(148,163,184,0.16)", rmBgHot: "rgba(235,132,142,0.24)",
-          rmStroke: "#94a3b8", rmStrokeHot: "#eb848e",
-          grip: "#64748b", gripHot: "#e2e8f0", dropBar: "#60a5fa",
-          evLights: "rgba(120,199,157,0.92)", evLightsBg: "rgba(28,56,44,0.78)",
-          evOther: "rgba(182,158,235,0.94)", evOtherBg: "rgba(44,36,64,0.82)",
-          traces: { eeg: "#8ec0fa", eog: "#73d4c5", emg: "#f299a2", ecg: "#bfa8f5", resp: "#72d1aa", misc: "#aab8ca" }
+          hlBg: "rgba(110, 164, 222, 0.06)", dragBg: "rgba(110, 164, 222, 0.16)",
+          epHi: "#6ea4de", epMuted: "rgba(117, 131, 152, 0.85)",
+          rmBg: "rgba(148, 168, 196, 0.12)", rmBgHot: "rgba(224, 99, 112, 0.22)",
+          rmStroke: "#a3b0c2", rmStrokeHot: "#e06370",
+          grip: "#758398", gripHot: "#e8edf5", dropBar: "#6ea4de",
+          evLights: "rgba(104, 176, 140, 0.92)", evLightsBg: "rgba(27, 51, 41, 0.88)",
+          evOther: "rgba(110, 164, 222, 0.92)", evOtherBg: "rgba(30, 49, 72, 0.88)",
+          traces: { eeg: "#93b4db", eog: "#78c2ad", emg: "#d9828c", ecg: "#94a3b8", resp: "#78c2ad", misc: "#94a3b8" }
         };
       } else {
         cachedWaveTheme = {
           _mode: "light",
-          bg: "#ffffff", text: "#334155", label: "#1e293b", axis: "#475569",
-          border: "#94a3b8", dragBorder: "#5b8fd9",
-          zero: "rgba(148,163,184,0.45)", delta: "rgba(100,116,139,0.52)",
-          grid5s: "rgba(148,163,184,0.34)", epBound: "rgba(51,65,85,0.42)",
+          bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
+          border: "#c5ccd6", dragBorder: "#4a6f94",
+          zero: "rgba(140,148,160,0.40)", delta: "rgba(94,103,117,0.48)",
+          grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(44,52,64,0.38)",
           epBoundOverlay: null,
-          hlBg: "rgba(91,143,217,0.045)", dragBg: "rgba(91,143,217,0.10)",
-          epHi: "#467ac4", epMuted: "rgba(100,116,139,0.85)",
-          rmBg: "rgba(148,163,184,0.14)", rmBgHot: "rgba(222,107,118,0.18)",
-          rmStroke: "#64748b", rmStrokeHot: "#de6b76",
-          grip: "#94a3b8", gripHot: "#334155", dropBar: "#5b8fd9",
-          evLights: "rgba(46,125,87,0.90)", evLightsBg: "rgba(223,242,232,0.90)",
-          evOther: "rgba(109,84,166,0.92)", evOtherBg: "rgba(239,233,250,0.92)",
-          traces: { eeg: "#2f63ab", eog: "#268074", emg: "#b54854", ecg: "#6c52a8", resp: "#2d8a68", misc: "#475569" }
+          hlBg: "rgba(74,111,148,0.045)", dragBg: "rgba(74,111,148,0.10)",
+          epHi: "#4a6f94", epMuted: "rgba(94,103,117,0.85)",
+          rmBg: "rgba(140,148,160,0.14)", rmBgHot: "rgba(196,107,112,0.18)",
+          rmStroke: "#5e6775", rmStrokeHot: "#c46b70",
+          grip: "#9aa0aa", gripHot: "#2c3440", dropBar: "#4a6f94",
+          evLights: "rgba(61, 153, 100, 0.90)", evLightsBg: "rgba(220, 240, 228, 0.92)",
+          evOther: "rgba(43, 120, 197, 0.90)", evOtherBg: "rgba(220, 235, 250, 0.92)",
+          traces: { eeg: "#335075", eog: "#2b7a62", emg: "#a8424b", ecg: "#4b5563", resp: "#2b7a62", misc: "#4b5563" }
         };
       }
       return cachedWaveTheme;

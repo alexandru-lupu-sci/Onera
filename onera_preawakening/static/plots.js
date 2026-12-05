@@ -11,12 +11,12 @@
     { y: 4, label: "W" }
   ];
   var STAGE_COLORS = {
-    W: "#f39c12",
+    W: "#64748b",
     N1: "#85c1e9",
     N2: "#2e86c1",
     N3: "#1b4f72",
-    REM: "#8e44ad",
-    ART: "#e74c3c",
+    REM: "#5a9a74",
+    ART: "#dc3c48",
     UNS: "#bdc3c7"
   };
 
@@ -26,52 +26,58 @@
       return {
         mode: "dark",
         bg: "#000000",
-        surface2: "#06080c",
-        fg: "#c8d2df",
-        muted: "#7a889c",
-        grid: "rgba(122,136,156,0.16)",
-        frame: "rgba(122,136,156,0.34)",
-        stageLine: "#d6dee8",
-        art: "#cc727c",
-        uns: "#5c6878",
-        psdLine: "#e2e8f0",
-        psdFill: "rgba(148,163,184,0.22)",
-        awakeShade: "rgba(224,92,102,0.16)",
-        badgeBg: "rgba(6,8,12,0.92)"
+        surface2: "#000000",
+        fg: "#d4d8de",
+        muted: "#848b96",
+        grid: "#16181d",
+        frame: "#1f2228",
+        stageLine: "#d4d8de",
+        art: "#ad6168",
+        uns: "#5a606b",
+        psdLine: "#d4d8de",
+        psdFill: "rgba(132,139,150,0.20)",
+        awakeShade: "rgba(201, 106, 114, 0.08)",
+        awakeColor: "#c96a72",
+        eventPalette: ["#78a88d", "#7a9cc2", "#6aa6a3", "#8d96a6"],
+        badgeBg: "rgba(0,0,0,0.92)"
       };
     }
     if (t === "night") {
       return {
         mode: "night",
-        bg: "#161f2e",
-        surface2: "#1e293b",
-        fg: "#e2e8f0",
-        muted: "#94a3b8",
-        grid: "rgba(148,163,184,0.18)",
-        frame: "rgba(148,163,184,0.38)",
-        stageLine: "#e2e8f0",
-        art: "#eb848e",
-        uns: "#7d8da1",
-        psdLine: "#f1f5f9",
-        psdFill: "rgba(148,163,184,0.24)",
-        awakeShade: "rgba(235,132,142,0.16)",
-        badgeBg: "rgba(22,31,46,0.92)"
+        bg: "#12151a",
+        surface2: "#212730",
+        fg: "#e8edf5",
+        muted: "#a3b0c2",
+        grid: "rgba(148, 168, 196, 0.10)",
+        frame: "#303846",
+        stageLine: "#9db9d9",
+        art: "#d4747e",
+        uns: "#758398",
+        psdLine: "#e8edf5",
+        psdFill: "rgba(147, 180, 219, 0.18)",
+        awakeShade: "rgba(212, 116, 126, 0.09)",
+        awakeColor: "#d4747e",
+        eventPalette: ["#7eb899", "#7ea8d4", "#78c2ad", "#94a3b8"],
+        badgeBg: "rgba(18, 21, 26, 0.92)"
       };
     }
     return {
       mode: "light",
       bg: "#ffffff",
-      surface2: "#f1f5f9",
-      fg: "#1e293b",
-      muted: "#55657a",
-      grid: "rgba(100,116,139,0.18)",
-      frame: "rgba(100,116,139,0.38)",
-      stageLine: "#000000",
-      art: "#dc2626",
-      uns: "#94a3b8",
-      psdLine: "#111827",
-      psdFill: "rgba(100,116,139,0.26)",
-      awakeShade: "rgba(214,39,40,0.12)",
+      surface2: "#f1f3f6",
+      fg: "#1e242c",
+      muted: "#5e6775",
+      grid: "rgba(94,103,117,0.16)",
+      frame: "rgba(94,103,117,0.34)",
+      stageLine: "#1e242c",
+      art: "#c44d56",
+      uns: "#9aa0aa",
+      psdLine: "#1e242c",
+      psdFill: "rgba(94,103,117,0.22)",
+      awakeShade: "rgba(196, 77, 86, 0.08)",
+      awakeColor: "#c44d56",
+      eventPalette: ["#3f7d5c", "#4a739e", "#387c78", "#5a6778"],
       badgeBg: "rgba(255,255,255,0.92)"
     };
   }
@@ -314,8 +320,11 @@
 
     function getDisplayMarkers() {
       if (!data || !data.markers) return [];
+      var th = getThemePalette(theme);
       var usedAbbrevs = new Set(["A#"]);
       var customAbbrevCache = {};
+      var labelColorIdx = {};
+      var nextColorIdx = 0;
       var visible = [];
 
       for (var i = 0; i < data.markers.length; i++) {
@@ -334,13 +343,29 @@
         } else if (abbrev) {
           usedAbbrevs.add(abbrev);
         }
+        var themedColor;
+        if (m.is_awake) {
+          themedColor = th.awakeColor;
+        } else {
+          var lowLbl = String(m.label || "").toLowerCase();
+          if (labelColorIdx[m.label] === undefined) {
+            if (lowLbl.indexOf("start") === 0 || lowLbl.indexOf("stim") >= 0) {
+              labelColorIdx[m.label] = 0;
+            } else if (lowLbl.indexOf("stop") === 0 || lowLbl.indexOf("end") === 0) {
+              labelColorIdx[m.label] = 1;
+            } else {
+              labelColorIdx[m.label] = nextColorIdx++;
+            }
+          }
+          themedColor = th.eventPalette[labelColorIdx[m.label] % th.eventPalette.length];
+        }
         visible.push({
           uid: uid,
           origLabel: m.label,
           dispLabel: dispLabel,
           short_text: shortText,
           abbrev: abbrev,
-          color: m.color,
+          color: themedColor,
           is_awake: m.is_awake,
           row: m.row,
           occurrence: m.occurrence,
@@ -628,14 +653,15 @@
         ctx.stroke();
       }
 
-      // 4. Visible marker vertical lines inside plot
+      // 4. Visible marker vertical lines inside plot (subtle dashed guides)
       for (var mi = 0; mi < visMarkers.length; mi++) {
         var mk = visMarkers[mi];
         if (mk.time_hr < view.x0 || mk.time_hr > view.x1) continue;
         var mx = toX(mk.time_hr);
         ctx.save();
         ctx.strokeStyle = mk.color;
-        ctx.lineWidth = mk.is_awake ? 1.8 : 1.4;
+        ctx.globalAlpha = mk.is_awake ? 0.52 : 0.48;
+        ctx.lineWidth = mk.is_awake ? 1.5 : 1.25;
         ctx.setLineDash(mk.is_awake ? [5, 4] : [6, 3, 2, 3]);
         ctx.beginPath();
         ctx.moveTo(mx, padT);
@@ -911,6 +937,7 @@
       getExportLegend: getExportLegend,
       setTheme: function (t) {
         theme = t;
+        renderLegend();
         scheduleDraw();
       }
     };
@@ -929,12 +956,12 @@
     var rafId = null;
 
     var BAND_FILLS = [
-      "rgba(91, 143, 217, 0.10)",
-      "rgba(95, 179, 136, 0.10)",
-      "rgba(242, 185, 116, 0.12)",
-      "rgba(139, 114, 190, 0.11)",
-      "rgba(222, 107, 118, 0.10)",
-      "rgba(23, 190, 207, 0.10)"
+      "rgba(74, 111, 148, 0.09)",
+      "rgba(90, 154, 116, 0.09)",
+      "rgba(13, 148, 136, 0.08)",
+      "rgba(100, 116, 139, 0.09)",
+      "rgba(196, 107, 112, 0.09)",
+      "rgba(43, 120, 197, 0.08)"
     ];
 
     function scheduleDraw() {
@@ -1203,11 +1230,11 @@
     var rafId = null;
 
     var BAR_COLORS = [
-      { solid: "#2e8b57", fill: "rgba(46, 139, 87, 0.24)", border: "rgba(46, 139, 87, 0.58)" },
-      { solid: "#d9534f", fill: "rgba(217, 83, 79, 0.24)", border: "rgba(217, 83, 79, 0.58)" },
-      { solid: "#d9822b", fill: "rgba(217, 130, 43, 0.24)", border: "rgba(217, 130, 43, 0.58)" },
-      { solid: "#8e44ad", fill: "rgba(142, 68, 173, 0.24)", border: "rgba(142, 68, 173, 0.58)" },
-      { solid: "#c06c2b", fill: "rgba(192, 108, 43, 0.24)", border: "rgba(192, 108, 43, 0.58)" }
+      { solid: "#5a9a74", fill: "rgba(90, 154, 116, 0.22)", border: "rgba(90, 154, 116, 0.54)" },
+      { solid: "#c46b70", fill: "rgba(196, 107, 112, 0.22)", border: "rgba(196, 107, 112, 0.54)" },
+      { solid: "#0d9488", fill: "rgba(13, 148, 136, 0.16)", border: "rgba(13, 148, 136, 0.45)" },
+      { solid: "#4a6f94", fill: "rgba(74, 111, 148, 0.22)", border: "rgba(74, 111, 148, 0.54)" },
+      { solid: "#7e8794", fill: "rgba(126, 135, 148, 0.22)", border: "rgba(126, 135, 148, 0.54)" }
     ];
 
     var SHORT_LABELS = {
@@ -1280,7 +1307,7 @@
         // Base pill container
         ctx.save();
         roundRectPath(ctx, snapHalf(padX), snapHalf(ry), boxW, rowH, 7);
-        ctx.fillStyle = (theme === "light") ? "#f8fafc" : th.surface;
+        ctx.fillStyle = (theme === "light") ? "#f4f5f7" : th.bg;
         ctx.fill();
         ctx.clip();
 

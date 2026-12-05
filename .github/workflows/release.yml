@@ -34,6 +34,7 @@ jobs:
             --exclude='*.py[cod]' \
             --exclude='.pytest_cache/' \
             --exclude='.onera_sessions/' \
+            --exclude='.onera_prefs.json' \
             --exclude='demo_data/' \
             --exclude='GEMINI.md' \
             --exclude='.DS_Store' \
@@ -75,6 +76,7 @@ jobs:
             onera_scorer/backend.py \
             onera_preawakening/backend.py \
             onera_demo/backend.py \
+            onera_prefs.py \
             Windows/Onera.bat \
             macOS/Onera.command \
             assets/onera_icon.ico \
