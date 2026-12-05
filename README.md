@@ -1,161 +1,117 @@
-# Onera: Interactive Sleep EEG Analysis Suite
+# Onera EEG Analysis Suite
 
-**Onera** is an interactive Python desktop and HTML5 suite for sleep EEG and polysomnography (PSG) staging and analysis. A single native desktop **Onera Hub** (`apps/Onera_Hub.py`, built with `pywebview`) centralizes launching, updates, and shortcuts for three standalone local web applications (`FastAPI` + HTML5 Canvas):
+**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and more! (Interactive ERPs comming soon!)
+Built for researchers and students using EEG; it is very interactive and intuitive - fast reliable sleep scoring and complex analysis now accessible to everyone!
+Using validated peer-reviewed state-of-the-art Python libraries like MNE-Python and YASA.
+Runs locally (100% private) on Windows and macOS with a simple launcher. Open-source and completely free to use!
 
-- **`Onera SleepScorer` (`apps/Onera_SleepScorer.py`)** — Standalone whole-night automated (YASA), manual, and two-scorer consensus sleep staging across major EEG/PSG formats (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.set`, `.gdf`), featuring persistent zero-flash canvases, native Full-Screen mode, Light / Night / Dark (OLED) themes, tile-cached native-rate waveforms, session resuming, and multi-format export.
-- **`Onera Pre-Awakening` (`apps/Onera_PreAwakening.py`)** — Standalone whole-night sleep macro-architecture and targeted pre-awakening EEG analysis workspace with Light / Night / Dark (OLED) themes, recursive recording discovery and a searchable **Recording** selector, interactive HTML5 `<canvas>` hypnogram, PSD, timeline scrubber, and power-domain STFT spectrograms, $\pm 20\text{ s}$ buffer-padded composite FIR filtering with in-memory caching, automated artifact rejection, multi-threaded Welch PSD bandpower, whole-window/time-resolved/pre-vs-post-stimulus scalp topomaps, and master `.csv` export.
-- **`EEG Data Generator` (`scripts/generate_demo_data.py`)** — Interactive HTML5 synthetic PSG/EEG dataset generator creating customizable 12-channel BrainVision (`.vhdr`/`.eeg`/`.vmrk`) and `.Markers` recordings for testing workflows and demos.
+[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.13%2B-3776AB.svg)](https://www.python.org/)
+<!-- [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
 
-> **Looking for signal-processing parameters, scoring consensus math, or file-format schemas?** See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the complete technical reference.
+---
+
+## What's Included
+
+Launching Onera opens **Onera Hub**, a central launcher where you can open all available tools in its own desktop window or in your web browser, create a Desktop shortcut, and update the suite when a new version is released.
+
+### **Onera SleepScorer** — Interactive & intuitive automated/manual sleep scoring matching or surpassing top sleep scorers
+- **Automated Sleep Scoring** with *YASA's machine learning model* adapted to be interactive with **Human-in-the-Process capability**. Set the confidence treshold for YASA; all epochs falling under it will be flagged for you to review and manually edit if needed.
+    - **Multiple Electrode Consensus:** Similar to researchers comparing their scored night, ask YASA to compare its results across multiple electrodes.
+ - **Two-Scorer Consensus:** Upload two sleep scored files, you and collegue made, of the same night, quickly compare differences and edit the file! You can ask YASA what it thinks too!
+  - **Manual Sleep Scoring**: Score nights manually in a fast and interactive way - progressively creating the hypnogram of the night.
+   - **Many supported input and output File Formats:**
+     - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
+     - **Output:** `.Markers`, `.vmrk`, `.txt` (2-column), `*_events.tsv` (BIDS), `*_annotations.csv` (MNE), `*_hypnogram.csv` (Rich table), `.onera.json` (session sidecar).
+     
+     
+### **Onera Pre-Awakening** — Analysis of pre-awakening states
+- **Import data:** EEG, markers files and sleep stages files across multiple formats.
+- **Pre-processing & Artifacts:** Set your own filters for the pre-processing (low/high pass, notch, references) and your own rejection criteria for *max EMG amplitude*, *max voltage step*, *max EEG amplitude* and *minimum EEG flatline*. Artifact rejection is automatic, shows before/after PSD and stats for the rejection.
+- **Main capabilities:** 
+  - Choose the window you want to analyse (default: 10min before each selected Marker (e.g. awakening marker)).
+  - **Sleep Stages data**: Table with how many epochs spent in each sleep stage in each window. Export to .csv/.xlsx.
+   - **Hypnograms:** Edit displayed markers, exportable image as PNG.
+   - **Time-Frequency Spectrograms**: Choose which electrodes (incl. mean across electrodes), STFT window size, max displayed frequency and colormaps. Exportable as PNG.
+   - **Night Macro-Architecture Data:** Total sleep time, Time in bed, Sleep efficiency, Fragmentation index, Time to first sleep epoch, % of each sleep stage across night...
+   - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical EEG (SWA, Spindles) or Classic EEG frequency bands. Table and image exportable.
+   - **Scalp Topography (Topomaps):** 
+     - Mean topomap of the entire selected window
+     - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparaison**.
+   - **Master Data Export:** Export one single .csv/.xlsx with all relevant data across the entire night and multiple participants.
+
+### **EEG Data Generator** — Create synthetic yet realistic EEG data for testing
+Create realistic synthetic overnight BrainVision sleep recordings (complete with sleep cycles, micro-arousals, artifacts, and experimental markers) so you can explore SleepScorer and Pre-Awakening right away without real participant data.
+
+### **Coming soon: ERPs Analysis ...**
+
+For signal-processing definitions, scoring details and other methodological details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
 ---
 
 ## Quick Start
 
-Onera runs locally on **Windows** and **macOS** from a single unified **Onera Hub** desktop app:
+1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check `Unblock`box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
 
-1. **Download & Extract:** Click **Releases** (right sidebar on GitHub), download the latest **`Onera-vX.Y.Z.zip`**, and extract it anywhere you like (e.g., `Documents/Onera`).
-   - *Windows:* Right-click the `.zip` → **Properties** → check **Unblock** before extracting, or click **Run** once when launching.
-   - *macOS:* If Gatekeeper prompts on first run, **right-click → Open** on `macOS/Onera.command` (or allow in **System Settings → Privacy & Security**).
-2. **Launch Onera Hub:** Double-click **`Windows/Onera.bat`** (Windows) or **`macOS/Onera.command`** (macOS). First launch sets up [`uv`](https://docs.astral.sh/uv/) and Python libraries automatically (~1–2 min); after that, Onera opens directly as a desktop app (and you can click **Create Desktop Shortcut** inside the Hub for a single moon-icon Desktop shortcut).
-3. **Run & Update:** Launch **Onera SleepScorer**, **Onera Pre-Awakening**, or **EEG Data Generator** in its own app window or browser—and click **Update Now** inside the Hub whenever a new version appears (your `.venv`, saved sessions, and EEG folders are preserved automatically).
+2. **Installation according to your computer's OS:**
+   - **Windows:** Open the `Windows` folder and double click`Onera.bat`. Wait for the environment to install. (This is also how you will launch Onera when you want to use it).
+   - **macOS:** Open the `macOS` folder, **Right-click** `Onera.command` -> **Open** (first launch only, to clear macOS Gatekeeper), then confirm **Open**.
+ 
+    On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local folder inside `Onera`. The process might take some time, please don't close anything - **Onera Hub** - the launcher - will automatically open.
 
-### Project Structure
+3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for a easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
-```text
-Onera/
-├── Windows/             # Single double-click Onera.bat launcher
-├── macOS/               # Single double-click Onera.command launcher
-├── apps/                # Onera_Hub.py, Onera_SleepScorer.py & Onera_PreAwakening.py
-├── scripts/             # generate_demo_data.py & update_onera.py
-├── onera_hub/           # Native Onera Hub FastAPI backend & HTML5 UI
-├── onera_demo/          # EEG Data Generator FastAPI backend & HTML5/Canvas UI
-├── onera_scorer/        # SleepScorer FastAPI backend & canvas UI
-├── onera_preawakening/  # PreAwakening FastAPI backend & HTML5 canvas UI
-├── assets/              # Onera application & shortcut icon (onera_icon.ico)
-└── docs/                # METHODOLOGY.md
-```
+---
 
 <details>
-<summary><strong>For Developers &amp; Command-Line Users</strong></summary>
+<summary><strong>For Developers (Git + uv Setup)</strong></summary>
 
-Onera uses [`uv`](https://docs.astral.sh/uv/) to manage Python (`>=3.13`) and dependencies automatically.
+If you prefer to run Onera from a Git clone using [`uv`](https://docs.astral.sh/uv/):
 
-#### 1. Install `uv`
-- **Windows (PowerShell):**
-  ```powershell
-  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-  ```
-- **macOS / Linux:**
-  ```bash
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  ```
-
-#### 2. Clone & Sync Dependencies
-```bash
-git clone https://github.com/alexandru-lupu-sci/Onera.git
-cd Onera
-uv sync
-```
-
-#### 3. Launch from the Terminal
-```bash
-# Unified Native Desktop Hub
-uv run python apps/Onera_Hub.py
-
-# Or launch individual HTML5 apps directly
-uv run python apps/Onera_SleepScorer.py
-uv run python apps/Onera_PreAwakening.py
-uv run python scripts/generate_demo_data.py
-```
-
-#### 4. Update via Git
-```bash
-git pull
-uv sync
-```
-If you modified tracked files locally or want a clean reset to `origin/main`:
-```bash
-git fetch origin
-git reset --hard origin/main
-uv sync
-```
-*(You can also run the standalone Git-free updater from the CLI with `uv run python scripts/update_onera.py` or `uv run python scripts/update_onera.py --branch main`.)*
+1. Install `uv` if it is not already installed:
+   - **Windows (PowerShell):** `irm https://astral.sh/uv/install.ps1 | iex`
+   - **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`
+2. Clone the repository and sync dependencies:
+   ```bash
+   git clone https://github.com/alexandru-lupu-sci/Onera.git
+   cd Onera
+   uv sync
+   ```
+3. Launch the Hub or an individual tool:
+   ```bash
+   uv run python apps/Onera_Hub.py
+   uv run python apps/Onera_SleepScorer.py
+   uv run python apps/Onera_PreAwakening.py
+   uv run python scripts/generate_demo_data.py
+   ```
+4. To update a source checkout or run the built-in updater CLI:
+   ```bash
+   git pull && uv sync
+   uv run python scripts/update_onera.py --check
+   ```
 
 </details>
 
 ---
 
-## 1. `Onera_SleepScorer.py` — Automated, Manual & Consensus Sleep Staging
-
-### Overview
-
-- **Standalone Persistent Web Workspace:** Runs locally via `FastAPI` + `Uvicorn` with zero-flash persistent canvases, native Full-Screen mode (`⛶`), cross-OS Windows/macOS/Linux support, and **Light / Night / Dark (OLED)** themes.
-- **Multi-Format EEG/PSG Loading:** Opens BrainVision (`.vhdr`), EDF/EDF+ (`.edf`), BioSemi (`.bdf`), MNE FIF (`.fif`, `.fif.gz`), EEGLAB (`.set`), and GDF (`.gdf`) recordings directly, automatically loading `.vmrk`, embedded annotations, or BIDS `*_events.tsv` events.
-- **Automated & Manual Scoring:** Runs automated 30-second sleep staging with YASA (single-channel or multi-electrode consensus) or lets you score recordings manually at their native sampling rate.
-- **Two-Scorer Consensus Mode:** Compares two scoring files epoch-by-epoch (even with identical filenames from separate folders), auto-validates union `+MA` tags with optional `+MA` difference flagging, displays Agreement % & Cohen's $\kappa$, overlays Scorer 2's differing segments on the hypnogram, offers one-click Scorer 1 / Scorer 2 adjudication plus optional YASA 3rd opinion & confidence tie-breaking, and warns on export when unresolved conflicts default to Scorer 1.
-- **Wake Overrides & Event Markers:** Automatically marks pre-`LightsOff` segments and custom start/stop intervals (e.g., dream report windows) as Wake, while displaying recording events on both the hypnogram and waveforms.
-- **Fast Interactive Hypnogram & Shortcuts:** Smooth zoom, trackpad/wheel pan, click, and box-selection across the night, paired with stage buttons (`W`, `N1`, `N2`, `N3`, `S4`, `REM`, `ART`), toggleable micro-arousals (`+MA`), undo (`Backspace` / `Ctrl`/`Cmd`+`Z`), auto-advance, `Ctrl`/`Cmd`+Click multi-select, and single-key shortcuts (`0`–`3`, `5`, `F`, `G`, `X`, `←`/`→`, `↑`/`↓`).
-- **Tile-Cached Binary Waveform Viewer:** Streams compact Int16 waveforms on demand with offscreen epoch tile caching for smooth 60 FPS scrolling/panning (`30s`/`60s`/`90s`, 1- or 2-column, amplitude scaling, dynamic channel add/reorder), alongside YASA stage probabilities and scorer consensus controls.
-- **Session Resuming & 6 Export Formats:** Resumes unfinished sessions with saved edits and `+MA` tags restored, and exports scored hypnograms in **AASM** or **R&K** notation to `.Markers`, `.txt`, BIDS `*_events.tsv`, MNE `*_annotations.csv`, Rich `*_hypnogram.csv`, or `.vmrk`.
-
----
-
-## 2. `Onera_PreAwakening.py` — Pre-Awakening & Whole-Night EEG Analysis
-
-### Core Features & Methodology
-
-- **Standalone HTML5 Workspace & Theme Support:** Runs locally via `FastAPI` + `Uvicorn` with Light / Night / Dark (OLED) themes, SSE progress tracking, auto-exit on browser tab close, interactive HTML5 `<canvas>` plots (with PNG export), and sortable/searchable tables.
-- **Flexible Recording Discovery & Whole-Night Macro-Statistics:** Recursively discovers `.Markers`/`.vmrk` and raw BrainVision `.vhdr` files across arbitrary filenames and folder structures (flat, per-participant, or BIDS) in a single searchable **Recording** dropdown, automatically pairing markers with raw EEG, aligning whole-night **AASM** or **R&K** hypnograms to 24-hour clock time, computing clinical sleep metrics via `YASA`, and extracting pre-awakening stage sequences and trigger latencies.
-- **Fast Buffer-Padded Composite FIR Pre-Processing:** Classifies channels (`EEG`, `EOG`, `EMG`, `ECG`, `Misc`), supports bad-channel exclusion and direct EEG re-referencing, caches buffered ($\pm 20\text{ s}$) raw awakening windows in RAM so filter adjustments skip disk I/O, and applies precomputed composite zero-phase FIR bandpass ($0.3\text{–}45\text{ Hz}$ EEG/EOG; $10\text{–}90\text{ Hz}$ EMG) + harmonic notch kernels via multi-threaded overlap-add FFT convolution, verified with before/after PSD plots.
-- **Instant Threshold-Driven Artifact Rejection:** Precomputes per-epoch metrics and multi-threaded Welch PSDs once per awakening so adjusting flatline, peak-to-peak amplitude, fast voltage step ($\mu\text{V/ms}$), or chin EMG burst sliders updates diagnostics, retention rates, and top artifact-triggering channels instantaneously without re-running FFTs.
-- **Standardized Welch Bandpower (PSD):** Reuses precomputed clean-epoch Welch PSDs ($4\text{-s}$ Hamming window, $0.25\text{ Hz}$ resolution) for instant switching across **Mean/Median** aggregation, **Absolute ($\mu\text{V}^2$)/Relative ($\%$)** metrics, and Clinical Sleep (*SWA, Theta, Alpha, Slow/Fast Spindles, Beta*) or Standard EEG (*Delta–Gamma*) presets.
-- **Scalp Topomaps & Power-Domain STFT Spectrograms:** Generates whole-window scalp maps, smooth interactive $15\text{–}240\text{ s}$ sliding-window topographies (with precomputed Fixed Scale limits and pre-filtered timeline overlays), and split-screen pre- vs. post-stimulus maps; computes multi-channel STFT spectrograms in parallel and averages in the linear power domain before $\text{dB}$ conversion.
-- **Fast Session Master Export:** Consolidates pre-awakening sleep stage metadata and channel-level clean spectral bandpower across all awakenings in a recording into a single `.csv` table.
-
----
-
-## Expected File Structure
-
-Both applications work with **any filename or folder layout** (flat directories, per-participant subfolders, spaces, dates, hyphens, or BIDS hierarchies) and present recordings in a single searchable **Recording** dropdown:
-
-- **`Onera_SleepScorer.py`:** Recursively scans your raw data folder for `.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, and `.gdf` files (skipping hidden folders and companion files), automatically detecting `.vmrk`, embedded annotations, or BIDS `*_events.tsv` markers.
-- **`Onera_PreAwakening.py`:** Recursively scans your raw BrainVision folder (`.vhdr`, `.vmrk`, `.eeg`) and markers folder (`.Markers` or `.vmrk`, which may be the same or separate folders) and automatically pairs each scored marker file with its matching raw `.vhdr` recording (exact relative path & stem first, followed by unique stem, separator-delimited prefix, and legacy `Participant_Condition_*` fallback).
-
-*Note: Onera automatically detects marker/header sampling rates per active recording from `.vhdr`, `.Markers`, `.vmrk`, or embedded recording headers, even when marker files were exported at a different rate than the raw PSG.*
-
----
-
-## EEG Data Generator (Synthetic Demo Data)
-
-To test either analysis app immediately without your own EEG recordings, launch **EEG Data Generator** from the **Onera Hub** (in its own app window or browser), or run from the CLI:
-```bash
-uv run python scripts/generate_demo_data.py          # opens the interactive HTML5 web app
-uv run python scripts/generate_demo_data.py --out demo_data --recordings 2 --sfreq 200  # headless CLI
-```
-- Saves by default to `demo_data/` inside your Onera folder (or any custom folder you enter or browse to) with step-by-step presets (*Quick Onera Demo*, *Short Test (15m)*, *Full Cycle (90m)*, *BIDS 3-Night Study*, *From Scratch*).
-- Includes an interactive hypnogram painter (`1–240 min` length, `W`/`N1`/`N2`/`N3`/`REM`/`+MA`), signal/noise/artifact/event controls, channel & band gain customization, and a live multi-channel EEG/EOG/EMG + Welch PSD preview before exporting.
-- By default (Quick preset), generates a 60-minute flat recording (`Demo01_Baseline_Night`) and a 30-minute nested BIDS recording (`sub-02/ses-01/...`, paired with a `LightsOff`-cropped `.Markers` file) covering `W`, `N1`, `N2`, `N3`, `REM`, `+MA` tags, `50 Hz` line noise, mastoid drift, and awakening/stimulus triggers.
-- In **`Onera_SleepScorer.py`**, set **Raw EEG/PSG Data Path** to `demo_data`; in **`Onera_PreAwakening.py`**, set both **Raw Data Path** and **Markers Path** to `demo_data`.
-
----
-
 ## Citation
 
-If you use Onera in your research, please cite this software along with the core toolboxes it relies on. GitHub's **"Cite this repository"** button (right sidebar) reads [`CITATION.cff`](CITATION.cff) and exports APA or BibTeX.
+If you use Onera in your research, please cite the software using the metadata in [CITATION.cff](CITATION.cff) (or the Zenodo Concept DOI once minted):
 
-<!-- TODO after the first Zenodo release: add the DOI badge here, e.g.
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+> Lupu, A. (2026). *Onera: Interactive Sleep EEG Analysis Suite* (Version 1.0.0) [Computer software]. https://github.com/alexandru-lupu-sci/Onera
 
-* **Onera:** Lupu, A. (2026) Onera: Interactive Sleep EEG Analysis Suite (Version 1.0.0) [Computer software]. https://github.com/alexandru-lupu-sci/Onera
-* **MNE-Python:** Gramfort, A., Luessi, M., Larson, E., Engemann, D. A., Strohmeier, D., Brodbeck, C., ... & Hämäläinen, M. (2013). MEG and EEG data analysis with MNE-Python. *Frontiers in Neuroscience*, 7, 267. [doi:10.3389/fnins.2013.00267](https://doi.org/10.3389/fnins.2013.00267)
-* **YASA:** Vallat, R., & Walker, M. P. (2021). An open-source, high-performance tool for automated sleep staging in Python. *eLife*, 10, e70092. [doi:10.7554/eLife.70092](https://doi.org/10.7554/eLife.70092)
+Onera also builds on **MNE-Python** and **YASA** for EEG reading, spectral estimation, topographic mapping, and automated sleep staging. If you use those features in published work, please cite them as well:
+
+- Gramfort, A., Luessi, M., Larson, E., Engemann, D. A., Strohmeier, D., Brodbeck, C., ... & Hämäläinen, M. (2013). MEG and EEG data analysis with MNE-Python. *Frontiers in Neuroscience*, 7, 267. [doi:10.3389/fnins.2013.00267](https://doi.org/10.3389/fnins.2013.00267)
+- Vallat, R., & Walker, M. P. (2021). An open-source, high-performance tool for automated sleep staging in Python. *eLife*, 10, e70092. [doi:10.7554/eLife.70092](https://doi.org/10.7554/eLife.70092)
 
 ---
 
 ## Support
 
-Onera is free and open-source software (BSD-3-Clause). If it saves you hours of sleep scoring or EEG analysis, you can [support its development on Ko-fi](https://ko-fi.com/alexandrulupusci).
+Onera is free, open-source, 100% local, built and maintained independently over hundreds of hours of work. If it saves you time in the lab, you can leave an optional tip on Ko-fi — entirely optional, never required, but greatly appreciated!
+
+[![Ko-fi](https://img.shields.io/badge/Support_on-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/alexandrulupusci)
 
 ---
 
@@ -163,5 +119,8 @@ Onera is free and open-source software (BSD-3-Clause). If it saves you hours of 
 
 **Alexandru Lupu**  
 University of Fribourg, Switzerland  
-ORCID: [0009-0005-3320-7467](https://orcid.org/0009-0005-3320-7467)  
-GitHub: [@alexandru-lupu-sci](https://github.com/alexandru-lupu-sci)
+ORCID: [0009-0005-3320-7467](https://orcid.org/0009-0005-3320-7467) · GitHub: [@alexandru-lupu-sci](https://github.com/alexandru-lupu-sci)
+
+## License
+
+Released under the [BSD 3-Clause License](LICENSE).
