@@ -6,6 +6,7 @@
   var currentTheme = "light";
   var eventSource = null;
   var reconnectTimer = null;
+  var latestState = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -129,6 +130,7 @@
     var badgeText = $("update_status_text");
     var notesLink = $("update_notes_link");
     var checkBtn = $("check_updates_btn");
+    var switchBtn = $("switch_version_btn");
     var repairBtn = $("repair_btn");
     var updateBtn = $("update_now_btn");
     var progPanel = $("update_progress_panel");
@@ -169,6 +171,7 @@
     }
 
     if (checkBtn) checkBtn.disabled = isBusy || chk.status === "checking";
+    if (switchBtn) switchBtn.disabled = isBusy;
     if (repairBtn) repairBtn.disabled = isBusy;
     if (updateBtn) {
       updateBtn.disabled = isBusy || !chk.available;
@@ -197,13 +200,212 @@
     }
   }
 
+  function formatReleaseDate(isoStr) {
+    if (!isoStr) return "";
+    var dt = new Date(isoStr);
+    if (isNaN(dt.getTime())) return "";
+    try {
+      return dt.toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric"
+      });
+    } catch (e) {
+      return isoStr.slice(0, 10);
+    }
+  }
+
+  function updateRevertBannerText(backups, isBusy) {
+    var titleEl = $("revert_banner_title");
+    var metaEl = $("revert_banner_meta");
+    var selectEl = $("revert_backup_select");
+    var revertBtn = $("revert_now_btn");
+    if (!backups || !backups.length) return;
+
+    var selectedName = selectEl ? selectEl.value : "";
+    var chosen = backups.find(function (b) { return b.filename === selectedName; }) || backups[0];
+
+    if (titleEl) {
+      titleEl.textContent = "Previous version available offline: v" + (chosen.version || "0.0.0");
+    }
+    if (metaEl) {
+      var savedLabel = chosen.created_label || "";
+      metaEl.textContent = (savedLabel ? "Saved " + savedLabel + " · " : "") + "No internet needed";
+    }
+    if (revertBtn) {
+      revertBtn.disabled = isBusy;
+    }
+  }
+
+  function renderVersionsModal(state) {
+    if (!state) return;
+    var ver = state.version || "1.0.0";
+    var job = state.update_job || {};
+    var isBusy = job.status === "running" || job.status === "restarting";
+    var backups = Array.isArray(state.backups) ? state.backups : [];
+    var relState = state.releases_state || {};
+    var releases = Array.isArray(relState.releases) ? relState.releases : [];
+
+    var installedBadge = $("versions_installed_badge");
+    if (installedBadge) installedBadge.textContent = "v" + ver;
+
+    var refreshBtn = $("versions_refresh_btn");
+    if (refreshBtn) refreshBtn.disabled = isBusy || relState.status === "loading";
+
+    var repairBtn = $("repair_btn");
+    if (repairBtn) repairBtn.disabled = isBusy;
+
+    var revertBanner = $("versions_revert_banner");
+    var selectEl = $("revert_backup_select");
+    if (revertBanner) {
+      if (backups.length === 0) {
+        revertBanner.classList.add("hidden");
+        if (selectEl) {
+          selectEl.innerHTML = "";
+          selectEl.classList.add("hidden");
+        }
+      } else {
+        revertBanner.classList.remove("hidden");
+        if (selectEl) {
+          var prevVal = selectEl.value;
+          selectEl.innerHTML = "";
+          backups.forEach(function (b) {
+            var opt = document.createElement("option");
+            opt.value = b.filename;
+            opt.textContent = "v" + (b.version || "0.0.0") + " (" + (b.created_label || b.filename) + ")";
+            selectEl.appendChild(opt);
+          });
+          if (backups.some(function (b) { return b.filename === prevVal; })) {
+            selectEl.value = prevVal;
+          } else {
+            selectEl.value = backups[0].filename;
+          }
+          selectEl.classList.toggle("hidden", backups.length <= 1);
+          selectEl.disabled = isBusy;
+        }
+        updateRevertBannerText(backups, isBusy);
+      }
+    }
+
+    var statusNote = $("versions_status_note");
+    var emptyEl = $("versions_empty_state");
+    var listEl = $("versions_list");
+    if (!emptyEl || !listEl) return;
+
+    listEl.innerHTML = "";
+
+    if (relState.status === "loading" || relState.status === "idle") {
+      if (statusNote) statusNote.textContent = "Loading...";
+      emptyEl.textContent = "Loading releases from GitHub...";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    if (relState.status === "offline") {
+      if (statusNote) statusNote.textContent = "Offline";
+      emptyEl.textContent = "Offline — could not load GitHub releases. Connect to the internet and click Refresh.";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    if (relState.status === "no_releases" || releases.length === 0) {
+      if (statusNote) statusNote.textContent = "0 releases";
+      emptyEl.textContent = "No GitHub releases have been published yet.";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    if (statusNote) {
+      statusNote.textContent = releases.length + (releases.length === 1 ? " release" : " releases");
+    }
+
+    releases.forEach(function (rel) {
+      var row = document.createElement("div");
+      row.className = "release-row" + (rel.is_current ? " is-current" : "");
+
+      var main = document.createElement("div");
+      main.className = "release-row-main";
+
+      var titleRow = document.createElement("div");
+      titleRow.className = "release-title-row";
+
+      var tagEl = document.createElement("span");
+      tagEl.className = "release-tag";
+      tagEl.textContent = rel.tag_name || ("v" + (rel.version || ""));
+      titleRow.appendChild(tagEl);
+
+      if (rel.is_current) {
+        var curPill = document.createElement("span");
+        curPill.className = "release-pill is-current";
+        curPill.textContent = "Current";
+        titleRow.appendChild(curPill);
+      }
+
+      if (rel.is_latest) {
+        var latPill = document.createElement("span");
+        latPill.className = "release-pill is-latest";
+        latPill.textContent = "Latest";
+        titleRow.appendChild(latPill);
+      }
+
+      if (rel.prerelease) {
+        var prePill = document.createElement("span");
+        prePill.className = "release-pill is-prerelease";
+        prePill.textContent = "Pre-release";
+        titleRow.appendChild(prePill);
+      }
+
+      var subRow = document.createElement("div");
+      subRow.className = "release-sub-row";
+
+      var dateText = formatReleaseDate(rel.published_at);
+      if (dateText) {
+        var dateEl = document.createElement("span");
+        dateEl.textContent = dateText;
+        subRow.appendChild(dateEl);
+      }
+
+      if (rel.html_url && rel.html_url.indexOf("https://github.com/") === 0) {
+        var notesA = document.createElement("a");
+        notesA.className = "release-notes-link";
+        notesA.href = rel.html_url;
+        notesA.target = "_blank";
+        notesA.rel = "noopener";
+        notesA.setAttribute("data-external", "1");
+        notesA.textContent = "Release Notes \u2197";
+        subRow.appendChild(notesA);
+      }
+
+      main.appendChild(titleRow);
+      main.appendChild(subRow);
+
+      var installBtn = document.createElement("button");
+      installBtn.type = "button";
+      installBtn.className = "btn btn-sm" + (rel.is_current ? "" : " btn-sage");
+      installBtn.textContent = "Install";
+      installBtn.disabled = isBusy || Boolean(rel.is_current);
+      installBtn.title = rel.is_current ? "Currently installed" : ("Install " + (rel.tag_name || ""));
+      installBtn.addEventListener("click", function () {
+        closeVersionsModal();
+        startUpdate({ version: rel.tag_name || "" });
+      });
+
+      row.appendChild(main);
+      row.appendChild(installBtn);
+      listEl.appendChild(row);
+    });
+  }
+
   function renderState(state) {
     if (!state) return;
+    latestState = state;
     if (state.theme && state.theme !== currentTheme) {
       applyTheme(state.theme, true);
     }
     renderApps(state);
     renderUpdatePanel(state);
+    renderVersionsModal(state);
   }
 
   function connectEvents() {
@@ -255,14 +457,56 @@
     }).catch(function () {});
   }
 
-  function startUpdate(force) {
+  function startUpdate(opts) {
+    var payload = opts && typeof opts === "object"
+      ? {
+          force: Boolean(opts.force),
+          branch: opts.branch || "",
+          version: opts.version || ""
+        }
+      : { force: Boolean(opts), branch: "", version: "" };
+
     apiJson("/api/update/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ force: Boolean(force), branch: "" })
+      body: JSON.stringify(payload)
     }).then(function () {
       fetchState();
     }).catch(function () {});
+  }
+
+  function startRestoreBackup(filename) {
+    closeVersionsModal();
+    apiJson("/api/update/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: filename || "" })
+    }).then(function () {
+      fetchState();
+    }).catch(function () {});
+  }
+
+  function refreshReleases() {
+    apiJson("/api/releases/refresh", { method: "POST" })
+      .then(function () { fetchState(); })
+      .catch(function () { fetchState(); });
+  }
+
+  function openVersionsModal() {
+    var modal = $("versions_modal");
+    if (!modal) return;
+    if (latestState) renderVersionsModal(latestState);
+    modal.classList.remove("hidden");
+
+    var relState = (latestState && latestState.releases_state) || {};
+    if (!relState.status || relState.status === "idle" || relState.status === "offline") {
+      refreshReleases();
+    }
+  }
+
+  function closeVersionsModal() {
+    var modal = $("versions_modal");
+    if (modal) modal.classList.add("hidden");
   }
 
   function openGuideModal() {
@@ -320,11 +564,33 @@
     });
 
     $("update_now_btn").addEventListener("click", function () {
-      startUpdate(false);
+      startUpdate({ force: false });
+    });
+
+    $("switch_version_btn").addEventListener("click", openVersionsModal);
+    $("versions_close_btn").addEventListener("click", closeVersionsModal);
+    $("versions_refresh_btn").addEventListener("click", refreshReleases);
+    $("versions_modal").addEventListener("click", function (ev) {
+      if (ev.target === $("versions_modal")) closeVersionsModal();
+    });
+
+    $("revert_backup_select").addEventListener("change", function () {
+      if (latestState) {
+        var job = latestState.update_job || {};
+        var isBusy = job.status === "running" || job.status === "restarting";
+        updateRevertBannerText(latestState.backups || [], isBusy);
+      }
+    });
+
+    $("revert_now_btn").addEventListener("click", function () {
+      var selectEl = $("revert_backup_select");
+      var chosen = selectEl && selectEl.value ? selectEl.value : "";
+      startRestoreBackup(chosen);
     });
 
     $("repair_btn").addEventListener("click", function () {
-      startUpdate(true);
+      closeVersionsModal();
+      startUpdate({ force: true });
     });
 
     $("create_shortcut_btn").addEventListener("click", function () {
@@ -355,25 +621,31 @@
     });
 
     window.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && !$("guide_modal").classList.contains("hidden")) {
+      if (ev.key !== "Escape") return;
+      if ($("versions_modal") && !$("versions_modal").classList.contains("hidden")) {
+        ev.preventDefault();
+        closeVersionsModal();
+        return;
+      }
+      if (!$("guide_modal").classList.contains("hidden")) {
         ev.preventDefault();
         closeGuideModal();
       }
     });
 
-    // Route external links through the backend so pywebview opens them in the system browser.
-    document.querySelectorAll('a[data-external="1"]').forEach(function (link) {
-      link.addEventListener("click", function (ev) {
-        var href = link.getAttribute("href");
-        if (!href) return;
-        ev.preventDefault();
-        apiJson("/api/open-external", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: href })
-        }).catch(function () {
-          window.open(href, "_blank", "noopener");
-        });
+    // Delegate external links through the backend so pywebview opens them in the system browser.
+    document.addEventListener("click", function (ev) {
+      var link = ev.target && ev.target.closest ? ev.target.closest('a[data-external="1"]') : null;
+      if (!link) return;
+      var href = link.getAttribute("href");
+      if (!href) return;
+      ev.preventDefault();
+      apiJson("/api/open-external", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: href })
+      }).catch(function () {
+        window.open(href, "_blank", "noopener");
       });
     });
 

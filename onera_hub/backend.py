@@ -108,6 +108,11 @@ class ThemeRequest(BaseModel):
 class UpdateStartRequest(BaseModel):
     force: bool = False
     branch: str = ""
+    version: str = ""
+
+
+class RestoreBackupRequest(BaseModel):
+    filename: str = ""
 
 
 class ExternalUrlRequest(BaseModel):
@@ -215,7 +220,17 @@ async def check_updates() -> dict[str, Any]:
 
 @app.post("/api/update/start")
 def start_update(req: UpdateStartRequest) -> dict[str, Any]:
-    return hub_manager.start_update(force=req.force, branch=req.branch)
+    return hub_manager.start_update(force=req.force, branch=req.branch, version=req.version)
+
+
+@app.post("/api/update/restore")
+def restore_backup(req: RestoreBackupRequest) -> dict[str, Any]:
+    return hub_manager.start_restore_backup(filename=req.filename)
+
+
+@app.post("/api/releases/refresh")
+async def refresh_releases() -> dict[str, Any]:
+    return await asyncio.to_thread(hub_manager.fetch_releases_now)
 
 
 @app.post("/api/shortcut")

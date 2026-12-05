@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
+import io
 import re
 import sys
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +26,19 @@ from .analysis import (
     DEFAULT_REF_CANDIDATES,
     analyze_sleep_stages,
     apply_fir_oaconvolve_mt,
+    build_multisheet_xlsx_bytes,
     build_topo_precomp,
     build_xlsx_bytes,
     classify_sleep_channels,
+    compute_aperiodic_decomposition,
+    compute_asymmetry_gradients,
     compute_bandpower_table,
     compute_dynamic_topomap_data,
+    compute_epoch_details,
+    compute_micro_architecture,
     compute_psd_curve_summary,
     compute_stft_spectrogram,
+    compute_trajectory_data,
     compute_welch_psd_mt,
     compute_whole_night_hypnogram_payload,
     compute_whole_window_topomap_data,
@@ -41,6 +50,8 @@ from .analysis import (
     evaluate_artifact_masks,
     extract_epoch_metrics,
     get_raw_marker_offset_sec,
+    parse_participant_and_night,
+    read_session_markers,
     resolve_selected_bands,
     sanitize_json_value,
     scan_marker_file_fast,
@@ -126,6 +137,7 @@ class PreAwakeningManager:
         self.preprocess_config: dict[str, Any] = {
             "ref_channels": [],
             "bad_channels": [],
+            "interp_channels": [],
             "l_freq": 0.3,
             "h_freq": 45.0,
             "notch_freq": 50.0,
@@ -141,6 +153,7 @@ class PreAwakeningManager:
         self.epoch_cache_bundle: dict[str, Any] | None = None
         self.clean_psd_bundle: dict[str, Any] | None = None
         self.rejected_intervals: list[tuple[float, float]] = []
+        self.epoch_overrides: dict[int, dict[int, str]] = {}
 
         self.artifact_config: dict[str, float] = {
             "flat_uv": 0.5,
@@ -161,6 +174,14 @@ class PreAwakeningManager:
         )
         self.last_spectral_payload: dict[str, Any] | None = None
 
+        self.aperiodic_config: dict[str, float] = {"fmin": 1.0, "fmax": 40.0}
+        self.aperiodic_df: pd.DataFrame = pd.DataFrame()
+        self.trajectory_config: dict[str, Any] = {"bin_sec": 60.0, "channels": []}
+        self.trajectory_df: pd.DataFrame = pd.DataFrame()
+        self.micro_config: dict[str, float] = {"sp_fmin": 12.0, "sp_fmax": 15.0}
+        self.micro_df: pd.DataFrame = pd.DataFrame()
+        self.asymmetry_df: pd.DataFrame = pd.DataFrame()
+
         self.topo_config: dict[str, Any] = {
             "sub_win_sec": 30.0,
             "scale_mode": "Fixed Scale",
@@ -180,6 +201,18 @@ class PreAwakeningManager:
         }
 
         self.master_export_df: pd.DataFrame = pd.DataFrame()
+        self.batch_sheets: dict[str, pd.DataFrame] = {}
+        self.batch_groups: list[str] = [
+            "macro", "stages", "bandpower", "aperiodic", "trajectory", "micro", "asymmetry"
+        ]
+        self.study_qc_config: dict[str, Any] = {"min_clean_pct": 20.0, "min_clean_epochs": 3}
+        self.study_global_snapshot: dict[str, Any] | None = None
+        self.study_overrides: dict[str, dict[str, Any]] = {}
+        self.study_results: dict[str, dict[str, Any]] = {}
+        self.study_selected_keys: list[str] = []
+        self.study_cancel_event = threading.Event()
+        self.drilldown_recording_key: str | None = None
+        self.pending_drilldown_state: dict[str, Any] | None = None
         self.jobs: dict[str, dict[str, Any]] = {}
 
         if saved_data_dir:
@@ -201,6 +234,7 @@ class PreAwakeningManager:
                 "pct": 0,
                 "title": title,
                 "subtitle": "Initializing...",
+                "completed_count": 0,
                 "error": None,
                 "created_at": time.time(),
             }
@@ -214,6 +248,7 @@ class PreAwakeningManager:
         subtitle: str | None = None,
         status: str | None = None,
         error: str | None = None,
+        completed_count: int | None = None,
     ) -> None:
         with self._jobs_lock:
             job = self.jobs.get(job_id)
@@ -227,6 +262,8 @@ class PreAwakeningManager:
                 job["status"] = status
             if error is not None:
                 job["error"] = error
+            if completed_count is not None:
+                job["completed_count"] = int(completed_count)
 
     def get_job_status(self, job_id: str) -> dict[str, Any] | None:
         with self._jobs_lock:
@@ -246,14 +283,20 @@ class PreAwakeningManager:
         self.epoch_cache_bundle = None
         self.clean_psd_bundle = None
         self.rejected_intervals = []
+        self.epoch_overrides = {}
         self.last_artifact_payload = None
         self.bp_df = pd.DataFrame()
         self.last_spectral_payload = None
+        self.aperiodic_df = pd.DataFrame()
+        self.trajectory_df = pd.DataFrame()
+        self.micro_df = pd.DataFrame()
+        self.asymmetry_df = pd.DataFrame()
         self.topo_precomp = None
         self.topo_precomp_key = None
         self.whole_topo_interp = None
         self.whole_topo_interp_key = None
         self.master_export_df = pd.DataFrame()
+        self.batch_sheets = {}
 
     def _invalidate_topo_precomp_locked(self) -> None:
         self.topo_precomp = None
@@ -375,6 +418,10 @@ class PreAwakeningManager:
         self.preprocess_config["bad_channels"] = [
             ch for ch in self.preprocess_config.get("bad_channels", []) if ch in ch_names
         ]
+        self.preprocess_config["interp_channels"] = [
+            ch for ch in self.preprocess_config.get("interp_channels", [])
+            if ch in ch_names and ch not in self.preprocess_config["bad_channels"]
+        ]
 
         # Reset hypno markers to auto-sync with the new recording's markers
         self.target_config["hypno_markers"] = []
@@ -418,14 +465,70 @@ class PreAwakeningManager:
             "has_preprocessed": len(self.preprocessed_segments) > 0,
         })
 
+    def _get_window_stages_and_markers_locked(
+        self,
+        segment_idx: int | None,
+        total_dur_min: float,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        win_stages: list[dict[str, Any]] = []
+        win_markers: list[dict[str, Any]] = []
+        if self.awakenings.empty or segment_idx is None or segment_idx < 0 or segment_idx >= len(self.awakenings):
+            return win_stages, win_markers
+
+        fs_f = float(self.fs)
+        awake_pos = float(self.awakenings.iloc[segment_idx]["Position"])
+        prev_awake_pos = float(self.awakenings.iloc[segment_idx - 1]["Position"]) if segment_idx > 0 else 0.0
+        event_set = set(self.target_config.get("event_markers", []))
+        awake_lbl = str(self.target_config.get("awake_marker", ""))
+
+        if not self.df_stages.empty:
+            min_st_pos = awake_pos - ((total_dur_min + 0.5) * 60.0 * fs_f)
+            sub_st = self.df_stages[
+                (self.df_stages["Position"] > min_st_pos) & (self.df_stages["Position"] < awake_pos)
+            ]
+            for _, st_row in sub_st.iterrows():
+                st_t0 = (float(st_row["Position"]) - awake_pos) / fs_f / 60.0
+                st_t1 = st_t0 + 0.5
+                if st_t1 > -total_dur_min and st_t0 < 0.0:
+                    win_stages.append({
+                        "c_t0": round(max(-total_dur_min, st_t0), 5),
+                        "c_t1": round(min(0.0, st_t1), 5),
+                        "st_t0": round(st_t0, 5),
+                        "st_t1": round(st_t1, 5),
+                        "stage": str(st_row["Stage_YASA"]),
+                    })
+
+        if not self.df_markers.empty:
+            min_m_pos = max(prev_awake_pos, awake_pos - (total_dur_min * 60.0 * fs_f) - 1.0)
+            win_m = self.df_markers[
+                (~self.df_markers["Type"].str.contains("Sleep Stage|New Segment", case=False, na=False)) &
+                (self.df_markers["Position"] > min_m_pos) &
+                (self.df_markers["Position"] < awake_pos)
+            ]
+            for _, mr in win_m.iterrows():
+                m_desc = str(mr["Description"]).strip()
+                if awake_lbl and m_desc == awake_lbl and m_desc not in event_set:
+                    continue
+                m_min = (float(mr["Position"]) - awake_pos) / fs_f / 60.0
+                if -total_dur_min <= m_min <= 0.0 and m_desc:
+                    win_markers.append({
+                        "time_min": round(m_min, 5),
+                        "desc": m_desc,
+                        "is_exp": m_desc in event_set,
+                    })
+        return win_stages, win_markers
+
     def _compute_epoch_bundle_locked(self, segment_idx: int, epoch_len: float) -> None:
         if not self.preprocessed_segments:
             self.active_segment_idx = None
             self.epoch_cache_bundle = None
             return
         idx = max(0, min(int(segment_idx), len(self.preprocessed_segments) - 1))
+        prev_ep_len = float(self.epoch_len)
         self.active_segment_idx = idx
         self.epoch_len = float(epoch_len)
+        if abs(prev_ep_len - self.epoch_len) > 1e-6:
+            self.epoch_overrides.clear()
 
         seg = self.preprocessed_segments[idx]
         eeg_ep, eeg_ptp, eeg_step, emg_ptp, eeg_picks, emg_picks, ep_samps = extract_epoch_metrics(
@@ -458,6 +561,9 @@ class PreAwakeningManager:
             "freqs": freqs,
             "eeg_names": eeg_names,
             "emg_names": emg_names,
+            "eeg_picks": eeg_picks,
+            "emg_picks": emg_picks,
+            "ep_samps": ep_samps,
             "eeg_info": eeg_info,
             "sfreq": sfreq,
             "ep_dur": self.epoch_len,
@@ -469,6 +575,11 @@ class PreAwakeningManager:
         if not valid_tfr and eeg_names:
             valid_tfr = [ch for ch in ["F3", "F4", "C3", "C4"] if ch in eeg_names][:2] or eeg_names[:1]
         self.tfr_config["channels"] = valid_tfr
+
+        valid_traj = [ch for ch in self.trajectory_config.get("channels", []) if ch in eeg_names]
+        if not valid_traj and eeg_names:
+            valid_traj = list(eeg_names)
+        self.trajectory_config["channels"] = valid_traj
 
         # Snap default slider position to the last (most recent) experimental event in window, else midpoint.
         win_min = round(self.epoch_cache_bundle["total_dur_min"], 2) or float(self.target_config["window_min"])
@@ -517,16 +628,28 @@ class PreAwakeningManager:
         n_ep = bundle["n_ep"]
         total_dur_min = bundle["total_dur_min"]
 
-        valid_idx, rej_mask, drop_counts, chan_fail_counts, emg_fail_counts, criterion_chan_counts = evaluate_artifact_masks(
-            eeg_ptp,
-            eeg_step,
-            emg_ptp,
-            sfreq,
-            self.artifact_config["flat_uv"],
-            self.artifact_config["ptp_uv"],
-            self.artifact_config["step_uv_ms"],
-            self.artifact_config["emg_uv"],
+        overrides = self.epoch_overrides.get(self.active_segment_idx or 0, {})
+        ep_res = compute_epoch_details(
+            eeg_ptp=eeg_ptp,
+            eeg_step=eeg_step,
+            emg_ptp=emg_ptp,
+            eeg_names=eeg_names,
+            emg_names=emg_names,
+            sfreq=sfreq,
+            flat_uv=self.artifact_config["flat_uv"],
+            ptp_uv=self.artifact_config["ptp_uv"],
+            step_uv_ms=self.artifact_config["step_uv_ms"],
+            emg_uv=self.artifact_config["emg_uv"],
+            ep_dur=ep_dur,
+            total_dur_min=total_dur_min,
+            overrides=overrides,
         )
+        valid_idx = ep_res["valid_idx"]
+        rej_mask = ep_res["rej_mask"]
+        drop_counts = ep_res["drop_counts"]
+        chan_fail_counts = ep_res["chan_fail_counts"]
+        emg_fail_counts = ep_res["emg_fail_counts"]
+        criterion_chan_counts = ep_res["criterion_chan_counts"]
 
         # Store rejected intervals in negative minutes relative to awakening to align with topomap/spectrogram axes.
         rejected_intervals: list[tuple[float, float]] = []
@@ -544,6 +667,7 @@ class PreAwakeningManager:
             "ch_names": eeg_names,
             "eeg_info": bundle["eeg_info"],
             "ep_start_sec": valid_idx.astype(np.float64) * ep_dur,
+            "clean_ep_mask": ~rej_mask,
             "ep_dur": ep_dur,
             "n_clean": n_clean,
         }
@@ -623,7 +747,15 @@ class PreAwakeningManager:
             },
         }
 
+        _, win_markers = self._get_window_stages_and_markers_locked(
+            self.active_segment_idx, total_dur_min
+        )
+
         self._invalidate_topo_precomp_locked()
+        self.aperiodic_df = pd.DataFrame()
+        self.trajectory_df = pd.DataFrame()
+        self.micro_df = pd.DataFrame()
+        self.asymmetry_df = pd.DataFrame()
         self.last_artifact_payload = sanitize_json_value({
             "status": "ok",
             "n_total": n_ep,
@@ -633,10 +765,13 @@ class PreAwakeningManager:
             "artifact_breakdown": artifact_breakdown,
             "top_bad_channels": top_bad,
             "rejected_intervals": [[round(a, 5), round(b, 5)] for a, b in rejected_intervals],
+            "epochs": ep_res["epoch_items"],
+            "override_summary": ep_res["override_summary"],
             "psd_before": psd_before,
             "psd_after": psd_after,
             "total_dur_min": round(total_dur_min, 4),
             "eeg_channels": eeg_names,
+            "markers": win_markers,
         })
         return self.last_artifact_payload
 
@@ -689,11 +824,18 @@ class PreAwakeningManager:
             state = self._serialize_session_overview_locked()
             state["artifact_config"] = dict(self.artifact_config)
             state["spectral_config"] = dict(self.spectral_config)
+            state["aperiodic_config"] = dict(self.aperiodic_config)
+            state["trajectory_config"] = dict(self.trajectory_config)
+            state["micro_config"] = dict(self.micro_config)
             state["topo_config"] = dict(self.topo_config)
             state["tfr_config"] = dict(self.tfr_config)
             state["epoch_len"] = self.epoch_len
             state["active_segment_idx"] = self.active_segment_idx
-            state["has_batch"] = not self.master_export_df.empty
+            state["has_batch"] = bool(self.batch_sheets) or (not self.master_export_df.empty)
+            state["batch_groups"] = list(self.batch_groups)
+            state["drilldown_recording_key"] = self.drilldown_recording_key
+            state["has_study_results"] = bool(self.study_results)
+            state["study_qc_config"] = dict(self.study_qc_config)
             return state
 
     def scan_directories(self, data_dir: str, markers_dir: str, persist: bool = True) -> dict[str, Any]:
@@ -727,6 +869,12 @@ class PreAwakeningManager:
             self.all_unique_labels = sorted_labels
             self.raw_segment_cache.clear()
             self._clear_downstream_analysis_locked()
+            self.study_results = {}
+            self.study_selected_keys = []
+            self.study_overrides = {}
+            self.study_global_snapshot = None
+            self.drilldown_recording_key = None
+            self.pending_drilldown_state = None
 
             if sorted_labels:
                 self.target_config["awake_marker"] = (
@@ -840,6 +988,8 @@ class PreAwakeningManager:
 
             ref_channels = list(cfg.get("ref_channels", self.preprocess_config["ref_channels"]))
             bad_channels = list(cfg.get("bad_channels", self.preprocess_config["bad_channels"]))
+            raw_interp = list(cfg.get("interp_channels", self.preprocess_config.get("interp_channels", [])))
+            interp_channels = [ch for ch in raw_interp if ch not in set(bad_channels)]
             l_freq = cfg.get("l_freq", self.preprocess_config["l_freq"])
             h_freq = cfg.get("h_freq", self.preprocess_config["h_freq"])
             notch_freq = cfg.get("notch_freq", self.preprocess_config["notch_freq"])
@@ -847,6 +997,7 @@ class PreAwakeningManager:
             self.preprocess_config = {
                 "ref_channels": ref_channels,
                 "bad_channels": bad_channels,
+                "interp_channels": interp_channels,
                 "l_freq": float(l_freq) if l_freq is not None and float(l_freq) > 0 else 0.0,
                 "h_freq": float(h_freq) if h_freq is not None and float(h_freq) > 0 else 45.0,
                 "notch_freq": float(notch_freq) if notch_freq is not None and float(notch_freq) > 0 else 0.0,
@@ -922,7 +1073,12 @@ class PreAwakeningManager:
                 bads_to_drop = [ch for ch in raw.ch_names if ch in bads_set]
                 keep_idx = [i for i, ch in enumerate(raw.ch_names) if ch not in bads_set]
                 keep_names = [raw.ch_names[i] for i in keep_idx]
-                ref_channels = [ch for ch in snap_cfg["ref_channels"] if ch in keep_names]
+                interp_requested = [ch for ch in snap_cfg.get("interp_channels", []) if ch in keep_names]
+                interp_req_set = set(interp_requested)
+                ref_channels = [
+                    ch for ch in snap_cfg["ref_channels"]
+                    if ch in keep_names and ch not in interp_req_set
+                ]
                 final_types = classify_sleep_channels(keep_names, ref_chs=ref_channels)
 
                 info_clean = mne.create_info(
@@ -931,6 +1087,37 @@ class PreAwakeningManager:
                     ch_types=[final_types[c] for c in keep_names],
                 )
                 info_clean.set_montage("standard_1020", match_case=False, on_missing="ignore", verbose="ERROR")
+
+                valid_interp_chs: list[str] = []
+                interp_notices: list[str] = []
+                if interp_requested:
+                    good_eeg_with_pos = 0
+                    ch_has_pos: dict[str, bool] = {}
+                    for ci_idx, ch_nm in enumerate(keep_names):
+                        loc = info_clean["chs"][ci_idx]["loc"]
+                        has_pos = (
+                            loc is not None
+                            and np.all(np.isfinite(loc[:3]))
+                            and bool(np.any(loc[:3] != 0))
+                        )
+                        ch_has_pos[ch_nm] = has_pos
+                        if final_types[ch_nm] == "eeg" and has_pos and ch_nm not in interp_req_set:
+                            good_eeg_with_pos += 1
+                    for ch_nm in interp_requested:
+                        if final_types.get(ch_nm) != "eeg":
+                            interp_notices.append(
+                                f"Skipped spherical interpolation for '{ch_nm}' (not classified as an EEG channel)."
+                            )
+                        elif not ch_has_pos.get(ch_nm, False):
+                            interp_notices.append(
+                                f"Skipped spherical interpolation for '{ch_nm}' (no standard 10–20 coordinates found)."
+                            )
+                        elif good_eeg_with_pos < 3:
+                            interp_notices.append(
+                                f"Skipped spherical interpolation for '{ch_nm}' (need at least 3 good EEG channels with 10–20 coordinates)."
+                            )
+                        else:
+                            valid_interp_chs.append(ch_nm)
 
                 ref_set = set(ref_channels)
                 ref_pos = [j for j, c in enumerate(keep_names) if c in ref_set]
@@ -990,7 +1177,16 @@ class PreAwakeningManager:
                         )
 
                     cropped = np.ascontiguousarray(seg_all[:, rel_s0:rel_s1])
-                    segments.append(mne.io.RawArray(cropped, info_clean.copy(), verbose="ERROR"))
+                    seg_raw = mne.io.RawArray(cropped, info_clean.copy(), verbose="ERROR")
+                    if valid_interp_chs:
+                        try:
+                            seg_raw.info["bads"] = list(valid_interp_chs)
+                            seg_raw.interpolate_bads(reset_bads=True, mode="accurate", verbose="ERROR")
+                        except Exception as interp_exc:
+                            if idx == 0:
+                                interp_notices.append(f"Spherical interpolation fallback: {interp_exc}")
+                            seg_raw.info["bads"] = []
+                    segments.append(seg_raw)
 
                 self._update_job(job_id, pct=92, subtitle="Computing filter validation & Awakening #1 PSD...")
                 val_psd = None
@@ -1010,18 +1206,36 @@ class PreAwakeningManager:
                     self.preprocessed_segments = segments
                     self.preprocessed_stale = False
                     self.filter_val_psd = val_psd
+                    pend = self.pending_drilldown_state
+                    self.pending_drilldown_state = None
+                    if pend and isinstance(pend.get("epoch_overrides"), dict):
+                        self.epoch_overrides = {
+                            int(k): {int(ek): str(ev) for ek, ev in v.items()}
+                            for k, v in pend["epoch_overrides"].items()
+                        }
+                    else:
+                        self.epoch_overrides = {}
+                    target_seg = 0
+                    if pend and pend.get("segment_idx") is not None and segments:
+                        target_seg = max(0, min(int(pend["segment_idx"]), len(segments) - 1))
                     self.preprocess_meta = {
                         "n_segments": len(segments),
                         "window_min": snap_win_min,
                         "raw_sfreq": raw_sfreq,
                         "raw_offset_sec": round(float(raw_offset_sec), 2),
                         "excluded_channels": bads_to_drop,
+                        "interpolated_channels": valid_interp_chs,
+                        "interp_notices": interp_notices,
                         "ref_channels": ref_channels,
+                        "l_freq": snap_cfg["l_freq"],
+                        "h_freq": snap_cfg["h_freq"],
+                        "notch_freq": snap_cfg["notch_freq"],
                         "cache_hit": cache_hit,
                         "recording_label": snap_rec_label,
                     }
                     self.master_export_df = pd.DataFrame()
-                    self._compute_epoch_bundle_locked(0, self.epoch_len)
+                    self.batch_sheets = {}
+                    self._compute_epoch_bundle_locked(target_seg, self.epoch_len)
                     self._evaluate_artifacts_locked()
                     self._compute_spectral_locked()
 
@@ -1050,6 +1264,9 @@ class PreAwakeningManager:
                 "artifacts": self.last_artifact_payload,
                 "spectral_config": dict(self.spectral_config),
                 "spectral": self.last_spectral_payload,
+                "aperiodic_config": dict(self.aperiodic_config),
+                "trajectory_config": dict(self.trajectory_config),
+                "micro_config": dict(self.micro_config),
                 "topo_config": dict(self.topo_config),
                 "tfr_config": dict(self.tfr_config),
             })
@@ -1095,6 +1312,227 @@ class PreAwakeningManager:
             }
             return self._compute_spectral_locked()
 
+    def get_epoch_waveform(self, ep_idx: int) -> dict[str, Any]:
+        with self._lock:
+            if not self.preprocessed_segments or self.active_segment_idx is None or self.epoch_cache_bundle is None:
+                raise ValueError("Run Signal Pre-Processing first.")
+            bundle = self.epoch_cache_bundle
+            n_ep = int(bundle["n_ep"])
+            ei = int(ep_idx)
+            if ei < 0 or ei >= n_ep:
+                raise ValueError(f"Epoch index {ei} out of range (0..{n_ep - 1}).")
+
+            seg = self.preprocessed_segments[self.active_segment_idx]
+            sf = float(bundle["sfreq"])
+            ep_samps = int(bundle["ep_samps"])
+            s0 = ei * ep_samps
+            s1 = min(int(seg.n_times), (ei + 1) * ep_samps)
+            eeg_picks = list(bundle["eeg_picks"])
+            emg_picks = list(bundle["emg_picks"])
+            picks = eeg_picks + emg_picks
+            if not picks:
+                raise ValueError("No EEG or EMG channels available to inspect.")
+
+            raw_ep_uv = seg.get_data(picks=picks, start=s0, stop=s1) * 1e6
+            n_pts = raw_ep_uv.shape[1]
+            if n_pts > 400:
+                idx_ds = np.linspace(0, n_pts - 1, 400, dtype=int)
+                traces_ds = raw_ep_uv[:, idx_ds]
+            else:
+                traces_ds = raw_ep_uv
+
+            times_sec = np.linspace(0.0, float(bundle["ep_dur"]), traces_ds.shape[1])
+            flat_uv = float(self.artifact_config["flat_uv"])
+            ptp_uv = float(self.artifact_config["ptp_uv"])
+            step_uv_ms = float(self.artifact_config["step_uv_ms"])
+            emg_uv = float(self.artifact_config["emg_uv"])
+            step_scale = 1000.0 / max(1.0, sf)
+
+            eeg_ptp = bundle["eeg_ptp"]
+            eeg_step = bundle["eeg_step"]
+            emg_ptp = bundle["emg_ptp"]
+            n_eeg = len(eeg_picks)
+
+            channels_out: list[dict[str, Any]] = []
+            for p_i, pick in enumerate(picks):
+                ch_name = seg.ch_names[pick]
+                is_emg = p_i >= n_eeg
+                if not is_emg:
+                    ptp_val = float(eeg_ptp[ei, p_i]) * 1e6
+                    step_val = float(eeg_step[ei, p_i]) * 1e6 / step_scale
+                    reasons: list[str] = []
+                    if ptp_val < flat_uv:
+                        reasons.append("Flatline")
+                    if ptp_val > ptp_uv:
+                        reasons.append("Max PTP")
+                    if step_val > step_uv_ms:
+                        reasons.append("Voltage Step")
+                    channels_out.append({
+                        "name": ch_name,
+                        "type": "emg" if is_emg else "eeg",
+                        "ptp_uv": round(ptp_val, 1),
+                        "step_uv_ms": round(step_val, 1),
+                        "flagged": bool(reasons),
+                        "flag_reason": ", ".join(reasons),
+                        "values_uv": np.round(traces_ds[p_i], 2).tolist(),
+                    })
+                else:
+                    emg_i = p_i - n_eeg
+                    ptp_val = float(emg_ptp[ei, emg_i]) * 1e6
+                    flagged = ptp_val > emg_uv
+                    channels_out.append({
+                        "name": ch_name,
+                        "type": "emg",
+                        "ptp_uv": round(ptp_val, 1),
+                        "step_uv_ms": None,
+                        "flagged": bool(flagged),
+                        "flag_reason": "EMG Activity" if flagged else "",
+                        "values_uv": np.round(traces_ds[p_i], 2).tolist(),
+                    })
+
+            ep_meta = None
+            if self.last_artifact_payload and self.last_artifact_payload.get("epochs"):
+                ep_meta = self.last_artifact_payload["epochs"][ei]
+
+            return sanitize_json_value({
+                "status": "ok",
+                "ep_idx": ei,
+                "n_total": n_ep,
+                "ep_dur": float(bundle["ep_dur"]),
+                "times_sec": np.round(times_sec, 4).tolist(),
+                "meta": ep_meta,
+                "channels": channels_out,
+            })
+
+    def set_epoch_override(self, ep_idx: int | None, action: str) -> dict[str, Any]:
+        with self._lock:
+            if not self.preprocessed_segments or self.active_segment_idx is None or self.epoch_cache_bundle is None:
+                raise ValueError("Run Signal Pre-Processing first.")
+            seg_i = int(self.active_segment_idx)
+            n_ep = int(self.epoch_cache_bundle["n_ep"])
+            act = str(action or "auto").strip().lower()
+            cur_map = self.epoch_overrides.setdefault(seg_i, {})
+
+            if act == "reset_all":
+                cur_map.clear()
+            else:
+                if ep_idx is None or int(ep_idx) < 0 or int(ep_idx) >= n_ep:
+                    raise ValueError("Invalid epoch index.")
+                ei = int(ep_idx)
+                if act in ("keep", "reject"):
+                    cur_map[ei] = act
+                elif act == "auto":
+                    cur_map.pop(ei, None)
+                else:
+                    raise ValueError(f"Unsupported override action: {action}")
+
+            art = self._evaluate_artifacts_locked()
+            spec = self._compute_spectral_locked()
+            return sanitize_json_value({
+                "artifacts": art,
+                "spectral": spec,
+            })
+
+    def compute_aperiodic(self, fmin: float = 1.0, fmax: float = 40.0) -> dict[str, Any]:
+        with self._lock:
+            lo = max(0.5, float(fmin))
+            hi = max(lo + 4.0, float(fmax))
+            self.aperiodic_config = {"fmin": lo, "fmax": hi}
+            use_med = "Median" in self.spectral_config["psd_agg"]
+            rec_label = self.current_session["label"] if self.current_session else ""
+            payload, df = compute_aperiodic_decomposition(
+                clean_psd_bundle=self.clean_psd_bundle,
+                use_median=use_med,
+                fmin=lo,
+                fmax=hi,
+                rec_label=rec_label,
+                segment_idx=self.active_segment_idx,
+            )
+            self.aperiodic_df = df
+            return payload
+
+    def compute_trajectory(self, bin_sec: float = 60.0, channels: list[str] | None = None) -> dict[str, Any]:
+        with self._lock:
+            self.trajectory_config["bin_sec"] = float(bin_sec)
+            if channels is not None:
+                self.trajectory_config["channels"] = list(channels)
+            is_rel = "Relative" in self.spectral_config["power_norm"]
+            use_med = "Median" in self.spectral_config["psd_agg"]
+            rec_label = self.current_session["label"] if self.current_session else ""
+            total_dur_min = (
+                float(self.epoch_cache_bundle["total_dur_min"])
+                if self.epoch_cache_bundle
+                else float(self.target_config["window_min"])
+            )
+            win_stages, win_markers = self._get_window_stages_and_markers_locked(
+                self.active_segment_idx, total_dur_min
+            )
+            payload, df = compute_trajectory_data(
+                clean_psd_bundle=self.clean_psd_bundle,
+                selected_bands=self.selected_bands,
+                is_relative=is_rel,
+                use_median=use_med,
+                bin_sec=float(bin_sec),
+                total_dur_min=total_dur_min,
+                win_stages=win_stages,
+                win_markers=win_markers,
+                channels=self.trajectory_config.get("channels", []),
+                rec_label=rec_label,
+                segment_idx=self.active_segment_idx,
+            )
+            self.trajectory_df = df
+            return payload
+
+    def compute_micro(self, sp_fmin: float = 12.0, sp_fmax: float = 15.0) -> dict[str, Any]:
+        with self._lock:
+            self.micro_config = {"sp_fmin": float(sp_fmin), "sp_fmax": float(sp_fmax)}
+            seg = (
+                self.preprocessed_segments[self.active_segment_idx]
+                if (self.active_segment_idx is not None and self.preprocessed_segments)
+                else None
+            )
+            clean_mask = (
+                self.clean_psd_bundle.get("clean_ep_mask")
+                if self.clean_psd_bundle is not None
+                else None
+            )
+            total_dur_min = (
+                float(seg.times[-1]) / 60.0
+                if seg is not None and len(seg.times) > 0
+                else float(self.target_config["window_min"])
+            )
+            win_stages, win_markers = self._get_window_stages_and_markers_locked(
+                self.active_segment_idx, total_dur_min
+            )
+            rec_label = self.current_session["label"] if self.current_session else ""
+            payload, df = compute_micro_architecture(
+                selected_segment=seg,
+                clean_ep_mask=clean_mask,
+                ep_dur=float(self.epoch_len),
+                win_stages=win_stages,
+                win_markers=win_markers,
+                rejected_intervals=self.rejected_intervals,
+                sp_fmin=float(sp_fmin),
+                sp_fmax=float(sp_fmax),
+                rec_label=rec_label,
+                segment_idx=self.active_segment_idx,
+            )
+            self.micro_df = df
+            return payload
+
+    def compute_asymmetry(self) -> dict[str, Any]:
+        with self._lock:
+            use_med = "Median" in self.spectral_config["psd_agg"]
+            rec_label = self.current_session["label"] if self.current_session else ""
+            payload, df = compute_asymmetry_gradients(
+                clean_psd_bundle=self.clean_psd_bundle,
+                use_median=use_med,
+                rec_label=rec_label,
+                segment_idx=self.active_segment_idx,
+            )
+            self.asymmetry_df = df
+            return payload
+
     def get_whole_topomap(self) -> dict[str, Any]:
         with self._lock:
             rec_label = self.current_session["label"] if self.current_session else ""
@@ -1135,6 +1573,7 @@ class PreAwakeningManager:
             is_rel = "Relative" in self.spectral_config["power_norm"]
             use_med = "Median" in self.spectral_config["psd_agg"]
             use_fixed = "Fixed" in str(scale_mode)
+            ov_key = tuple(sorted(self.epoch_overrides.get(self.active_segment_idx or 0, {}).items()))
             # Omit slider_min/compare_stim/pre-post widths so scrubbing reuses precomputed Fixed Scale limits and interpolator.
             precomp_key = (
                 self.active_segment_idx,
@@ -1143,6 +1582,7 @@ class PreAwakeningManager:
                 self.artifact_config["ptp_uv"],
                 self.artifact_config["step_uv_ms"],
                 self.artifact_config["emg_uv"],
+                ov_key,
                 tuple(self.selected_bands),
                 is_rel,
                 use_med,
@@ -1213,37 +1653,78 @@ class PreAwakeningManager:
                 recording_label=rec_label,
             )
 
-    def start_batch_job(self) -> str:
+    BATCH_GROUP_LABELS: dict[str, str] = {
+        "macro": "Whole-Night Macro",
+        "stages": "Pre-Awakening Stages",
+        "bandpower": "Spectral Bandpower",
+        "aperiodic": "Aperiodic 1-f",
+        "trajectory": "Time Trajectory",
+        "micro": "Spindles & SO",
+        "asymmetry": "Asymmetry & Gradients",
+    }
+
+    def start_batch_job(self, groups: list[str] | None = None) -> str:
         with self._lock:
             if not self.preprocessed_segments:
                 raise ValueError("Run Signal Pre-Processing before generating the session summary.")
             if self.summary_df.empty:
                 raise ValueError("No pre-awakening stage metadata available.")
 
-            # Snapshot mutable config/segments under lock so batch PSD computation runs lock-free.
+            valid_groups = list(self.BATCH_GROUP_LABELS.keys())
+            if groups:
+                sel_groups = [g for g in valid_groups if g in set(groups)]
+            else:
+                sel_groups = list(valid_groups)
+            if not sel_groups:
+                raise ValueError("Select at least one metric group to export.")
+            self.batch_groups = sel_groups
+
+            # Snapshot mutable config/segments under lock so batch DSP runs lock-free.
             snap_segments = list(self.preprocessed_segments)
             snap_summary = self.summary_df.copy()
+            snap_stats = self.stats_df.copy()
+            snap_rec_label = self.current_session["label"] if self.current_session else ""
             snap_ep_dur = float(self.epoch_len)
             snap_art = dict(self.artifact_config)
+            snap_overrides = {int(k): dict(v) for k, v in self.epoch_overrides.items()}
             snap_max_f = float(self.preprocess_config.get("h_freq") or 45.0)
             snap_bands = list(self.selected_bands)
             snap_power_norm = self.spectral_config["power_norm"]
             snap_is_rel = "Relative" in snap_power_norm
             snap_use_med = "Median" in self.spectral_config["psd_agg"]
+            snap_ap_cfg = dict(self.aperiodic_config)
+            snap_traj_cfg = dict(self.trajectory_config)
+            snap_micro_cfg = dict(self.micro_config)
+            snap_aw_stage_markers = [
+                self._get_window_stages_and_markers_locked(
+                    aw_i,
+                    float(seg.times[-1]) / 60.0 if len(seg.times) > 0 else float(self.target_config["window_min"]),
+                )
+                for aw_i, seg in enumerate(snap_segments)
+            ]
 
         job_id = self._create_job("batch", "Session Summary Batch Computation")
 
         def _worker() -> None:
             try:
-                batch_rows: list[pd.DataFrame] = []
+                sel_set = set(sel_groups)
+                bp_rows: list[pd.DataFrame] = []
+                ap_rows: list[pd.DataFrame] = []
+                traj_rows: list[pd.DataFrame] = []
+                micro_rows: list[pd.DataFrame] = []
+                asym_rows: list[pd.DataFrame] = []
+
+                need_psd = bool(sel_set & {"bandpower", "aperiodic", "trajectory", "asymmetry"})
+                need_micro = "micro" in sel_set
                 total = max(1, len(snap_segments))
+
                 for aw_i, seg in enumerate(snap_segments):
                     self._update_job(
                         job_id,
                         pct=int(5 + 88.0 * (aw_i / total)),
-                        subtitle=f"Computing clean Welch PSD for Awakening {aw_i + 1} of {len(snap_segments)}...",
+                        subtitle=f"Computing clean metrics for Awakening {aw_i + 1} of {len(snap_segments)}...",
                     )
-                    eeg_ep_b, eeg_ptp_b, eeg_step_b, emg_ptp_b, eeg_p, _emg_p, ep_samps = extract_epoch_metrics(
+                    eeg_ep_b, eeg_ptp_b, eeg_step_b, emg_ptp_b, eeg_p, emg_p, ep_samps = extract_epoch_metrics(
                         seg, snap_ep_dur
                     )
                     sf = float(seg.info["sfreq"])
@@ -1251,63 +1732,146 @@ class PreAwakeningManager:
                     if n_total == 0 or len(eeg_p) == 0:
                         continue
 
-                    valid_b, _, _, _, _, _ = evaluate_artifact_masks(
-                        eeg_ptp_b,
-                        eeg_step_b,
-                        emg_ptp_b,
-                        sf,
-                        snap_art["flat_uv"],
-                        snap_art["ptp_uv"],
-                        snap_art["step_uv_ms"],
-                        snap_art["emg_uv"],
+                    eeg_names_b = [seg.ch_names[p] for p in eeg_p]
+                    emg_names_b = [seg.ch_names[p] for p in emg_p]
+                    total_dur_min_b = float(seg.times[-1]) / 60.0 if len(seg.times) > 0 else 0.0
+                    ep_res_b = compute_epoch_details(
+                        eeg_ptp=eeg_ptp_b,
+                        eeg_step=eeg_step_b,
+                        emg_ptp=emg_ptp_b,
+                        eeg_names=eeg_names_b,
+                        emg_names=emg_names_b,
+                        sfreq=sf,
+                        flat_uv=snap_art["flat_uv"],
+                        ptp_uv=snap_art["ptp_uv"],
+                        step_uv_ms=snap_art["step_uv_ms"],
+                        emg_uv=snap_art["emg_uv"],
+                        ep_dur=snap_ep_dur,
+                        total_dur_min=total_dur_min_b,
+                        overrides=snap_overrides.get(aw_i, {}),
                     )
+                    valid_b = ep_res_b["valid_idx"]
+                    rej_mask_b = ep_res_b["rej_mask"]
                     n_clean = int(len(valid_b))
                     if n_clean == 0:
                         continue
 
-                    w_samps = min(int(round(4.0 * sf)), ep_samps)
-                    ov_samps = int(w_samps * 0.50) if w_samps < ep_samps else 0
-                    freqs_b, psd_v2_b = compute_welch_psd_mt(
-                        eeg_ep_b[valid_b],
-                        sf,
-                        nperseg=w_samps,
-                        noverlap=ov_samps,
-                        fmin=0.5,
-                        fmax=min(45.0, snap_max_f),
-                    )
-                    psd_uv_b = psd_v2_b * 1e12
-                    psd_agg_b = np.median(psd_uv_b, axis=0) if snap_use_med else psd_uv_b.mean(axis=0)
+                    win_st_b, win_mk_b = snap_aw_stage_markers[aw_i]
 
-                    eeg_names_b = [seg.ch_names[p] for p in eeg_p]
-                    bp_b = yasa.bandpower_from_psd(
-                        psd_agg_b,
-                        freqs_b,
-                        ch_names=eeg_names_b,
-                        bands=snap_bands,
-                        relative=snap_is_rel,
-                    )
-                    if snap_is_rel:
-                        b_cols = [b[2] for b in snap_bands]
-                        bp_b[b_cols] = bp_b[b_cols] * 100.0
+                    if need_psd:
+                        w_samps = min(int(round(4.0 * sf)), ep_samps)
+                        ov_samps = int(w_samps * 0.50) if w_samps < ep_samps else 0
+                        freqs_b, psd_v2_b = compute_welch_psd_mt(
+                            eeg_ep_b[valid_b],
+                            sf,
+                            nperseg=w_samps,
+                            noverlap=ov_samps,
+                            fmin=0.5,
+                            fmax=min(45.0, snap_max_f),
+                        )
+                        psd_uv_b = psd_v2_b * 1e12
+                        psd_bundle_b = {
+                            "psd_uv": psd_uv_b,
+                            "freqs": freqs_b,
+                            "ch_names": eeg_names_b,
+                            "ep_start_sec": valid_b.astype(np.float64) * snap_ep_dur,
+                            "ep_dur": snap_ep_dur,
+                            "n_clean": n_clean,
+                        }
 
-                    if "Chan" in bp_b.columns:
-                        df_aw = bp_b.rename(columns={"Chan": "Channel"}).round(4)
-                    else:
-                        bp_b.index.name = "Channel"
-                        df_aw = bp_b.reset_index().round(4)
+                        if "bandpower" in sel_set:
+                            psd_agg_b = np.median(psd_uv_b, axis=0) if snap_use_med else psd_uv_b.mean(axis=0)
+                            bp_b = yasa.bandpower_from_psd(
+                                psd_agg_b,
+                                freqs_b,
+                                ch_names=eeg_names_b,
+                                bands=snap_bands,
+                                relative=snap_is_rel,
+                            )
+                            if snap_is_rel:
+                                b_cols = [b[2] for b in snap_bands]
+                                bp_b[b_cols] = bp_b[b_cols] * 100.0
+                            if "Chan" in bp_b.columns:
+                                df_aw = bp_b.rename(columns={"Chan": "Channel"}).round(4)
+                            else:
+                                bp_b.index.name = "Channel"
+                                df_aw = bp_b.reset_index().round(4)
+                            ret_pct = round(100.0 * n_clean / max(1, n_total), 1)
+                            df_aw.insert(0, "Aggregation", "Median" if snap_use_med else "Mean")
+                            df_aw.insert(0, "Metric", snap_power_norm)
+                            df_aw.insert(0, "Retention_Pct", ret_pct)
+                            df_aw.insert(0, "Total_Epochs", n_total)
+                            df_aw.insert(0, "Clean_Epochs", n_clean)
+                            df_aw.insert(0, "Epoch_Length_s", snap_ep_dur)
+                            df_aw.insert(0, "Awakening", aw_i + 1)
+                            bp_rows.append(df_aw)
 
-                    ret_pct = round(100.0 * n_clean / max(1, n_total), 1)
-                    df_aw.insert(0, "Aggregation", "Median" if snap_use_med else "Mean")
-                    df_aw.insert(0, "Metric", snap_power_norm)
-                    df_aw.insert(0, "Retention_Pct", ret_pct)
-                    df_aw.insert(0, "Total_Epochs", n_total)
-                    df_aw.insert(0, "Clean_Epochs", n_clean)
-                    df_aw.insert(0, "Epoch_Length_s", snap_ep_dur)
-                    df_aw.insert(0, "Awakening", aw_i + 1)
-                    batch_rows.append(df_aw)
+                        if "aperiodic" in sel_set:
+                            _, ap_df_b = compute_aperiodic_decomposition(
+                                clean_psd_bundle=psd_bundle_b,
+                                use_median=snap_use_med,
+                                fmin=snap_ap_cfg["fmin"],
+                                fmax=snap_ap_cfg["fmax"],
+                                rec_label=snap_rec_label,
+                                segment_idx=aw_i,
+                            )
+                            if not ap_df_b.empty:
+                                ap_rows.append(ap_df_b)
 
-                if batch_rows:
-                    all_bp_df = pd.concat(batch_rows, ignore_index=True)
+                        if "trajectory" in sel_set:
+                            _, traj_df_b = compute_trajectory_data(
+                                clean_psd_bundle=psd_bundle_b,
+                                selected_bands=snap_bands,
+                                is_relative=snap_is_rel,
+                                use_median=snap_use_med,
+                                bin_sec=float(snap_traj_cfg.get("bin_sec", 60.0)),
+                                total_dur_min=total_dur_min_b,
+                                win_stages=win_st_b,
+                                win_markers=win_mk_b,
+                                channels=snap_traj_cfg.get("channels", []),
+                                rec_label=snap_rec_label,
+                                segment_idx=aw_i,
+                            )
+                            if not traj_df_b.empty:
+                                traj_rows.append(traj_df_b)
+
+                        if "asymmetry" in sel_set:
+                            _, asym_df_b = compute_asymmetry_gradients(
+                                clean_psd_bundle=psd_bundle_b,
+                                use_median=snap_use_med,
+                                rec_label=snap_rec_label,
+                                segment_idx=aw_i,
+                            )
+                            if not asym_df_b.empty:
+                                asym_rows.append(asym_df_b)
+
+                    if need_micro:
+                        rej_iv_b = [
+                            (((int(ri) * snap_ep_dur) / 60.0) - total_dur_min_b, (((int(ri) + 1) * snap_ep_dur) / 60.0) - total_dur_min_b)
+                            for ri in np.flatnonzero(rej_mask_b)
+                        ]
+                        _, micro_df_b = compute_micro_architecture(
+                            selected_segment=seg,
+                            clean_ep_mask=~rej_mask_b,
+                            ep_dur=snap_ep_dur,
+                            win_stages=win_st_b,
+                            win_markers=win_mk_b,
+                            rejected_intervals=rej_iv_b,
+                            sp_fmin=float(snap_micro_cfg.get("sp_fmin", 12.0)),
+                            sp_fmax=float(snap_micro_cfg.get("sp_fmax", 15.0)),
+                            rec_label=snap_rec_label,
+                            segment_idx=aw_i,
+                        )
+                        if not micro_df_b.empty:
+                            micro_rows.append(micro_df_b)
+
+                sheets_out: dict[str, pd.DataFrame] = {}
+                if "macro" in sel_set and not snap_stats.empty:
+                    sheets_out["macro"] = snap_stats
+                if "stages" in sel_set and not snap_summary.empty:
+                    sheets_out["stages"] = snap_summary
+                if "bandpower" in sel_set and bp_rows:
+                    all_bp_df = pd.concat(bp_rows, ignore_index=True)
                     meta_cols = [
                         "Recording",
                         "Awakening",
@@ -1318,14 +1882,25 @@ class PreAwakeningManager:
                         "Event Type",
                         "Event Latency (MM:SS)",
                     ]
-                    master_df = pd.merge(snap_summary[meta_cols], all_bp_df, on="Awakening", how="inner")
-                else:
-                    master_df = pd.DataFrame()
+                    sheets_out["bandpower"] = pd.merge(snap_summary[meta_cols], all_bp_df, on="Awakening", how="inner")
+                if "aperiodic" in sel_set and ap_rows:
+                    sheets_out["aperiodic"] = pd.concat(ap_rows, ignore_index=True)
+                if "trajectory" in sel_set and traj_rows:
+                    sheets_out["trajectory"] = pd.concat(traj_rows, ignore_index=True)
+                if "micro" in sel_set and micro_rows:
+                    sheets_out["micro"] = pd.concat(micro_rows, ignore_index=True)
+                if "asymmetry" in sel_set and asym_rows:
+                    sheets_out["asymmetry"] = pd.concat(asym_rows, ignore_index=True)
+
+                primary_df = sheets_out.get("bandpower")
+                if primary_df is None:
+                    primary_df = next((df for df in sheets_out.values() if not df.empty), pd.DataFrame())
 
                 with self._lock:
-                    self.master_export_df = master_df
+                    self.batch_sheets = sheets_out
+                    self.master_export_df = primary_df
 
-                self._update_job(job_id, pct=100, status="done", subtitle="Session summary table ready.")
+                self._update_job(job_id, pct=100, status="done", subtitle="Modular export tables ready.")
             except Exception as exc:
                 self._update_job(job_id, status="error", error=str(exc), subtitle=f"Failed: {exc}")
 
@@ -1336,23 +1911,52 @@ class PreAwakeningManager:
         with self._lock:
             rec_label = self.current_session["label"] if self.current_session else "Recording"
             safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", Path(rec_label).stem) or "Recording"
-            default_fname = f"{safe_stem}_PreAwakening_Summary.csv"
             default_dir = _default_start_dir()
-            if self.master_export_df.empty:
+            non_empty = [(k, df) for k, df in self.batch_sheets.items() if df is not None and not df.empty]
+            if not non_empty and not self.master_export_df.empty:
+                non_empty = [("bandpower", self.master_export_df)]
+
+            default_ext = "xlsx" if len(non_empty) > 1 else "csv"
+            default_fname = f"{safe_stem}_PreAwakening_Summary.{default_ext}"
+
+            if not non_empty:
                 return sanitize_json_value({
                     "status": "empty",
-                    "message": "No clean epochs retained across awakenings for batch export.",
+                    "message": "No clean epochs or rows retained for the selected export groups.",
                     "n_awakenings": 0,
                     "n_rows": 0,
+                    "sheets": [],
                     "table": {"columns": [], "rows": []},
                     "default_dir": default_dir,
                     "default_filename": default_fname,
                 })
+
+            sheets_meta = [
+                {
+                    "key": k,
+                    "label": self.BATCH_GROUP_LABELS.get(k, k),
+                    "n_rows": int(len(df)),
+                    "table": df_to_records(df),
+                }
+                for k, df in non_empty
+            ]
+            primary_df = non_empty[0][1]
+            for k, df in non_empty:
+                if k == "bandpower":
+                    primary_df = df
+                    break
+            n_aw = (
+                int(primary_df["Awakening"].nunique())
+                if "Awakening" in primary_df.columns
+                else int(len(self.awakenings))
+            )
+            total_rows = sum(int(len(df)) for _, df in non_empty)
             return sanitize_json_value({
                 "status": "ok",
-                "n_awakenings": int(self.master_export_df["Awakening"].nunique()),
-                "n_rows": int(len(self.master_export_df)),
-                "table": df_to_records(self.master_export_df),
+                "n_awakenings": n_aw,
+                "n_rows": int(total_rows),
+                "sheets": sheets_meta,
+                "table": df_to_records(primary_df),
                 "default_dir": default_dir,
                 "default_filename": default_fname,
             })
@@ -1360,14 +1964,30 @@ class PreAwakeningManager:
     def _get_export_df_locked(self, table_name: str) -> tuple[pd.DataFrame, str]:
         rec_label = self.current_session["label"] if self.current_session else "Recording"
         safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", Path(rec_label).stem) or "Recording"
+        aw_num = (self.active_segment_idx + 1) if self.active_segment_idx is not None else 1
         key = str(table_name or "master").strip().lower()
         if key == "stages":
             return self.summary_df, f"{safe_stem}_PreAwakening_Stages.csv"
         if key == "stats":
             return self.stats_df, f"{safe_stem}_Sleep_Statistics.csv"
         if key == "bandpower":
-            aw_num = (self.active_segment_idx + 1) if self.active_segment_idx is not None else 1
             return self.bp_df, f"{safe_stem}_Awakening{aw_num}_Bandpower.csv"
+        if key == "aperiodic":
+            if self.aperiodic_df.empty and self.clean_psd_bundle is not None:
+                self.compute_aperiodic(self.aperiodic_config["fmin"], self.aperiodic_config["fmax"])
+            return self.aperiodic_df, f"{safe_stem}_Awakening{aw_num}_Aperiodic_1f.csv"
+        if key == "trajectory":
+            if self.trajectory_df.empty and self.clean_psd_bundle is not None:
+                self.compute_trajectory(self.trajectory_config["bin_sec"], self.trajectory_config.get("channels"))
+            return self.trajectory_df, f"{safe_stem}_Awakening{aw_num}_Trajectory.csv"
+        if key == "micro":
+            if self.micro_df.empty and self.clean_psd_bundle is not None:
+                self.compute_micro(self.micro_config["sp_fmin"], self.micro_config["sp_fmax"])
+            return self.micro_df, f"{safe_stem}_Awakening{aw_num}_Spindles_SO.csv"
+        if key == "asymmetry":
+            if self.asymmetry_df.empty and self.clean_psd_bundle is not None:
+                self.compute_asymmetry()
+            return self.asymmetry_df, f"{safe_stem}_Awakening{aw_num}_Asymmetry.csv"
         if key == "master":
             return self.master_export_df, f"{safe_stem}_PreAwakening_Summary.csv"
         raise ValueError(f"Unknown export table: {table_name}")
@@ -1378,6 +1998,7 @@ class PreAwakeningManager:
         fmt: str = "csv",
         save_dir: str | None = None,
         filename: str | None = None,
+        groups: list[str] | None = None,
     ) -> tuple[bytes, str, str] | dict[str, Any]:
         fmt_norm = "xlsx" if str(fmt or "csv").strip().lower() == "xlsx" else "csv"
         ext = f".{fmt_norm}"
@@ -1386,20 +2007,1214 @@ class PreAwakeningManager:
             if fmt_norm == "xlsx"
             else "text/csv; charset=utf-8"
         )
+        key = str(table_name or "master").strip().lower()
         with self._lock:
-            df, default_fname = self._get_export_df_locked(table_name)
-            if df is None or df.empty:
-                raise ValueError(f"No rows available to export for '{table_name}'.")
-            if fmt_norm == "xlsx":
-                raw_bytes = build_xlsx_bytes(df, sheet_name=str(table_name or "Onera"))
-            else:
-                raw_bytes = df.to_csv(index=False).encode("utf-8-sig")
+            rec_label = self.current_session["label"] if self.current_session else "Recording"
+            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", Path(rec_label).stem) or "Recording"
 
-            base_default = str(Path(default_fname).with_suffix(ext))
+            if key == "master":
+                sel_set = set(groups) if groups else None
+                sheets_items = [
+                    (k, self.BATCH_GROUP_LABELS.get(k, k), df)
+                    for k, df in self.batch_sheets.items()
+                    if df is not None and not df.empty and (sel_set is None or k in sel_set)
+                ]
+                if not sheets_items and not self.master_export_df.empty:
+                    sheets_items = [("bandpower", "Spectral Bandpower", self.master_export_df)]
+                if not sheets_items:
+                    raise ValueError("No rows available to export for the selected metric groups.")
+
+                base_default = f"{safe_stem}_PreAwakening_Summary{ext}"
+                if fmt_norm == "xlsx":
+                    raw_bytes = build_multisheet_xlsx_bytes([(lbl, df) for _, lbl, df in sheets_items])
+                elif len(sheets_items) == 1:
+                    raw_bytes = sheets_items[0][2].to_csv(index=False).encode("utf-8-sig")
+                else:
+                    ext = ".zip"
+                    media_type = "application/zip"
+                    base_default = f"{safe_stem}_PreAwakening_Summary.zip"
+                    zbuf = io.BytesIO()
+                    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                        for _, lbl, df in sheets_items:
+                            safe_lbl = re.sub(r"[^A-Za-z0-9._\-]+", "_", lbl)
+                            zf.writestr(
+                                f"{safe_stem}_{safe_lbl}.csv",
+                                df.to_csv(index=False).encode("utf-8-sig"),
+                            )
+                    raw_bytes = zbuf.getvalue()
+                n_rows = sum(int(len(df)) for _, _, df in sheets_items)
+            else:
+                df, default_fname = self._get_export_df_locked(table_name)
+                if df is None or df.empty:
+                    raise ValueError(f"No rows available to export for '{table_name}'.")
+                if fmt_norm == "xlsx":
+                    raw_bytes = build_xlsx_bytes(df, sheet_name=str(table_name or "Onera"))
+                else:
+                    raw_bytes = df.to_csv(index=False).encode("utf-8-sig")
+                base_default = str(Path(default_fname).with_suffix(ext))
+                n_rows = int(len(df))
+
             clean_name = Path(str(filename or base_default).strip() or base_default).name
             stem = Path(clean_name).stem or Path(base_default).stem
             clean_name = f"{stem}{ext}"
-            n_rows = int(len(df))
+
+        if save_dir is not None:
+            out_dir = _normalize_user_path(save_dir, fallback=".")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            target_path = out_dir / clean_name
+            target_path.write_bytes(raw_bytes)
+            return {
+                "target_path": str(target_path),
+                "filename": clean_name,
+                "n_rows": n_rows,
+            }
+        return raw_bytes, clean_name, media_type
+
+    # ================================================================== #
+    # MULTI-SUBJECT BATCH STUDY MODE & DRILL-DOWN OVERRIDES              #
+    # ================================================================== #
+    STUDY_SHEET_LABELS: dict[str, str] = {
+        "qc": "QC & Overrides Summary",
+        "macro": "Whole-Night Macro",
+        "stages": "Pre-Awakening Stages",
+        "bandpower": "Spectral Bandpower",
+        "aperiodic": "Aperiodic 1-f",
+        "trajectory": "Time Trajectory",
+        "micro": "Spindles & SO",
+        "asymmetry": "Asymmetry & Gradients",
+    }
+
+    def _snapshot_current_global_locked(self) -> dict[str, Any]:
+        return copy.deepcopy({
+            "target_config": dict(self.target_config),
+            "preprocess_config": dict(self.preprocess_config),
+            "artifact_config": dict(self.artifact_config),
+            "epoch_len": float(self.epoch_len),
+            "spectral_config": dict(self.spectral_config),
+            "aperiodic_config": dict(self.aperiodic_config),
+            "trajectory_config": dict(self.trajectory_config),
+            "micro_config": dict(self.micro_config),
+            "fs": float(self.fs),
+        })
+
+    def _restore_global_snapshot_locked(self, snap: dict[str, Any] | None) -> None:
+        if not snap:
+            return
+        self.target_config = copy.deepcopy(snap["target_config"])
+        self.preprocess_config = copy.deepcopy(snap["preprocess_config"])
+        self.artifact_config = copy.deepcopy(snap["artifact_config"])
+        self.epoch_len = float(snap["epoch_len"])
+        self.spectral_config = copy.deepcopy(snap["spectral_config"])
+        self.aperiodic_config = copy.deepcopy(snap["aperiodic_config"])
+        self.trajectory_config = copy.deepcopy(snap["trajectory_config"])
+        self.micro_config = copy.deepcopy(snap["micro_config"])
+        self.fs = float(snap["fs"])
+
+    @staticmethod
+    def _build_override_audit_str(global_cfg: dict[str, Any], rec_ov: dict[str, Any] | None) -> str:
+        if not rec_ov:
+            return ""
+        parts: list[str] = []
+        g_prep = global_cfg.get("preprocess_config", {})
+        g_art = global_cfg.get("artifact_config", {})
+        g_tgt = global_cfg.get("target_config", {})
+        g_ep = float(global_cfg.get("epoch_len", 4.0))
+
+        if "bad_channels" in rec_ov and list(rec_ov["bad_channels"]) != list(g_prep.get("bad_channels", [])):
+            b = rec_ov["bad_channels"]
+            parts.append(f"Excluded: {', '.join(b) if b else 'None'}")
+        if "interp_channels" in rec_ov and list(rec_ov["interp_channels"]) != list(g_prep.get("interp_channels", [])):
+            ic = rec_ov["interp_channels"]
+            parts.append(f"Interpolated: {', '.join(ic) if ic else 'None'}")
+        if "ref_channels" in rec_ov and list(rec_ov["ref_channels"]) != list(g_prep.get("ref_channels", [])):
+            rc = rec_ov["ref_channels"]
+            parts.append(f"Ref: {', '.join(rc) if rc else 'Native'}")
+        if (
+            ("l_freq" in rec_ov and abs(float(rec_ov["l_freq"]) - float(g_prep.get("l_freq", 0.3))) > 1e-6)
+            or ("h_freq" in rec_ov and abs(float(rec_ov["h_freq"]) - float(g_prep.get("h_freq", 45.0))) > 1e-6)
+        ):
+            lf = rec_ov.get("l_freq", g_prep.get("l_freq", 0.3))
+            hf = rec_ov.get("h_freq", g_prep.get("h_freq", 45.0))
+            parts.append(f"Filters: {lf:g}–{hf:g} Hz")
+        if "notch_freq" in rec_ov and abs(float(rec_ov["notch_freq"]) - float(g_prep.get("notch_freq", 50.0))) > 1e-6:
+            nf = float(rec_ov["notch_freq"])
+            parts.append(f"Notch: {nf:g} Hz" if nf > 0 else "Notch: Off")
+
+        if "snap_to_wake" in rec_ov and bool(rec_ov["snap_to_wake"]) != bool(g_tgt.get("snap_to_wake", False)):
+            if rec_ov["snap_to_wake"]:
+                tol = rec_ov.get("snap_wake_tol_sec", g_tgt.get("snap_wake_tol_sec", 60.0))
+                parts.append(f"Wake-aligned (±{tol:g}s)")
+            else:
+                parts.append("Wake-align: Off")
+        if "window_min" in rec_ov and abs(float(rec_ov["window_min"]) - float(g_tgt.get("window_min", 10.0))) > 1e-6:
+            parts.append(f"Window: {float(rec_ov['window_min']):g}m")
+        if "awake_marker" in rec_ov and rec_ov["awake_marker"] != g_tgt.get("awake_marker"):
+            parts.append(f"Marker: {rec_ov['awake_marker']}")
+
+        if "epoch_len" in rec_ov and abs(float(rec_ov["epoch_len"]) - g_ep) > 1e-6:
+            parts.append(f"Epoch: {float(rec_ov['epoch_len']):g}s")
+        if "emg_uv" in rec_ov and abs(float(rec_ov["emg_uv"]) - float(g_art.get("emg_uv", 100.0))) > 1e-6:
+            parts.append(f"EMG PTP: {float(rec_ov['emg_uv']):g} µV")
+        if "ptp_uv" in rec_ov and abs(float(rec_ov["ptp_uv"]) - float(g_art.get("ptp_uv", 400.0))) > 1e-6:
+            parts.append(f"Max PTP: {float(rec_ov['ptp_uv']):g} µV")
+        if "step_uv_ms" in rec_ov and abs(float(rec_ov["step_uv_ms"]) - float(g_art.get("step_uv_ms", 50.0))) > 1e-6:
+            parts.append(f"Max Step: {float(rec_ov['step_uv_ms']):g} µV/ms")
+        if "flat_uv" in rec_ov and abs(float(rec_ov["flat_uv"]) - float(g_art.get("flat_uv", 0.5))) > 1e-6:
+            parts.append(f"Flatline: {float(rec_ov['flat_uv']):g} µV")
+
+        ep_ov = rec_ov.get("epoch_overrides") or {}
+        if ep_ov:
+            n_k = sum(1 for aw_map in ep_ov.values() for act in aw_map.values() if act == "keep")
+            n_r = sum(1 for aw_map in ep_ov.values() for act in aw_map.values() if act == "reject")
+            if n_k or n_r:
+                parts.append(f"Manual epochs: +{n_k}/-{n_r}")
+
+        return "; ".join(parts)
+
+    def get_study_catalog(self) -> dict[str, Any]:
+        with self._lock:
+            snap = self.study_global_snapshot or self._snapshot_current_global_locked()
+            awake_marker = str(snap["target_config"].get("awake_marker") or "Start_DreamReport")
+            catalog_items = list(self.recording_catalog.items())
+            overrides_copy = copy.deepcopy(self.study_overrides)
+            selected_set = set(self.study_selected_keys) if self.study_selected_keys else None
+            scanned = self.scanned
+            data_dir = self.data_dir
+            markers_dir = self.markers_dir
+            qc_cfg = dict(self.study_qc_config)
+            has_results = bool(self.study_results)
+
+        rows: list[dict[str, Any]] = []
+        for rec_key, sess in catalog_items:
+            label = str(sess.get("label") or rec_key)
+            participant, night = parse_participant_and_night(rec_key, label)
+            raw_path = sess.get("raw_path") or sess.get("vhdr_path")
+            has_raw = bool(raw_path is not None and Path(raw_path).is_file())
+            raw_name = Path(raw_path).name if raw_path is not None else None
+            ov = overrides_copy.get(rec_key) or {}
+            eff_marker = str(ov.get("awake_marker") or awake_marker)
+            n_aw = 0
+            try:
+                mp = sess.get("marker_path")
+                det_fs = detect_marker_fs(mp) or detect_raw_fs(raw_path) or float(snap.get("fs", 500.0))
+                df_m = read_session_markers(
+                    Path(mp) if mp is not None else None,
+                    raw_path=Path(raw_path) if raw_path is not None else None,
+                    fs=float(det_fs),
+                )
+                if not df_m.empty and "Description" in df_m.columns:
+                    n_aw = int((df_m["Description"] == eff_marker).sum())
+            except Exception:
+                n_aw = 0
+
+            audit = self._build_override_audit_str(snap, ov)
+            rows.append({
+                "recording_key": rec_key,
+                "label": label,
+                "participant": participant,
+                "night": night,
+                "has_raw": has_raw,
+                "raw_name": raw_name,
+                "n_awakenings": n_aw,
+                "checked": True if selected_set is None else (rec_key in selected_set),
+                "has_overrides": bool(audit),
+                "overrides_applied": audit,
+            })
+
+        t_cfg = snap["target_config"]
+        p_cfg = snap["preprocess_config"]
+        a_cfg = snap["artifact_config"]
+        global_summary = {
+            "awake_marker": t_cfg.get("awake_marker", "Start_DreamReport"),
+            "window_min": t_cfg.get("window_min", 10.0),
+            "snap_to_wake": bool(t_cfg.get("snap_to_wake", False)),
+            "ref_channels": list(p_cfg.get("ref_channels", [])),
+            "bad_channels": list(p_cfg.get("bad_channels", [])),
+            "interp_channels": list(p_cfg.get("interp_channels", [])),
+            "l_freq": p_cfg.get("l_freq", 0.3),
+            "h_freq": p_cfg.get("h_freq", 45.0),
+            "notch_freq": p_cfg.get("notch_freq", 50.0),
+            "epoch_len": snap.get("epoch_len", 4.0),
+            "artifact_config": dict(a_cfg),
+            "band_preset": snap["spectral_config"].get("band_preset"),
+            "power_norm": snap["spectral_config"].get("power_norm"),
+            "psd_agg": snap["spectral_config"].get("psd_agg"),
+        }
+
+        return sanitize_json_value({
+            "scanned": scanned,
+            "data_dir": data_dir,
+            "markers_dir": markers_dir,
+            "n_recordings": len(rows),
+            "recordings": rows,
+            "global_summary": global_summary,
+            "qc_config": qc_cfg,
+            "has_results": has_results,
+        })
+
+    def _process_single_study_recording(
+        self,
+        rec_key: str,
+        sess: dict[str, Any],
+        global_cfg: dict[str, Any],
+        rec_override: dict[str, Any] | None,
+        qc_cfg: dict[str, Any],
+        preloaded_segments: list[mne.io.BaseRaw] | None = None,
+    ) -> dict[str, Any]:
+        """Run full pipeline + all 8 sheet tables for one recording with explicit error & QC handling."""
+        label = str(sess.get("label") or rec_key)
+        participant, night = parse_participant_and_night(rec_key, label)
+        ov = rec_override or {}
+        audit_str = self._build_override_audit_str(global_cfg, ov)
+        min_clean_pct = float(qc_cfg.get("min_clean_pct", 20.0))
+        min_clean_epochs = int(qc_cfg.get("min_clean_epochs", 3))
+
+        def _error_result(err_msg: str) -> dict[str, Any]:
+            qc_df = pd.DataFrame([{
+                "Participant": participant,
+                "Night_Condition": night,
+                "Recording": label,
+                "Awakening": 0,
+                "Last_Stage": "—",
+                "Clean_Epochs": 0,
+                "Total_Epochs": 0,
+                "Clean_Pct": 0.0,
+                "QC_Flag": "Error",
+                "Reason": err_msg,
+                "Overrides_Applied": audit_str or "None",
+            }])
+            return {
+                "recording_key": rec_key,
+                "label": label,
+                "participant": participant,
+                "night": night,
+                "status": "error",
+                "error_msg": err_msg,
+                "tst_min": None,
+                "se_pct": None,
+                "overall_clean_pct": 0.0,
+                "n_awakenings": 0,
+                "n_flagged": 1,
+                "awakenings_qc": [],
+                "has_overrides": bool(audit_str),
+                "overrides_applied": audit_str,
+                "dfs": {"qc": qc_df},
+            }
+
+        try:
+            raw_path = sess.get("raw_path") or sess.get("vhdr_path")
+            if raw_path is None or not Path(raw_path).is_file():
+                return _error_result("Missing paired raw EEG file.")
+
+            marker_path = sess.get("marker_path")
+            raw_hdr = read_raw_eeg(raw_path, preload=False)
+            raw_sfreq = float(raw_hdr.info["sfreq"])
+            raw_max_time = float(raw_hdr.times[-1])
+            det_fs = detect_marker_fs(marker_path) or detect_raw_fs(raw_path, raw_hdr=raw_hdr)
+            eff_fs = float(ov.get("fs") or det_fs or global_cfg.get("fs", 500.0))
+
+            g_tgt = global_cfg["target_config"]
+            awake_marker = str(ov.get("awake_marker", g_tgt["awake_marker"]))
+            window_min = float(ov.get("window_min", g_tgt["window_min"]))
+            event_markers = list(ov.get("event_markers", g_tgt.get("event_markers", [])))
+            snap_to_wake = bool(ov.get("snap_to_wake", g_tgt.get("snap_to_wake", False)))
+            snap_tol = float(ov.get("snap_wake_tol_sec", g_tgt.get("snap_wake_tol_sec", 60.0)))
+
+            df_markers, df_stages, awakenings, summary_df = analyze_sleep_stages(
+                marker_path=marker_path,
+                rec_label=label,
+                fs=eff_fs,
+                awake_marker=awake_marker,
+                window_min=window_min,
+                event_markers=event_markers,
+                snap_to_wake=snap_to_wake,
+                snap_wake_tol_sec=snap_tol,
+                raw_path=raw_path,
+                raw_hdr=raw_hdr,
+            )
+
+            m_dt = raw_hdr.info.get("meas_date")
+            meas_dt = m_dt if isinstance(m_dt, datetime.datetime) else None
+            _, stats_df = compute_whole_night_hypnogram_payload(
+                df_markers=df_markers,
+                df_stages=df_stages,
+                current_recording_label=label,
+                fs=eff_fs,
+                window_min=window_min,
+                awake_marker=awake_marker,
+                selected_hypno_markers=[],
+                raw_vmrk_path=sess.get("vmrk_path"),
+                marker_path=marker_path,
+                awakenings=awakenings,
+                snap_to_wake=snap_to_wake,
+                meas_date=meas_dt,
+            )
+
+            tst_min = None
+            se_pct = None
+            if not stats_df.empty:
+                if "TST" in stats_df.columns and pd.notna(stats_df.iloc[0]["TST"]):
+                    tst_min = round(float(stats_df.iloc[0]["TST"]), 1)
+                if "SE" in stats_df.columns and pd.notna(stats_df.iloc[0]["SE"]):
+                    se_pct = round(float(stats_df.iloc[0]["SE"]), 1)
+
+            if awakenings.empty:
+                return _error_result(f"No '{awake_marker}' awakenings found.")
+
+            g_prep = global_cfg["preprocess_config"]
+            l_freq = float(ov.get("l_freq", g_prep.get("l_freq", 0.3)))
+            h_freq = float(ov.get("h_freq", g_prep.get("h_freq", 45.0)))
+            notch_freq = float(ov.get("notch_freq", g_prep.get("notch_freq", 50.0)))
+
+            if preloaded_segments is not None and len(preloaded_segments) == len(awakenings):
+                segments = list(preloaded_segments)
+            else:
+                bad_chs = set(ov.get("bad_channels", g_prep.get("bad_channels", [])))
+                keep_idx = [i for i, ch in enumerate(raw_hdr.ch_names) if ch not in bad_chs]
+                keep_names = [raw_hdr.ch_names[i] for i in keep_idx]
+                if not keep_names:
+                    return _error_result("All channels were excluded.")
+
+                interp_req = [
+                    ch for ch in ov.get("interp_channels", g_prep.get("interp_channels", []))
+                    if ch in keep_names
+                ]
+                interp_set = set(interp_req)
+                raw_refs = list(ov.get("ref_channels", g_prep.get("ref_channels", [])))
+                ref_channels = [ch for ch in raw_refs if ch in keep_names and ch not in interp_set]
+                if raw_refs and not ref_channels:
+                    ref_channels = [
+                        ch for ch in DEFAULT_REF_CANDIDATES
+                        if ch in keep_names and ch not in interp_set
+                    ][:2]
+                final_types = classify_sleep_channels(keep_names, ref_chs=ref_channels)
+                info_clean = mne.create_info(
+                    keep_names,
+                    raw_sfreq,
+                    ch_types=[final_types[c] for c in keep_names],
+                )
+                info_clean.set_montage("standard_1020", match_case=False, on_missing="ignore", verbose="ERROR")
+
+                valid_interp: list[str] = []
+                if interp_req:
+                    good_pos_cnt = 0
+                    ch_pos_ok: dict[str, bool] = {}
+                    for ci_idx, ch_nm in enumerate(keep_names):
+                        loc = info_clean["chs"][ci_idx]["loc"]
+                        ok = loc is not None and np.all(np.isfinite(loc[:3])) and bool(np.any(loc[:3] != 0))
+                        ch_pos_ok[ch_nm] = ok
+                        if final_types[ch_nm] == "eeg" and ok and ch_nm not in interp_set:
+                            good_pos_cnt += 1
+                    for ch_nm in interp_req:
+                        if final_types.get(ch_nm) == "eeg" and ch_pos_ok.get(ch_nm, False) and good_pos_cnt >= 3:
+                            valid_interp.append(ch_nm)
+
+                ref_set = set(ref_channels)
+                ref_pos = [j for j, c in enumerate(keep_names) if c in ref_set]
+                eeg_pos = [j for j, c in enumerate(keep_names) if final_types[c] == "eeg"]
+                eog_pos = [j for j, c in enumerate(keep_names) if final_types[c] == "eog"]
+                emg_pos = [j for j, c in enumerate(keep_names) if final_types[c] == "emg"]
+                eeg_eog_pos = eeg_pos + eog_pos
+                if not eeg_pos:
+                    return _error_result("No EEG channels remaining after channel selection.")
+
+                notch_val = notch_freq if notch_freq > 0 else 0.0
+                l_val = l_freq if l_freq > 0 else None
+                h_val = h_freq if h_freq > 0 else None
+                h_eeg = design_composite_fir_kernel(raw_sfreq, l_val, h_val, notch_val) if eeg_eog_pos else None
+                emg_hf = min(90.0, (raw_sfreq / 2.0) - 1.0)
+                emg_lo = 10.0 if emg_hf > 15.0 else None
+                emg_hi = emg_hf if emg_hf > 15.0 else None
+                h_emg = (
+                    design_composite_fir_kernel(raw_sfreq, emg_lo, emg_hi, notch_val)
+                    if (emg_pos and (emg_hi is not None or notch_val > 0))
+                    else None
+                )
+
+                raw_offset_sec = get_raw_marker_offset_sec(
+                    df_markers, sess.get("vmrk_path"), eff_fs, raw_fs=raw_sfreq, marker_path=marker_path
+                )
+                last_aw_sec = ((float(awakenings["Position"].max()) - 1.0) / eff_fs) + raw_offset_sec
+                if last_aw_sec > raw_max_time + 1.0:
+                    raw_offset_sec = 0.0
+
+                pad_sec = 20.0
+                analysis_win_sec = window_min * 60.0
+                segments = []
+                for _, row in awakenings.iterrows():
+                    t_end = max(0.0, min(((float(row["Position"]) - 1.0) / eff_fs) + raw_offset_sec, raw_max_time))
+                    t_start = max(0.0, t_end - analysis_win_sec)
+                    t_s_pad = max(0.0, t_start - pad_sec)
+                    t_e_pad = min(t_end + pad_sec, raw_max_time)
+                    idx_t = raw_hdr.time_as_index([t_s_pad, t_e_pad, t_start, t_end])
+                    s0_pad = max(0, int(idx_t[0]))
+                    s1_pad = min(int(idx_t[1]) + 1, int(raw_hdr.n_times))
+                    if s1_pad <= s0_pad:
+                        s1_pad = min(s0_pad + 1, int(raw_hdr.n_times))
+                    rel_s0 = max(0, min(int(idx_t[2]) - s0_pad, s1_pad - s0_pad - 1))
+                    rel_s1 = min(max(rel_s0 + 1, int(idx_t[3]) + 1 - s0_pad), s1_pad - s0_pad)
+                    seg_all = raw_hdr.get_data(picks=keep_idx, start=s0_pad, stop=s1_pad).astype(np.float64, copy=True)
+                    if ref_pos:
+                        ref_mean = np.mean(seg_all[ref_pos], axis=0, keepdims=True)
+                        if eeg_pos:
+                            seg_all[eeg_pos] -= ref_mean
+                        seg_all[ref_pos] -= ref_mean
+                    if eeg_eog_pos and (h_eeg is not None or l_val is not None or h_val is not None or notch_val > 0):
+                        seg_all[eeg_eog_pos] = apply_fir_oaconvolve_mt(
+                            seg_all[eeg_eog_pos], h_eeg, raw_sfreq, l_freq=l_val, h_freq=h_val, notch_freq=notch_val
+                        )
+                    if emg_pos and (h_emg is not None or emg_hi is not None or notch_val > 0):
+                        seg_all[emg_pos] = apply_fir_oaconvolve_mt(
+                            seg_all[emg_pos], h_emg, raw_sfreq, l_freq=emg_lo, h_freq=emg_hi, notch_freq=notch_val
+                        )
+                    cropped = np.ascontiguousarray(seg_all[:, rel_s0:rel_s1])
+                    seg_raw = mne.io.RawArray(cropped, info_clean.copy(), verbose="ERROR")
+                    if valid_interp:
+                        try:
+                            seg_raw.info["bads"] = list(valid_interp)
+                            seg_raw.interpolate_bads(reset_bads=True, mode="accurate", verbose="ERROR")
+                        except Exception:
+                            seg_raw.info["bads"] = []
+                    segments.append(seg_raw)
+
+            g_art = global_cfg["artifact_config"]
+            ep_dur = float(ov.get("epoch_len", global_cfg.get("epoch_len", 4.0)))
+            flat_uv = float(ov.get("flat_uv", g_art.get("flat_uv", 0.5)))
+            ptp_uv = float(ov.get("ptp_uv", g_art.get("ptp_uv", 400.0)))
+            step_uv_ms = float(ov.get("step_uv_ms", g_art.get("step_uv_ms", 50.0)))
+            emg_uv = float(ov.get("emg_uv", g_art.get("emg_uv", 100.0)))
+            ep_ov_map = ov.get("epoch_overrides") or {}
+
+            sp_cfg = global_cfg["spectral_config"]
+            sel_bands = resolve_selected_bands(sp_cfg["band_preset"], h_freq if h_freq > 0 else 45.0)
+            power_norm = sp_cfg["power_norm"]
+            is_rel = "Relative" in power_norm
+            use_med = "Median" in sp_cfg["psd_agg"]
+            ap_cfg = global_cfg["aperiodic_config"]
+            traj_cfg = global_cfg["trajectory_config"]
+            micro_cfg = global_cfg["micro_config"]
+
+            event_set = set(event_markers)
+            qc_rows: list[dict[str, Any]] = []
+            awakenings_qc: list[dict[str, Any]] = []
+            bp_rows: list[pd.DataFrame] = []
+            ap_rows: list[pd.DataFrame] = []
+            traj_rows: list[pd.DataFrame] = []
+            micro_rows: list[pd.DataFrame] = []
+            asym_rows: list[pd.DataFrame] = []
+            tot_clean_all = 0
+            tot_ep_all = 0
+            n_flagged = 0
+
+            for aw_i, seg in enumerate(segments):
+                eeg_ep_b, eeg_ptp_b, eeg_step_b, emg_ptp_b, eeg_p, emg_p, ep_samps = extract_epoch_metrics(seg, ep_dur)
+                sf = float(seg.info["sfreq"])
+                n_total = int(eeg_ptp_b.shape[0])
+                eeg_names_b = [seg.ch_names[p] for p in eeg_p]
+                emg_names_b = [seg.ch_names[p] for p in emg_p]
+                total_dur_min_b = float(seg.times[-1]) / 60.0 if len(seg.times) > 0 else 0.0
+
+                aw_ep_ov = ep_ov_map.get(aw_i) or ep_ov_map.get(str(aw_i)) or {}
+                aw_ep_ov_int = {int(k): str(v) for k, v in aw_ep_ov.items()}
+
+                ep_res_b = compute_epoch_details(
+                    eeg_ptp=eeg_ptp_b,
+                    eeg_step=eeg_step_b,
+                    emg_ptp=emg_ptp_b,
+                    eeg_names=eeg_names_b,
+                    emg_names=emg_names_b,
+                    sfreq=sf,
+                    flat_uv=flat_uv,
+                    ptp_uv=ptp_uv,
+                    step_uv_ms=step_uv_ms,
+                    emg_uv=emg_uv,
+                    ep_dur=ep_dur,
+                    total_dur_min=total_dur_min_b,
+                    overrides=aw_ep_ov_int,
+                )
+                valid_b = ep_res_b["valid_idx"]
+                rej_mask_b = ep_res_b["rej_mask"]
+                n_clean = int(len(valid_b))
+                clean_pct = round(100.0 * n_clean / max(1, n_total), 1) if n_total > 0 else 0.0
+                tot_clean_all += n_clean
+                tot_ep_all += n_total
+
+                last_stage = "—"
+                if not summary_df.empty and aw_i < len(summary_df):
+                    last_stage = str(summary_df.iloc[aw_i].get("Last Stage at Awakening", "—"))
+
+                reasons: list[str] = []
+                if n_total == 0:
+                    reasons.append("0 epochs extracted")
+                elif n_clean == 0:
+                    reasons.append("0 clean epochs retained")
+                else:
+                    if clean_pct < min_clean_pct:
+                        reasons.append(f"Clean {clean_pct}% < {min_clean_pct:g}%")
+                    if n_clean < min_clean_epochs:
+                        reasons.append(f"Clean {n_clean} < {min_clean_epochs} epochs")
+
+                is_flagged = len(reasons) > 0
+                if is_flagged:
+                    n_flagged += 1
+                qc_flag_str = f"Flagged: {'; '.join(reasons)}" if is_flagged else "Pass"
+
+                awakenings_qc.append({
+                    "index": aw_i,
+                    "awakening_num": aw_i + 1,
+                    "n_clean": n_clean,
+                    "n_total": n_total,
+                    "clean_pct": clean_pct,
+                    "flagged": is_flagged,
+                    "flag_reason": "; ".join(reasons) if reasons else "Pass",
+                    "last_stage": last_stage,
+                })
+                qc_rows.append({
+                    "Participant": participant,
+                    "Night_Condition": night,
+                    "Recording": label,
+                    "Awakening": aw_i + 1,
+                    "Last_Stage": last_stage,
+                    "Clean_Epochs": n_clean,
+                    "Total_Epochs": n_total,
+                    "Clean_Pct": clean_pct,
+                    "QC_Flag": qc_flag_str,
+                    "Reason": "; ".join(reasons) if reasons else "OK",
+                    "Overrides_Applied": audit_str or "None",
+                })
+
+                if n_clean == 0 or len(eeg_names_b) == 0:
+                    continue
+
+                # Build window stage & marker context for trajectory & micro
+                awake_pos = float(awakenings.iloc[aw_i]["Position"])
+                prev_awake_pos = float(awakenings.iloc[aw_i - 1]["Position"]) if aw_i > 0 else 0.0
+                win_st_b: list[dict[str, Any]] = []
+                if not df_stages.empty:
+                    min_st_pos = awake_pos - ((total_dur_min_b + 0.5) * 60.0 * eff_fs)
+                    sub_st = df_stages[(df_stages["Position"] > min_st_pos) & (df_stages["Position"] < awake_pos)]
+                    for _, st_row in sub_st.iterrows():
+                        st_t0 = (float(st_row["Position"]) - awake_pos) / eff_fs / 60.0
+                        st_t1 = st_t0 + 0.5
+                        if st_t1 > -total_dur_min_b and st_t0 < 0.0:
+                            win_st_b.append({
+                                "c_t0": round(max(-total_dur_min_b, st_t0), 5),
+                                "c_t1": round(min(0.0, st_t1), 5),
+                                "st_t0": round(st_t0, 5),
+                                "st_t1": round(st_t1, 5),
+                                "stage": str(st_row["Stage_YASA"]),
+                            })
+                win_mk_b: list[dict[str, Any]] = []
+                if not df_markers.empty:
+                    min_m_pos = max(prev_awake_pos, awake_pos - (total_dur_min_b * 60.0 * eff_fs) - 1.0)
+                    win_m = df_markers[
+                        (~df_markers["Type"].str.contains("Sleep Stage|New Segment", case=False, na=False)) &
+                        (df_markers["Position"] > min_m_pos) &
+                        (df_markers["Position"] < awake_pos)
+                    ]
+                    for _, mr in win_m.iterrows():
+                        m_desc = str(mr["Description"]).strip()
+                        if awake_marker and m_desc == awake_marker and m_desc not in event_set:
+                            continue
+                        m_min = (float(mr["Position"]) - awake_pos) / eff_fs / 60.0
+                        if -total_dur_min_b <= m_min <= 0.0 and m_desc:
+                            win_mk_b.append({"time_min": round(m_min, 5), "desc": m_desc, "is_exp": m_desc in event_set})
+
+                w_samps = min(int(round(4.0 * sf)), ep_samps)
+                ov_samps = int(w_samps * 0.50) if w_samps < ep_samps else 0
+                freqs_b, psd_v2_b = compute_welch_psd_mt(
+                    eeg_ep_b[valid_b],
+                    sf,
+                    nperseg=w_samps,
+                    noverlap=ov_samps,
+                    fmin=0.5,
+                    fmax=min(45.0, h_freq if h_freq > 0 else 45.0),
+                )
+                psd_uv_b = psd_v2_b * 1e12
+                psd_bundle_b = {
+                    "psd_uv": psd_uv_b,
+                    "freqs": freqs_b,
+                    "ch_names": eeg_names_b,
+                    "ep_start_sec": valid_b.astype(np.float64) * ep_dur,
+                    "ep_dur": ep_dur,
+                    "n_clean": n_clean,
+                }
+
+                # Bandpower
+                psd_agg_b = np.median(psd_uv_b, axis=0) if use_med else psd_uv_b.mean(axis=0)
+                bp_b = yasa.bandpower_from_psd(
+                    psd_agg_b, freqs_b, ch_names=eeg_names_b, bands=sel_bands, relative=is_rel
+                )
+                if is_rel:
+                    b_cols = [b[2] for b in sel_bands]
+                    bp_b[b_cols] = bp_b[b_cols] * 100.0
+                if "Chan" in bp_b.columns:
+                    df_aw = bp_b.rename(columns={"Chan": "Channel"}).round(4)
+                else:
+                    bp_b.index.name = "Channel"
+                    df_aw = bp_b.reset_index().round(4)
+                df_aw.insert(0, "Overrides_Applied", audit_str or "None")
+                df_aw.insert(0, "QC_Flag", qc_flag_str)
+                df_aw.insert(0, "Aggregation", "Median" if use_med else "Mean")
+                df_aw.insert(0, "Metric", power_norm)
+                df_aw.insert(0, "Retention_Pct", clean_pct)
+                df_aw.insert(0, "Total_Epochs", n_total)
+                df_aw.insert(0, "Clean_Epochs", n_clean)
+                df_aw.insert(0, "Epoch_Length_s", ep_dur)
+                df_aw.insert(0, "Awakening", aw_i + 1)
+                bp_rows.append(df_aw)
+
+                _, ap_df_b = compute_aperiodic_decomposition(
+                    clean_psd_bundle=psd_bundle_b,
+                    use_median=use_med,
+                    fmin=float(ap_cfg.get("fmin", 1.0)),
+                    fmax=float(ap_cfg.get("fmax", 40.0)),
+                    rec_label=label,
+                    segment_idx=aw_i,
+                )
+                if not ap_df_b.empty:
+                    ap_rows.append(ap_df_b)
+
+                _, traj_df_b = compute_trajectory_data(
+                    clean_psd_bundle=psd_bundle_b,
+                    selected_bands=sel_bands,
+                    is_relative=is_rel,
+                    use_median=use_med,
+                    bin_sec=float(traj_cfg.get("bin_sec", 60.0)),
+                    total_dur_min=total_dur_min_b,
+                    win_stages=win_st_b,
+                    win_markers=win_mk_b,
+                    channels=None,
+                    rec_label=label,
+                    segment_idx=aw_i,
+                )
+                if not traj_df_b.empty:
+                    traj_rows.append(traj_df_b)
+
+                _, asym_df_b = compute_asymmetry_gradients(
+                    clean_psd_bundle=psd_bundle_b,
+                    use_median=use_med,
+                    rec_label=label,
+                    segment_idx=aw_i,
+                )
+                if not asym_df_b.empty:
+                    asym_rows.append(asym_df_b)
+
+                rej_iv_b = [
+                    (((int(ri) * ep_dur) / 60.0) - total_dur_min_b, (((int(ri) + 1) * ep_dur) / 60.0) - total_dur_min_b)
+                    for ri in np.flatnonzero(rej_mask_b)
+                ]
+                _, micro_df_b = compute_micro_architecture(
+                    selected_segment=seg,
+                    clean_ep_mask=~rej_mask_b,
+                    ep_dur=ep_dur,
+                    win_stages=win_st_b,
+                    win_markers=win_mk_b,
+                    rejected_intervals=rej_iv_b,
+                    sp_fmin=float(micro_cfg.get("sp_fmin", 12.0)),
+                    sp_fmax=float(micro_cfg.get("sp_fmax", 15.0)),
+                    rec_label=label,
+                    segment_idx=aw_i,
+                )
+                if not micro_df_b.empty:
+                    micro_rows.append(micro_df_b)
+
+            def _tag_study_df(df_in: pd.DataFrame) -> pd.DataFrame:
+                if df_in is None or df_in.empty:
+                    return pd.DataFrame()
+                out = df_in.copy()
+                if "Night_Condition" not in out.columns:
+                    out.insert(0, "Night_Condition", night)
+                if "Participant" not in out.columns:
+                    out.insert(0, "Participant", participant)
+                return out
+
+            macro_df = _tag_study_df(stats_df)
+            if not macro_df.empty and "Overrides_Applied" not in macro_df.columns:
+                macro_df["Overrides_Applied"] = audit_str or "None"
+
+            stages_df = _tag_study_df(summary_df)
+            if bp_rows:
+                all_bp = pd.concat(bp_rows, ignore_index=True)
+                meta_cols = [
+                    "Recording", "Awakening", "Time (HH:MM:SS)",
+                    "Last Stage at Awakening", "Dominant Stage", "Stage Sequence",
+                    "Event Type", "Event Latency (MM:SS)",
+                ]
+                bp_merged = pd.merge(summary_df[meta_cols], all_bp, on="Awakening", how="inner")
+                bp_final = _tag_study_df(bp_merged)
+            else:
+                bp_final = pd.DataFrame()
+
+            dfs_out = {
+                "qc": pd.DataFrame(qc_rows),
+                "macro": macro_df,
+                "stages": stages_df,
+                "bandpower": bp_final,
+                "aperiodic": _tag_study_df(pd.concat(ap_rows, ignore_index=True)) if ap_rows else pd.DataFrame(),
+                "trajectory": _tag_study_df(pd.concat(traj_rows, ignore_index=True)) if traj_rows else pd.DataFrame(),
+                "micro": _tag_study_df(pd.concat(micro_rows, ignore_index=True)) if micro_rows else pd.DataFrame(),
+                "asymmetry": _tag_study_df(pd.concat(asym_rows, ignore_index=True)) if asym_rows else pd.DataFrame(),
+            }
+
+            overall_clean_pct = round(100.0 * tot_clean_all / max(1, tot_ep_all), 1) if tot_ep_all > 0 else 0.0
+            rec_status = "flagged" if n_flagged > 0 else "ok"
+            return {
+                "recording_key": rec_key,
+                "label": label,
+                "participant": participant,
+                "night": night,
+                "status": rec_status,
+                "error_msg": "",
+                "tst_min": tst_min,
+                "se_pct": se_pct,
+                "overall_clean_pct": overall_clean_pct,
+                "n_awakenings": len(segments),
+                "n_flagged": n_flagged,
+                "awakenings_qc": awakenings_qc,
+                "has_overrides": bool(audit_str),
+                "overrides_applied": audit_str,
+                "dfs": dfs_out,
+            }
+        except Exception as exc:
+            return _error_result(str(exc))
+
+    def start_study_batch_job(
+        self,
+        recording_keys: list[str],
+        min_clean_pct: float = 20.0,
+        min_clean_epochs: int = 3,
+    ) -> str:
+        with self._lock:
+            if not self.recording_catalog:
+                raise ValueError("Scan a directory with EEG recordings first.")
+            valid_keys = [k for k in (recording_keys or []) if k in self.recording_catalog]
+            if not valid_keys:
+                raise ValueError("Select at least one recording to run Batch Study analysis.")
+
+            self.study_qc_config = {
+                "min_clean_pct": max(0.0, min(100.0, float(min_clean_pct))),
+                "min_clean_epochs": max(1, int(min_clean_epochs)),
+            }
+            if self.drilldown_recording_key is None:
+                self.study_global_snapshot = self._snapshot_current_global_locked()
+            snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+            snap_qc = dict(self.study_qc_config)
+            snap_overrides = copy.deepcopy(self.study_overrides)
+            snap_catalog = {k: self.recording_catalog[k] for k in valid_keys}
+
+            self.study_selected_keys = list(valid_keys)
+            self.study_results = {}
+            for k in valid_keys:
+                lbl = str(snap_catalog[k].get("label") or k)
+                pt, nt = parse_participant_and_night(k, lbl)
+                ov = snap_overrides.get(k)
+                audit = self._build_override_audit_str(snap_global, ov)
+                self.study_results[k] = {
+                    "recording_key": k,
+                    "label": lbl,
+                    "participant": pt,
+                    "night": nt,
+                    "status": "pending",
+                    "error_msg": "",
+                    "tst_min": None,
+                    "se_pct": None,
+                    "overall_clean_pct": None,
+                    "n_awakenings": 0,
+                    "n_flagged": 0,
+                    "awakenings_qc": [],
+                    "has_overrides": bool(audit),
+                    "overrides_applied": audit,
+                    "dfs": {},
+                }
+            self.study_cancel_event.clear()
+
+        job_id = self._create_job("study_batch", "Multi-Subject Batch Study")
+
+        def _worker() -> None:
+            try:
+                total = len(valid_keys)
+                for idx, rk in enumerate(valid_keys):
+                    if self.study_cancel_event.is_set():
+                        self._update_job(
+                            job_id,
+                            pct=int(round(100.0 * idx / max(1, total))),
+                            status="cancelled",
+                            subtitle=f"Cancelled after {idx} of {total} recording(s).",
+                            completed_count=idx,
+                        )
+                        return
+
+                    sess = snap_catalog[rk]
+                    lbl = str(sess.get("label") or rk)
+                    self._update_job(
+                        job_id,
+                        pct=int(round(100.0 * idx / max(1, total))),
+                        subtitle=f"Processing {idx + 1} of {total}: {lbl}...",
+                        completed_count=idx,
+                    )
+                    res_rec = self._process_single_study_recording(
+                        rec_key=rk,
+                        sess=sess,
+                        global_cfg=snap_global,
+                        rec_override=snap_overrides.get(rk),
+                        qc_cfg=snap_qc,
+                    )
+                    with self._lock:
+                        self.study_results[rk] = res_rec
+                    self._update_job(
+                        job_id,
+                        pct=int(round(100.0 * (idx + 1) / max(1, total))),
+                        subtitle=f"Completed {idx + 1} of {total}: {lbl}",
+                        completed_count=idx + 1,
+                    )
+
+                self._update_job(
+                    job_id,
+                    pct=100,
+                    status="done",
+                    subtitle=f"Batch study complete ({total} recording(s) processed).",
+                    completed_count=total,
+                )
+            except Exception as exc:
+                self._update_job(job_id, status="error", error=str(exc), subtitle=f"Batch failed: {exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return job_id
+
+    def cancel_study_batch_job(self) -> dict[str, Any]:
+        self.study_cancel_event.set()
+        return {"cancelling": True}
+
+    def get_study_result(self) -> dict[str, Any]:
+        with self._lock:
+            keys = list(self.study_selected_keys or self.study_results.keys())
+            rows_out: list[dict[str, Any]] = []
+            n_ok = 0
+            n_flagged = 0
+            n_error = 0
+            n_pending = 0
+            n_overrides = 0
+
+            sheet_dfs: dict[str, list[pd.DataFrame]] = {k: [] for k in self.STUDY_SHEET_LABELS}
+
+            for rk in keys:
+                r = self.study_results.get(rk)
+                if not r:
+                    continue
+                st = r.get("status", "pending")
+                if st == "ok":
+                    n_ok += 1
+                elif st == "flagged":
+                    n_flagged += 1
+                elif st == "error":
+                    n_error += 1
+                else:
+                    n_pending += 1
+                if r.get("has_overrides"):
+                    n_overrides += 1
+
+                rows_out.append({
+                    "recording_key": r["recording_key"],
+                    "label": r["label"],
+                    "participant": r["participant"],
+                    "night": r["night"],
+                    "status": st,
+                    "error_msg": r.get("error_msg", ""),
+                    "tst_min": r.get("tst_min"),
+                    "se_pct": r.get("se_pct"),
+                    "overall_clean_pct": r.get("overall_clean_pct"),
+                    "n_awakenings": r.get("n_awakenings", 0),
+                    "n_flagged": r.get("n_flagged", 0),
+                    "awakenings_qc": r.get("awakenings_qc", []),
+                    "has_overrides": r.get("has_overrides", False),
+                    "overrides_applied": r.get("overrides_applied", ""),
+                })
+                for sk, df_part in (r.get("dfs") or {}).items():
+                    if sk in sheet_dfs and df_part is not None and not df_part.empty:
+                        sheet_dfs[sk].append(df_part)
+
+            sheets_summary: list[dict[str, Any]] = []
+            for sk, s_lbl in self.STUDY_SHEET_LABELS.items():
+                parts = sheet_dfs.get(sk, [])
+                merged = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+                sheets_summary.append({
+                    "key": sk,
+                    "label": s_lbl,
+                    "n_rows": int(len(merged)),
+                    "table": df_to_records(merged.head(200)) if not merged.empty else {"columns": [], "rows": []},
+                })
+
+            folder_name = Path(self.data_dir).name if self.data_dir else "Study"
+            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
+            return sanitize_json_value({
+                "status": "ok" if rows_out else "empty",
+                "rows": rows_out,
+                "summary_counts": {
+                    "total": len(rows_out),
+                    "ok": n_ok,
+                    "flagged": n_flagged,
+                    "error": n_error,
+                    "pending": n_pending,
+                    "with_overrides": n_overrides,
+                },
+                "qc_config": dict(self.study_qc_config),
+                "drilldown_recording_key": self.drilldown_recording_key,
+                "sheets": sheets_summary,
+                "default_dir": _default_start_dir(),
+                "default_filename": f"{safe_stem}_BatchStudy_Master.xlsx",
+            })
+
+    def enter_study_drilldown(self, recording_key: str, segment_idx: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            if recording_key not in self.recording_catalog:
+                raise FileNotFoundError(f"Recording not found: {recording_key}")
+            if self.study_global_snapshot is None:
+                self.study_global_snapshot = self._snapshot_current_global_locked()
+
+            self.drilldown_recording_key = recording_key
+            self._load_recording_metadata_locked(recording_key)
+
+            g_cfg = self.study_global_snapshot
+            rec_ov = copy.deepcopy(self.study_overrides.get(recording_key, {}))
+
+            # Merge global + per-recording override onto active workspace, preserving recording's native channels/FS when appropriate
+            g_tgt = copy.deepcopy(g_cfg["target_config"])
+            for k in ("awake_marker", "window_min", "event_markers", "snap_to_wake", "snap_wake_tol_sec"):
+                if k in rec_ov:
+                    g_tgt[k] = copy.deepcopy(rec_ov[k])
+            self.target_config.update(g_tgt)
+            if "fs" in rec_ov:
+                self.fs = float(rec_ov["fs"])
+
+            g_prep = copy.deepcopy(g_cfg["preprocess_config"])
+            avail = set(self.available_channels)
+            bad_chs = [c for c in rec_ov.get("bad_channels", g_prep.get("bad_channels", [])) if c in avail]
+            interp_chs = [
+                c for c in rec_ov.get("interp_channels", g_prep.get("interp_channels", []))
+                if c in avail and c not in set(bad_chs)
+            ]
+            raw_refs = list(rec_ov.get("ref_channels", g_prep.get("ref_channels", [])))
+            ref_chs = [c for c in raw_refs if c in avail and c not in set(interp_chs) and c not in set(bad_chs)]
+            if raw_refs and not ref_chs:
+                ref_chs = [
+                    c for c in DEFAULT_REF_CANDIDATES
+                    if c in avail and c not in set(interp_chs) and c not in set(bad_chs)
+                ][:2]
+
+            self.preprocess_config = {
+                "ref_channels": ref_chs,
+                "bad_channels": bad_chs,
+                "interp_channels": interp_chs,
+                "l_freq": float(rec_ov.get("l_freq", g_prep.get("l_freq", 0.3))),
+                "h_freq": float(rec_ov.get("h_freq", g_prep.get("h_freq", 45.0))),
+                "notch_freq": float(rec_ov.get("notch_freq", g_prep.get("notch_freq", 50.0))),
+            }
+
+            g_art = copy.deepcopy(g_cfg["artifact_config"])
+            for k in ("flat_uv", "ptp_uv", "step_uv_ms", "emg_uv"):
+                if k in rec_ov:
+                    g_art[k] = float(rec_ov[k])
+            self.artifact_config = g_art
+            self.epoch_len = float(rec_ov.get("epoch_len", g_cfg.get("epoch_len", 4.0)))
+            self.spectral_config = copy.deepcopy(g_cfg["spectral_config"])
+            self.aperiodic_config = copy.deepcopy(g_cfg["aperiodic_config"])
+            self.trajectory_config = copy.deepcopy(g_cfg["trajectory_config"])
+            self.micro_config = copy.deepcopy(g_cfg["micro_config"])
+
+            self._recompute_stages_and_hypno_locked()
+            ov_payload = self._serialize_session_overview_locked()
+            raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
+            can_prep = bool(raw_path is not None and Path(raw_path).is_file() and not self.awakenings.empty)
+            audit = self._build_override_audit_str(g_cfg, rec_ov)
+
+            job_id = None
+            if can_prep:
+                self.pending_drilldown_state = {
+                    "epoch_overrides": copy.deepcopy(rec_ov.get("epoch_overrides", {})),
+                    "segment_idx": segment_idx,
+                }
+                job_id = self.start_preprocess_job(self.preprocess_config)
+            else:
+                self.pending_drilldown_state = None
+
+            return sanitize_json_value({
+                "overview": ov_payload,
+                "job_id": job_id,
+                "recording_key": recording_key,
+                "recording_label": self.current_session["label"] if self.current_session else recording_key,
+                "target_segment_idx": segment_idx,
+                "has_overrides": bool(audit),
+                "overrides_applied": audit,
+            })
+
+    def commit_study_drilldown(self) -> dict[str, Any]:
+        with self._lock:
+            rec_key = self.drilldown_recording_key
+            if not rec_key or rec_key not in self.recording_catalog:
+                self.drilldown_recording_key = None
+                return self.get_study_result()
+
+            if self.study_global_snapshot is None:
+                self.study_global_snapshot = self._snapshot_current_global_locked()
+            g_cfg = copy.deepcopy(self.study_global_snapshot)
+            sess = self.recording_catalog[rec_key]
+
+            # Build diff override dict against global snapshot
+            rec_ov: dict[str, Any] = {}
+            g_tgt = g_cfg["target_config"]
+            for k in ("awake_marker", "window_min", "snap_to_wake", "snap_wake_tol_sec"):
+                if self.target_config.get(k) != g_tgt.get(k):
+                    rec_ov[k] = copy.deepcopy(self.target_config.get(k))
+            if self.detected_session_fs is not None and abs(float(self.fs) - float(self.detected_session_fs)) > 1e-6:
+                rec_ov["fs"] = float(self.fs)
+
+            g_prep = g_cfg["preprocess_config"]
+            if list(self.preprocess_config.get("bad_channels", [])) != list(g_prep.get("bad_channels", [])):
+                rec_ov["bad_channels"] = list(self.preprocess_config.get("bad_channels", []))
+            if list(self.preprocess_config.get("interp_channels", [])) != list(g_prep.get("interp_channels", [])):
+                rec_ov["interp_channels"] = list(self.preprocess_config.get("interp_channels", []))
+            if list(self.preprocess_config.get("ref_channels", [])) != list(g_prep.get("ref_channels", [])):
+                # Only record ref override if different from recording's native fallback default
+                avail = set(self.available_channels)
+                expected_refs = [
+                    c for c in g_prep.get("ref_channels", [])
+                    if c in avail and c not in set(self.preprocess_config.get("interp_channels", []))
+                ]
+                if not expected_refs and g_prep.get("ref_channels"):
+                    expected_refs = [c for c in DEFAULT_REF_CANDIDATES if c in avail][:2]
+                if list(self.preprocess_config.get("ref_channels", [])) != expected_refs:
+                    rec_ov["ref_channels"] = list(self.preprocess_config.get("ref_channels", []))
+            for k in ("l_freq", "h_freq", "notch_freq"):
+                if abs(float(self.preprocess_config.get(k, 0.0)) - float(g_prep.get(k, 0.0))) > 1e-6:
+                    rec_ov[k] = float(self.preprocess_config.get(k, 0.0))
+
+            g_art = g_cfg["artifact_config"]
+            for k in ("flat_uv", "ptp_uv", "step_uv_ms", "emg_uv"):
+                if abs(float(self.artifact_config.get(k, 0.0)) - float(g_art.get(k, 0.0))) > 1e-6:
+                    rec_ov[k] = float(self.artifact_config.get(k, 0.0))
+            if abs(float(self.epoch_len) - float(g_cfg.get("epoch_len", 4.0))) > 1e-6:
+                rec_ov["epoch_len"] = float(self.epoch_len)
+
+            non_empty_ep = {
+                int(aw_i): {int(ei): str(act) for ei, act in m.items() if act in ("keep", "reject")}
+                for aw_i, m in self.epoch_overrides.items()
+                if m
+            }
+            non_empty_ep = {k: v for k, v in non_empty_ep.items() if v}
+            if non_empty_ep:
+                rec_ov["epoch_overrides"] = non_empty_ep
+
+            if rec_ov:
+                self.study_overrides[rec_key] = rec_ov
+            else:
+                self.study_overrides.pop(rec_key, None)
+
+            preloaded = (
+                list(self.preprocessed_segments)
+                if (self.current_recording_id == rec_key and self.preprocessed_segments and not self.preprocessed_stale)
+                else None
+            )
+            snap_qc = dict(self.study_qc_config)
+
+        # Recompute outside lock (or quickly with preloaded segments)
+        res_rec = self._process_single_study_recording(
+            rec_key=rec_key,
+            sess=sess,
+            global_cfg=g_cfg,
+            rec_override=rec_ov,
+            qc_cfg=snap_qc,
+            preloaded_segments=preloaded,
+        )
+
+        with self._lock:
+            self.study_results[rec_key] = res_rec
+            if rec_key not in self.study_selected_keys:
+                self.study_selected_keys.append(rec_key)
+            self._restore_global_snapshot_locked(self.study_global_snapshot)
+            self.drilldown_recording_key = None
+            self.pending_drilldown_state = None
+            return self.get_study_result()
+
+    def reset_study_drilldown(self, recording_key: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            rk = recording_key or self.drilldown_recording_key
+            if not rk or rk not in self.recording_catalog:
+                raise ValueError("No active drill-down recording to reset.")
+            self.study_overrides.pop(rk, None)
+        res = self.enter_study_drilldown(rk, segment_idx=self.active_segment_idx)
+        return res
+
+    def export_study_master(
+        self,
+        fmt: str = "xlsx",
+        sheets: list[str] | None = None,
+        save_dir: str | None = None,
+        filename: str | None = None,
+    ) -> tuple[bytes, str, str] | dict[str, Any]:
+        fmt_norm = "xlsx" if str(fmt or "xlsx").strip().lower() == "xlsx" else "csv"
+        ext = f".{fmt_norm}"
+        media_type = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            if fmt_norm == "xlsx"
+            else "text/csv; charset=utf-8"
+        )
+        with self._lock:
+            if not self.study_results:
+                raise ValueError("Run Batch Study Analysis before exporting.")
+            keys = list(self.study_selected_keys or self.study_results.keys())
+            sel_sheets = list(self.STUDY_SHEET_LABELS.keys())
+            if sheets:
+                sel_set = set(sheets)
+                sel_sheets = [sk for sk in sel_sheets if sk in sel_set]
+            if not sel_sheets:
+                raise ValueError("Select at least one sheet to export.")
+
+            merged_sheets: list[tuple[str, str, pd.DataFrame]] = []
+            for sk in sel_sheets:
+                parts = []
+                for rk in keys:
+                    rec_res = self.study_results.get(rk)
+                    if not rec_res:
+                        continue
+                    df_p = (rec_res.get("dfs") or {}).get(sk)
+                    if df_p is not None and not df_p.empty:
+                        parts.append(df_p)
+                if parts:
+                    merged_sheets.append((sk, self.STUDY_SHEET_LABELS[sk], pd.concat(parts, ignore_index=True)))
+
+            if not merged_sheets:
+                raise ValueError("No rows available to export for the selected sheets.")
+
+            folder_name = Path(self.data_dir).name if self.data_dir else "Study"
+            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
+            base_default = f"{safe_stem}_BatchStudy_Master{ext}"
+
+            if fmt_norm == "xlsx":
+                raw_bytes = build_multisheet_xlsx_bytes(
+                    [(lbl, df) for _, lbl, df in merged_sheets],
+                    highlight_flagged=True,
+                )
+            elif len(merged_sheets) == 1:
+                raw_bytes = merged_sheets[0][2].to_csv(index=False).encode("utf-8-sig")
+            else:
+                ext = ".zip"
+                media_type = "application/zip"
+                base_default = f"{safe_stem}_BatchStudy_Master.zip"
+                zbuf = io.BytesIO()
+                with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for _, lbl, df in merged_sheets:
+                        safe_lbl = re.sub(r"[^A-Za-z0-9._\-]+", "_", lbl)
+                        zf.writestr(
+                            f"{safe_stem}_{safe_lbl}.csv",
+                            df.to_csv(index=False).encode("utf-8-sig"),
+                        )
+                raw_bytes = zbuf.getvalue()
+
+            n_rows = sum(int(len(df)) for _, _, df in merged_sheets)
+            clean_name = Path(str(filename or base_default).strip() or base_default).name
+            stem = Path(clean_name).stem or Path(base_default).stem
+            clean_name = f"{stem}{ext}"
 
         if save_dir is not None:
             out_dir = _normalize_user_path(save_dir, fallback=".")

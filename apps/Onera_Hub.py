@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     atexit.register(hub_manager.shutdown_all)
 
     hub_manager.trigger_update_check_async()
+    hub_manager.trigger_releases_fetch_async()
 
     if args.browser or args.no_browser:
         return _run_browser_fallback(url, server, server_thread, open_browser=not args.no_browser)

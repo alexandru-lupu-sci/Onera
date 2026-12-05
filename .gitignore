@@ -8,6 +8,7 @@ __pycache__/
 # Onera local sessions, preferences, generated demo data & local AI notes
 .onera_sessions/
 .onera_prefs.json
+.onera_backups/
 demo_data/
 GEMINI.md
 
