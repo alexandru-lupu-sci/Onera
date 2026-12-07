@@ -42,9 +42,6 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
      - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparaison**.
    - **Master Data Export:** Export one single .csv/.xlsx with all relevant data across the entire night and multiple participants.
 
-### **EEG Data Generator** — Create synthetic yet realistic EEG data for testing
-Create realistic synthetic overnight BrainVision sleep recordings (complete with sleep cycles, micro-arousals, artifacts, and experimental markers) so you can explore SleepScorer and Pre-Awakening right away without real participant data.
-
 ### **Coming soon: ERPs Analysis ...**
 
 For signal-processing definitions, scoring details and other methodological details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
@@ -84,7 +81,6 @@ If you prefer to run Onera from a Git clone using [`uv`](https://docs.astral.sh/
    uv run python apps/Onera_Hub.py
    uv run python apps/Onera_SleepScorer.py
    uv run python apps/Onera_PreAwakening.py
-   uv run python scripts/generate_demo_data.py
    ```
 4. To update a source checkout or run the built-in updater CLI:
    ```bash

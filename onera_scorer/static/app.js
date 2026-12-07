@@ -25,6 +25,17 @@
     return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
   }
 
+  function downloadBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
   function apiJson(url, opts) {
     return fetch(url, opts).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
@@ -313,6 +324,8 @@
     savedScorings: [],
     resumeFile: null,
     selectedSavedId: "",
+    consFileMeta: { s1: null, s2: null },
+    consReadSeq: { s1: 0, s2: 0 },
     session: null,
     activeEp: 0,
     selectedEps: [],
@@ -331,7 +344,15 @@
     maReviewedSet: new Set(),
     sessionStats: { meanConf: 0, meanAgr: 0 },
     domCache: { row1: "", row2: "", votes: "", consIrr: "", fsSum: "" },
-    probBarNodes: null
+    probBarNodes: null,
+    hypnoImgShowEvents: false,
+    hypnoImgSelectedMarkers: null,
+    hypnoImgMarkersRecId: null,
+    hypnoImgShowMa: false,
+    hypnoImgHighlightRem: (function () {
+      try { return localStorage.getItem("onera-scorer-hypimg-rem") !== "0"; } catch (e) { return true; }
+    })(),
+    hypnoImgIncludeTitle: false
   };
 
   var recCombo = null;
@@ -485,6 +506,7 @@
     customEegMs.setOptions(eegCands, defs.custom_eegs || []);
     syncConsensusUI();
     renderSavedScorings(rec.saved_scorings || []);
+    updateConsensusFilesUI();
   }
 
   var RESUME_DROP_HINT = "Or drop .Markers / .vmrk / .tsv / .csv / .txt / .json";
@@ -797,6 +819,261 @@
     if (in2 && in2.dataset.userEdited !== "1") in2.value = (f1 && f2 && inferred[1] !== "Scorer 2") ? inferred[1] : "";
   }
 
+  var _CLIENT_STAGE_ALIASES = {
+    W: "W", WAKE: "W", "0": "W",
+    N1: "N1", S1: "N1", "1": "N1",
+    N2: "N2", S2: "N2", "2": "N2",
+    N3: "N3", S3: "N3", "3": "N3",
+    S4: "S4", "4": "S4",
+    REM: "REM", R: "REM", "5": "REM",
+    ART: "ART", MT: "ART", MOVEMENT: "ART", "MOVEMENT TIME": "ART", "8": "ART",
+    "?": "UNS", UNS: "UNS", UNSCORED: "UNS", "-1": "UNS"
+  };
+
+  function _parseClientStageToken(rawTok) {
+    var s = String(rawTok == null ? "" : rawTok).trim();
+    s = s.replace(/^Sleep\s*stage\s*[:\s]+/i, "").trim();
+    s = s.replace(/\s*\+\s*MA\s*$/i, "").trim();
+    if (!s) return null;
+    return _CLIENT_STAGE_ALIASES[s.toUpperCase()] || null;
+  }
+
+  function truncateFilenameMiddle(name, maxLen) {
+    var s = String(name || "");
+    var limit = maxLen || 24;
+    if (s.length <= limit) return s;
+    var dotIdx = s.lastIndexOf(".");
+    var extLen = dotIdx > 0 ? (s.length - dotIdx) : 0;
+    var tailLen = Math.min(10, Math.max(6, extLen + 2));
+    var headLen = Math.max(5, limit - tailLen - 3);
+    if (headLen + tailLen + 3 >= s.length) return s;
+    return s.slice(0, headLen) + "..." + s.slice(s.length - tailLen);
+  }
+
+  function countScoringFileEpochs(filename, rawText) {
+    var text = String(rawText || "").replace(/^\ufeff/, "");
+    var fnLow = String(filename || "").toLowerCase();
+    if (/\.json$/i.test(fnLow)) {
+      var parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object") {
+        if (typeof parsed.n_epochs === "number") return parsed.n_epochs;
+        if (Array.isArray(parsed.final_stages)) return parsed.final_stages.length;
+      }
+      return 0;
+    }
+
+    var lines = text.split(/\r?\n/);
+    var firstNonEmpty = "";
+    for (var fi = 0; fi < lines.length; fi++) {
+      var tr = lines[fi].trim();
+      if (tr) { firstNonEmpty = tr; break; }
+    }
+    var firstLow = firstNonEmpty.toLowerCase();
+    var textLow = text.toLowerCase();
+
+    var isBidsTsv = /\.tsv$/i.test(fnLow) || (firstNonEmpty.indexOf("\t") >= 0 && firstLow.indexOf("onset") >= 0 && (firstLow.indexOf("trial_type") >= 0 || firstLow.indexOf("description") >= 0));
+    var isCsv = !isBidsTsv && (/\.csv$/i.test(fnLow) || (firstNonEmpty.indexOf(",") >= 0 && ((firstLow.indexOf("epoch") >= 0 && firstLow.indexOf("stage") >= 0) || (firstLow.indexOf("onset") >= 0 && firstLow.indexOf("description") >= 0))));
+    var isMarkers = !isBidsTsv && !isCsv && (/\.(markers|vmrk)$/i.test(fnLow) || textLow.indexOf("sleep stage") >= 0 || textLow.indexOf("[marker infos]") >= 0 || textLow.indexOf("type, description") >= 0);
+
+    var count = 0;
+    if (isBidsTsv) {
+      var hdrT = firstNonEmpty.split("\t").map(function (c) { return c.trim().toLowerCase(); });
+      var stIdxT = hdrT.indexOf("trial_type");
+      if (stIdxT < 0) stIdxT = hdrT.indexOf("description");
+      if (stIdxT < 0) stIdxT = hdrT.indexOf("stage");
+      var statIdxT = hdrT.indexOf("status");
+      if (stIdxT < 0) return 0;
+      var startedT = false;
+      for (var ti = 0; ti < lines.length; ti++) {
+        var lnT = lines[ti];
+        if (!lnT.trim()) continue;
+        if (!startedT) { startedT = true; continue; }
+        var colsT = lnT.split("\t");
+        if (statIdxT >= 0 && String(colsT[statIdxT] || "").trim().toLowerCase() === "event") continue;
+        if (_parseClientStageToken(colsT[stIdxT])) count++;
+      }
+      return count;
+    }
+
+    if (isCsv) {
+      var parseCsvLine = function (line) {
+        var res = [], cur = "", inQ = false;
+        for (var ci = 0; ci < line.length; ci++) {
+          var ch = line[ci];
+          if (ch === '"') { inQ = !inQ; }
+          else if (ch === "," && !inQ) { res.push(cur); cur = ""; }
+          else { cur += ch; }
+        }
+        res.push(cur);
+        return res;
+      };
+      var hdrC = parseCsvLine(firstNonEmpty).map(function (c) { return c.trim().toLowerCase(); });
+      var stIdxC = hdrC.indexOf("stage");
+      if (stIdxC < 0) stIdxC = hdrC.indexOf("stage_int");
+      if (stIdxC < 0) stIdxC = hdrC.indexOf("description");
+      if (stIdxC < 0) stIdxC = hdrC.indexOf("trial_type");
+      if (stIdxC < 0) return 0;
+      var startedC = false;
+      for (var ci2 = 0; ci2 < lines.length; ci2++) {
+        var lnC = lines[ci2];
+        if (!lnC.trim()) continue;
+        if (!startedC) { startedC = true; continue; }
+        var colsC = parseCsvLine(lnC);
+        if (_parseClientStageToken(colsC[stIdxC])) count++;
+      }
+      return count;
+    }
+
+    if (isMarkers) {
+      for (var mi = 0; mi < lines.length; mi++) {
+        var lsM = lines[mi].trim();
+        if (!lsM || lsM.charAt(0) === ";" || lsM.charAt(0) === "[") continue;
+        if (/^(Sampling rate|Brain Vision|DataFile|MarkerFile|Codepage|Type)/i.test(lsM)) continue;
+        lsM = lsM.replace(/^Mk\d+=/i, "");
+        var partsM = lsM.split(",");
+        if (partsM.length >= 4 && /sleep stage/i.test(partsM[0])) count++;
+      }
+      return count;
+    }
+
+    for (var xi = 0; xi < lines.length; xi++) {
+      var lsX = lines[xi].trim();
+      if (!lsX || lsX.charAt(0) === "#" || lsX.charAt(0) === ";" || lsX.indexOf("//") === 0) continue;
+      var toksX = lsX.split(/[\t,\s]+/);
+      if (toksX.length && _parseClientStageToken(toksX[0])) count++;
+    }
+    return count;
+  }
+
+  function renderConsensusFileSlot(slotNum, file, meta) {
+    var prefix = slotNum === 1 ? "cons_s1_" : "cons_s2_";
+    var btnEl = $(prefix + "file_btn");
+    var btnChk = $(prefix + "btn_check");
+    var pillEl = $(prefix + "file_pill");
+    var iconEl = $(prefix + "file_icon");
+    var nameEl = $(prefix + "file_name");
+    var epEl = $(prefix + "file_ep");
+    if (!pillEl || !nameEl) return;
+
+    if (!file) {
+      if (btnEl) btnEl.classList.remove("is-loaded");
+      if (btnChk) btnChk.classList.add("hidden");
+      pillEl.classList.remove("is-loaded");
+      pillEl.title = "No file selected";
+      if (iconEl) iconEl.classList.add("hidden");
+      nameEl.textContent = "No file selected";
+      if (epEl) {
+        epEl.textContent = "";
+        epEl.classList.add("hidden");
+      }
+      return;
+    }
+
+    var hasEp = Boolean(meta && typeof meta.epochs === "number" && !meta.error);
+    if (btnEl) btnEl.classList.add("is-loaded");
+    if (btnChk) btnChk.classList.remove("hidden");
+    pillEl.classList.add("is-loaded");
+    if (iconEl) iconEl.classList.remove("hidden");
+    nameEl.textContent = truncateFilenameMiddle(file.name, 22);
+    if (epEl) {
+      if (hasEp) {
+        epEl.textContent = "\u00b7 " + meta.epochs.toLocaleString() + " ep";
+        epEl.classList.remove("hidden");
+      } else {
+        epEl.textContent = "";
+        epEl.classList.add("hidden");
+      }
+    }
+    pillEl.title = file.name + (hasEp ? (" (" + meta.epochs.toLocaleString() + " epochs)") : "");
+  }
+
+  function updateConsensusFilesUI() {
+    var s1In = $("cons_s1_file_input");
+    var s2In = $("cons_s2_file_input");
+    var f1 = s1In && s1In.files && s1In.files[0];
+    var f2 = s2In && s2In.files && s2In.files[0];
+    var m1 = f1 ? state.consFileMeta.s1 : null;
+    var m2 = f2 ? state.consFileMeta.s2 : null;
+
+    renderConsensusFileSlot(1, f1 || null, m1);
+    renderConsensusFileSlot(2, f2 || null, m2);
+
+    var runBtn = $("run_consensus_btn");
+    if (runBtn) {
+      runBtn.classList.toggle("btn-sage", Boolean(f1 && f2));
+    }
+
+    var noteEl = $("cons_validation_note");
+    if (!noteEl) return;
+    var msgs = [];
+    var isErr = false;
+
+    if (f1 && m1 && (m1.error || m1.epochs === 0)) {
+      isErr = true;
+      msgs.push("Scorer 1 file (\u201c" + f1.name + "\u201d) has no readable sleep stage epochs.");
+    }
+    if (f2 && m2 && (m2.error || m2.epochs === 0)) {
+      isErr = true;
+      msgs.push("Scorer 2 file (\u201c" + f2.name + "\u201d) has no readable sleep stage epochs.");
+    }
+    if (!isErr && f1 && f2 && m1 && m2 && typeof m1.epochs === "number" && typeof m2.epochs === "number" && m1.epochs !== m2.epochs) {
+      var recHint = (state.recMeta && typeof state.recMeta.n_epochs_est === "number")
+        ? (" \u00b7 Recording has " + state.recMeta.n_epochs_est.toLocaleString() + " epochs.")
+        : "";
+      msgs.push(
+        "Epoch count mismatch: Scorer 1 has " + m1.epochs.toLocaleString() +
+        " epochs vs Scorer 2 has " + m2.epochs.toLocaleString() + " epochs" + recHint
+      );
+    }
+
+    if (msgs.length) {
+      noteEl.textContent = msgs.join(" ");
+      noteEl.className = "cons-validation-note " + (isErr ? "is-danger" : "is-warn");
+    } else {
+      noteEl.textContent = "";
+      noteEl.className = "cons-validation-note hidden";
+    }
+  }
+
+  function handleConsensusFileChange(slotNum) {
+    var key = slotNum === 1 ? "s1" : "s2";
+    var inputEl = $(slotNum === 1 ? "cons_s1_file_input" : "cons_s2_file_input");
+    var file = inputEl && inputEl.files && inputEl.files[0];
+    var seq = ++state.consReadSeq[key];
+
+    if (!file) {
+      state.consFileMeta[key] = null;
+      syncConsensusLabelsFromFiles();
+      updateConsensusFilesUI();
+      return;
+    }
+
+    state.consFileMeta[key] = { name: file.name, epochs: null, error: false };
+    syncConsensusLabelsFromFiles();
+    updateConsensusFilesUI();
+    if (hasSelectedConsensusFiles()) setConsensusExpanded(true);
+
+    if (typeof FileReader !== "undefined") {
+      var reader = new FileReader();
+      reader.onload = function () {
+        if (state.consReadSeq[key] !== seq) return;
+        try {
+          var nEp = countScoringFileEpochs(file.name, String(reader.result || ""));
+          state.consFileMeta[key] = { name: file.name, epochs: nEp, error: false };
+        } catch (err) {
+          state.consFileMeta[key] = { name: file.name, epochs: null, error: true };
+        }
+        updateConsensusFilesUI();
+      };
+      reader.onerror = function () {
+        if (state.consReadSeq[key] !== seq) return;
+        state.consFileMeta[key] = { name: file.name, epochs: null, error: true };
+        updateConsensusFilesUI();
+      };
+      reader.readAsText(file);
+    }
+  }
+
   function scrollToProgressBar() {
     requestAnimationFrame(function () {
       var el = $("progress_section");
@@ -953,6 +1230,7 @@
     var finals = ep.final_stage;
     var flagged = ep.is_flagged;
     var edited = ep.is_manual_edit;
+    var hasMa = ep.has_ma || [];
     var hovers = ep.hover_text;
     var ovSrcs = ep.override_source;
     var baseStats = ep.base_status;
@@ -964,9 +1242,11 @@
     var lastScoredY = null;
     var stageY = new Array(nEp);
     var artIdx = [];
+    var maIdx = [];
     var isArtArr = new Uint8Array(nEp);
 
     for (var i = 0; i < nEp; i++) {
+      if (hasMa[i]) maIdx.push(i);
       var st = finals[i];
       var yv;
       if (st in STAGE_Y_MAP) {
@@ -1016,7 +1296,8 @@
     var lblEd = [];
 
     for (var j = 0; j < nEp; j++) {
-      var visible = isManual || state.showAll || flagged[j] || edited[j] || isArtArr[j];
+      var isMa = Boolean(hasMa[j]);
+      var visible = isManual || state.showAll || flagged[j] || edited[j] || isArtArr[j] || isMa;
       if (!visible) continue;
       visIdx.push(j);
       visHover.push(hovers[j]);
@@ -1047,8 +1328,9 @@
           if (isCons ? (isEd || (isFl && isRes)) : isEd) visKind.push("edit");
           else if (isFl) visKind.push("flag");
           else if (isSel) visKind.push("sel");
+          else if (!state.showAll && isMa) visKind.push("ma_only");
           else visKind.push("norm");
-          visR.push(isSel ? 5.0 : ((isFl || isEd) ? 4.0 : 3.2));
+          visR.push(isSel ? 5.0 : ((isFl || isEd) ? 4.0 : (isMa && !state.showAll ? 3.5 : 3.2)));
         }
         // lblEd encoding: 0=flagged, 1=edited/resolved, 2=ART
         if (isEd || isFl || isA) {
@@ -1063,6 +1345,7 @@
       s2StageY: s2StageY,
       s2DiffMask: s2DiffMask,
       artIdx: artIdx,
+      maIdx: maIdx,
       visIdx: visIdx,
       visKind: visKind,
       visR: visR,
@@ -1107,15 +1390,6 @@
       );
     }
 
-    var timings = sess.init_timings;
-    var timingPill = "";
-    if (timings) {
-      var tStr = isManual
-        ? ("Load " + timings.load_s.toFixed(1) + "s · Ref " + timings.resample_s.toFixed(1) + "s · Filter " + timings.filter_s.toFixed(1) + "s (" + timings.total_s.toFixed(1) + "s)")
-        : ("Load " + timings.load_s.toFixed(1) + "s · Resample " + timings.resample_s.toFixed(1) + "s · YASA " + timings.yasa_s.toFixed(1) + "s · Filter " + timings.filter_s.toFixed(1) + "s (" + timings.total_s.toFixed(1) + "s)");
-      timingPill = pillHtml("Init:", tStr, "transparent", "var(--onera-border)", "var(--onera-muted)", false, "onera-fs-hide-pill");
-    }
-
     var rf = sess.resumed_from;
     var resumePills = "";
     if (rf) {
@@ -1141,7 +1415,7 @@
         pillHtml("Scored:", nScored + " / " + nEp + " (" + pctSc.toFixed(1) + "%)", nUns === 0 ? "var(--onera-sage-bg)" : null, nUns === 0 ? "var(--onera-sage-border)" : null, nUns === 0 ? "var(--onera-sage-fg)" : null, false) +
         pillHtml("Remaining Unscored:", String(nUns), nUns === 0 ? "var(--onera-sage-bg)" : null, nUns === 0 ? "var(--onera-sage-border)" : null, nUns === 0 ? "var(--onera-sage-fg)" : null, false) +
         pillHtml("Channels:", visChs.join(", "), null, null, null, false, "onera-fs-hide-pill") +
-        resumePills + timingPill;
+        resumePills;
 
       var stagePill = "";
       var isArtM = ep.final_stage[idx] === "ART";
@@ -1189,7 +1463,7 @@
         pillHtml("Cohen's κ:", kapTxt) +
         pillHtml("Resolved:", nRes + " / " + nTotC, nRes > 0 ? "var(--onera-sky-bg)" : null, nRes > 0 ? "var(--onera-sky-border)" : null, nRes > 0 ? "var(--onera-sky-fg)" : null, false) +
         pillHtml("Unresolved:", String(nUnres), nUnres > 0 ? "var(--onera-coral-bg)" : "var(--onera-sage-bg)", nUnres > 0 ? "var(--onera-coral-border)" : "var(--onera-sage-border)", nUnres > 0 ? "var(--onera-coral-fg)" : "var(--onera-sage-fg)", true) +
-        tiePill + timingPill;
+        tiePill;
 
       var s1Disp = cons.scorer1_stage[idx] + (cons.scorer1_ma[idx] ? "+MA" : "");
       var s2Disp = cons.scorer2_stage[idx] + (cons.scorer2_ma[idx] ? "+MA" : "");
@@ -1230,7 +1504,7 @@
         (isMultiEeg ? pillHtml("Agreement:", meanAgr.toFixed(1) + "%") : "") +
         pillHtml("Flagged (<" + Math.round(sess.thresh) + "%):", String(nFlagged), nFlagged > 0 ? "var(--onera-coral-bg)" : "var(--onera-sage-bg)", nFlagged > 0 ? "var(--onera-coral-border)" : "var(--onera-sage-border)", nFlagged > 0 ? "var(--onera-coral-fg)" : "var(--onera-sage-fg)") +
         pillHtml("Manual Edits:", String(nEdited), nEdited > 0 ? "var(--onera-sky-bg)" : null, nEdited > 0 ? "var(--onera-sky-border)" : null, nEdited > 0 ? "var(--onera-sky-fg)" : null) +
-        resumePills + timingPill;
+        resumePills;
 
       var epConf = Number(ep.confidence_pct[idx] || 0);
       var confLow = epConf < Number(sess.thresh);
@@ -1313,6 +1587,8 @@
       var hasYasa = Boolean(sess.has_yasa);
 
       $("prob_ep_num").textContent = "Ep #" + (idx + 1);
+      if ($("prob_stage_val")) $("prob_stage_val").textContent = ep.final_stage[idx] || "—";
+      if ($("prob_ma_tag")) $("prob_ma_tag").classList.toggle("hidden", !Boolean(ep.has_ma[idx]));
       var badge = $("prob_cue_badge");
 
       if (isConsMode) {
@@ -1401,7 +1677,9 @@
           $("prob_votes").innerHTML = votesHtml;
           state.domCache.votes = votesHtml;
         }
-        $("prob_thresh_lbl").textContent = "Thresh " + Math.round(thresh) + "%";
+        var showThreshLine = !isConsMode || Boolean(sess.consensus && sess.consensus.auto_resolve_yasa);
+        if ($("prob_thresh_foot")) $("prob_thresh_foot").classList.toggle("hidden", !showThreshLine);
+        $("prob_thresh_lbl").textContent = isConsMode ? ("Tie-break ≥" + Math.round(thresh) + "%") : ("Thresh " + Math.round(thresh) + "%");
 
         var barNodes = ensureProbBarNodes();
         if (barNodes) {
@@ -1413,9 +1691,12 @@
             var pvW = Math.min(100.0, Math.max(0.0, pv));
             bn.bar.classList.toggle("is-winner", isW);
             bn.bar.style.borderColor = isW ? "var(--onera-sky-border)" : "";
-            bn.bar.title = bn.sname + ": " + pv.toFixed(1) + "% (threshold " + Math.round(thresh) + "%)";
+            bn.bar.title = showThreshLine
+              ? (bn.sname + ": " + pv.toFixed(1) + "% (" + (isConsMode ? "tie-break ≥" : "threshold ") + Math.round(thresh) + "%)")
+              : (bn.sname + ": " + pv.toFixed(1) + "%");
             bn.fill.style.width = pvW.toFixed(1) + "%";
             bn.fill.style.background = isW ? "var(--onera-prob-win-bg)" : "var(--onera-prob-sec-bg)";
+            bn.thr.style.display = showThreshLine ? "" : "none";
             bn.thr.style.left = thStr;
             bn.val.textContent = pv.toFixed(1) + "%";
           }
@@ -1472,6 +1753,43 @@
     }
   }
 
+  function updateExportNotationNote() {
+    var el = $("export_notation_note");
+    if (!el) return;
+    if (!state.session || !state.session.epochs || !Array.isArray(state.session.epochs.final_stage)) {
+      el.classList.add("hidden");
+      return;
+    }
+    var rad = document.querySelector('input[name="notation_radio"]:checked');
+    var useRk = Boolean(rad && rad.value === "RK");
+    if (useRk) {
+      el.classList.add("hidden");
+      return;
+    }
+    var finals = state.session.epochs.final_stage;
+    var nS4 = 0;
+    var nMt = 0;
+    for (var i = 0; i < finals.length; i++) {
+      var st = String(finals[i] || "").trim().toUpperCase();
+      if (st === "S4") nS4++;
+      else if (st === "MT") nMt++;
+    }
+    if (nS4 === 0 && nMt === 0) {
+      el.classList.add("hidden");
+      return;
+    }
+    var msg;
+    if (nS4 > 0 && nMt > 0) {
+      msg = "Note: " + nS4 + " S4 epoch(s) will be merged into N3, and " + nMt + " MT epoch(s) will map to ART under AASM notation.";
+    } else if (nS4 > 0) {
+      msg = "Note: " + nS4 + " S4 epoch(s) will be merged into N3 under AASM notation.";
+    } else {
+      msg = "Note: " + nMt + " MT epoch(s) will map to ART under AASM notation.";
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
   function updateToolbarState() {
     if (!state.session) return;
     var isManual = state.session.is_manual_mode;
@@ -1485,6 +1803,8 @@
     ["btn_stage_w", "btn_stage_n1", "btn_stage_n2", "btn_stage_n3", "btn_stage_s4", "btn_stage_rem", "btn_stage_art", "btn_toggle_ma"].forEach(function (id) {
       $(id).disabled = !hasSel;
     });
+    var allHaveMa = hasSel && state.selectedEps.every(function (i) { return Boolean(state.session.epochs.has_ma[i]); });
+    $("btn_toggle_ma").classList.toggle("is-ma-active", allHaveMa);
     if ($("cons_accept_s1_btn")) $("cons_accept_s1_btn").disabled = !hasSel;
     if ($("cons_accept_s2_btn")) $("cons_accept_s2_btn").disabled = !hasSel;
   }
@@ -1568,13 +1888,14 @@
     var flagged = sess.flagged_indices || [];
     var stageDiff = cons.stage_diff || [];
     var maDiff = cons.ma_diff || [];
+    var yasaRes = cons.yasa_resolved || [];
     var flagMaDiffs = Boolean(cons.flag_ma_diffs);
     var isEd = sess.epochs.is_manual_edit;
     var unresolved = [];
     var nUnresStage = 0;
     for (var i = 0; i < flagged.length; i++) {
       var idx = flagged[i];
-      var stUnres = Boolean(stageDiff[idx]) && !isEd[idx];
+      var stUnres = Boolean(stageDiff[idx]) && !Boolean(yasaRes[idx]) && !isEd[idx];
       var maUnres = Boolean(flagMaDiffs && maDiff[idx]) && !state.maReviewedSet.has(idx) && !isEd[idx];
       if (stUnres || maUnres) {
         unresolved.push(idx);
@@ -1685,6 +2006,7 @@
         state.session.consensus.counts = res.consensus_counts;
       }
       updateExportConflictCallout();
+      updateExportNotationNote();
     }
   }
 
@@ -1785,9 +2107,11 @@
 
     $("hypno_title").textContent = (isCons ? "Interactive Consensus Hypnogram — " : (isManual ? "Interactive Manual Hypnogram — " : "Interactive Hypnogram — ")) + sess.recording_label;
     var s2Name = (sess.consensus && sess.consensus.scorer2_label) ? sess.consensus.scorer2_label : "Scorer 2";
+    var maLegendItem = "<span style='display:inline-block;color:var(--onera-ma-accent);font-size:9.5px;line-height:1;vertical-align:middle;margin-right:3px;'>▲</span>+MA";
     var legendItems = isManual ? [
       "<span style='display:inline-block;width:12px;height:2px;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Stage",
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
+      maLegendItem,
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Edited",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Imported",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-muted);vertical-align:middle;margin-right:3px;'></span>Wake Ov.",
@@ -1797,18 +2121,33 @@
       "<span style='display:inline-block;width:12px;height:2px;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Consensus",
       "<span style='display:inline-block;width:14px;height:0;border-top:2px dashed var(--onera-muted);vertical-align:middle;margin-right:3px;'></span>" + escHtml(s2Name) + " Diff",
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
+      maLegendItem,
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-coral-dot);vertical-align:middle;margin-right:3px;'></span>Unresolved",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Resolved",
       "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--onera-sel-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
     ] : [
       "<span style='display:inline-block;width:12px;height:2px;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Stage",
       "<span style='display:inline-block;width:10px;height:2.5px;background:var(--onera-coral-dot);vertical-align:middle;margin-right:2px;'></span><span style='display:inline-block;width:7px;height:7px;background:var(--onera-coral-dot);border:1px solid var(--onera-surface);vertical-align:middle;margin-right:3px;'></span>ART",
+      maLegendItem,
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-coral-dot);vertical-align:middle;margin-right:3px;'></span>Flagged",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sage-dot);vertical-align:middle;margin-right:3px;'></span>Edited",
       "<span style='display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--onera-sky-solid);vertical-align:middle;margin-right:3px;'></span>Normal",
       "<span style='display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--onera-sel-ring);vertical-align:middle;margin-right:3px;'></span>Selected"
     ]);
     $("hypno_legend").innerHTML = legendItems.map(function (it) { return "<span style='white-space:nowrap;'>" + it + "</span>"; }).join("");
+
+    var evMarkers = sess.event_markers || [];
+    var availMarkerSet = new Set(evMarkers.map(function (m) { return m.label; }));
+    if (state.hypnoImgMarkersRecId !== sess.recording_id || !(state.hypnoImgSelectedMarkers instanceof Set)) {
+      state.hypnoImgMarkersRecId = sess.recording_id;
+      state.hypnoImgSelectedMarkers = new Set(availMarkerSet);
+    } else {
+      var filteredMarkers = new Set();
+      state.hypnoImgSelectedMarkers.forEach(function (lbl) {
+        if (availMarkerSet.has(lbl)) filteredMarkers.add(lbl);
+      });
+      state.hypnoImgSelectedMarkers = filteredMarkers;
+    }
 
     $("workspace_section").classList.remove("hidden");
     $("export_section").classList.remove("hidden");
@@ -1823,6 +2162,7 @@
     $("export_dir_input").value = sess.default_output_dir || $("output_dir_input").value || ".";
     syncExportFormatFields();
     updateExportConflictCallout();
+    updateExportNotationNote();
     $("export_unscored_callout").classList.add("hidden");
     $("export_status_callout").classList.add("hidden");
     $("export_preview_pre").classList.add("hidden");
@@ -1891,6 +2231,7 @@
     updateSummaryAndSidebar();
     updateToolbarState();
     updateExportConflictCallout();
+    updateExportNotationNote();
   }
 
   function snapshotEpochsForUndo(targets) {
@@ -2018,6 +2359,7 @@
       updateSummaryAndSidebar();
       updateToolbarState();
       updateExportConflictCallout();
+      updateExportNotationNote();
 
       var seq = ++state.editSeq;
       enqueueMutation("/api/edits/undo", null, seq, restored, { errPrefix: "Undo failed: " });
@@ -2325,6 +2667,8 @@
       var bodyEl = $("scoring_how_body");
       if (!titleEl || !bodyEl) return;
       var sess = state.session;
+      var maHowLine = "<p>Micro-arousals (<code>+MA</code>) are not scored automatically by YASA; if needed, tag brief 3–14 s arousals manually using the <strong>+ MA</strong> button or the <code>G</code> key.</p>";
+      var waveHowLine = "<li><strong>Waveform Controls:</strong> Drag horizontally to pan across epochs, hold <code>Alt</code> + Drag (or toggle <strong>Ruler</strong>; press <code>Esc</code> to clear) to measure duration &amp; amplitude, toggle <strong>75 µV Guide</strong> for <code>±37.5 µV</code> slow-wave reference lines on EEG rows, and drag a channel's left grip to reorder.</li>";
       if (sess && sess.is_manual_mode) {
         var resumeNameStr = sess.resumed_from ? (sess.resumed_from.filename || sess.resumed_from) : "";
         var resumeNote = resumeNameStr ? (" Loaded from <code>" + escHtml(resumeNameStr) + "</code>.") : "";
@@ -2332,13 +2676,15 @@
         bodyEl.innerHTML =
           "<div class='how-item'>" +
             "<div class='how-item-title'>What this step does</div>" +
-            "<p>Score 30-second epochs from scratch (or continue from a saved scoring file) using your EEG, EOG, and EMG traces." + resumeNote + "</p>" +
+            "<p>The night is sectionned into 30-second epochs. You can now score the entire night manually." + resumeNote + "</p>" +
+            maHowLine +
           "</div>" +
           "<div class='how-item'>" +
             "<div class='how-item-title'>How to use it</div>" +
             "<ol class='how-modes-list'>" +
               "<li>Click any epoch on the hypnogram or use <strong>Prev Ep</strong> / <strong>Next Ep</strong> (<code>←</code> / <code>→</code>) to step through the night.</li>" +
               "<li>Inspect the EEG, EOG, and EMG traces (use <code>↑</code> / <code>↓</code> to adjust amplitude if needed).</li>" +
+              waveHowLine +
               "<li>Assign a stage with the buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA).</li>" +
               "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
             "</ol>" +
@@ -2352,13 +2698,15 @@
         bodyEl.innerHTML =
           "<div class='how-item'>" +
             "<div class='how-item-title'>What this step does</div>" +
-            "<p>Compares <strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> epoch-by-epoch so you can review disagreements and create one final hypnogram.</p>" +
+            "<p>Compares <strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> epoch-by-epoch so you can review disagreements and create one final hypnogram. Only epochs where the two scorers disagree" + (cons.flag_ma_diffs ? " (or differ on <code>+MA</code>)" : "") + " are flagged; YASA 3rd opinion is informational only and never flags epochs where both scorers agree.</p>" +
+            maHowLine +
           "</div>" +
           "<div class='how-item'>" +
             "<div class='how-item-title'>How to use it</div>" +
             "<ol class='how-modes-list'>" +
               "<li>Click <strong>Prev Flag</strong> / <strong>Next Flag</strong> to jump straight to each disagreement.</li>" +
               "<li>Inspect the waveforms and both scorers' labels in the right panel" + (sess.has_yasa ? " (along with YASA's probabilities)." : ".") + "</li>" +
+              waveHowLine +
               "<li>Click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong>, or press a stage key (<code>0</code>–<code>3</code>, <code>5</code>, <code>F</code>, <code>G</code>) to set the final stage.</li>" +
               "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
             "</ol>" +
@@ -2372,12 +2720,14 @@
           "<div class='how-item'>" +
             "<div class='how-item-title'>What this step does</div>" +
             "<p>The YASA model has scored the entire night. Now you can manually review and edit the flagged (red) epochs that fall under the selected confidence threshold." + resumedAuto + "</p>" +
+            maHowLine +
           "</div>" +
           "<div class='how-item'>" +
             "<div class='how-item-title'>How to use it</div>" +
             "<ol class='how-modes-list'>" +
               "<li>Click <strong>Prev Flag</strong> / <strong>Next Flag</strong> to jump to uncertain epochs (or check <strong>Show All Epochs</strong> to browse the whole night).</li>" +
               "<li>Inspect the EEG, EOG, and EMG traces alongside the stage probabilities on the right.</li>" +
+              waveHowLine +
               "<li>Assign a stage using the buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA).</li>" +
               "<li>Use <strong>Export</strong> at the bottom when finished.</li>" +
             "</ol>" +
@@ -2500,21 +2850,12 @@
     }
 
     $("cons_s1_file_input").onchange = function () {
-      var f = $("cons_s1_file_input").files && $("cons_s1_file_input").files[0];
-      var el = $("cons_s1_file_name");
-      el.textContent = f ? f.name : "No file selected";
-      el.title = f ? f.name : "";
-      syncConsensusLabelsFromFiles();
-      if (hasSelectedConsensusFiles()) setConsensusExpanded(true);
+      handleConsensusFileChange(1);
     };
     $("cons_s2_file_input").onchange = function () {
-      var f = $("cons_s2_file_input").files && $("cons_s2_file_input").files[0];
-      var el = $("cons_s2_file_name");
-      el.textContent = f ? f.name : "No file selected";
-      el.title = f ? f.name : "";
-      syncConsensusLabelsFromFiles();
-      if (hasSelectedConsensusFiles()) setConsensusExpanded(true);
+      handleConsensusFileChange(2);
     };
+    updateConsensusFilesUI();
     ["cons_s1_label_input", "cons_s2_label_input"].forEach(function (id) {
       $(id).addEventListener("input", function () {
         $(id).dataset.userEdited = $(id).value.trim() ? "1" : "";
@@ -2576,7 +2917,7 @@
       if (!state.showAll) {
         var ep = state.session.epochs;
         state.selectedEps = state.selectedEps.filter(function (i) {
-          return ep.is_flagged[i] || ep.final_stage[i] === "ART";
+          return ep.is_flagged[i] || ep.final_stage[i] === "ART" || ep.has_ma[i];
         });
       }
       hypnoView.updateState(computeHypnoDerived(), state.activeEp, state.selectedEps, false);
@@ -2617,6 +2958,16 @@
       if (e.key === "Escape" && updateModalEl && !updateModalEl.classList.contains("hidden")) {
         e.preventDefault();
         closeUpdateModal();
+        return;
+      }
+      if (e.key === "Escape" && _hypnoImgMenuState.el && !_hypnoImgMenuState.el.classList.contains("hidden")) {
+        e.preventDefault();
+        closeHypnoImgExportMenu();
+        return;
+      }
+      if (e.key === "Escape" && waveView && waveView.hasRuler && waveView.hasRuler()) {
+        e.preventDefault();
+        waveView.clearRuler();
         return;
       }
       if (e.key === "Escape" && state.isFS && !getFsEl()) {
@@ -2674,6 +3025,9 @@
     }, true);
 
     $("export_format_select").onchange = syncExportFormatFields;
+    document.querySelectorAll('input[name="notation_radio"]').forEach(function (radEl) {
+      radEl.addEventListener("change", updateExportNotationNote);
+    });
     $("export_preview_btn").onclick = function () {
       var payload = getExportPayload();
       state.editQueue.then(function () {
@@ -2753,18 +3107,343 @@
         var fname = m ? m[1] : (payload.filename || "hypnogram.txt");
         return res.blob().then(function (blob) { return { blob: blob, fname: fname }; });
       }).then(function (obj) {
-        var url = URL.createObjectURL(obj.blob);
-        var a = document.createElement("a");
-        a.href = url;
-        a.download = obj.fname;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        downloadBlob(obj.blob, obj.fname);
       }).catch(function (err) {
         alert(err.message);
       });
     };
+
+    var _hypnoImgMenuState = { el: null, activeBtn: null, docBound: false };
+
+    function themeDisplayName(theme) {
+      if (theme === "night") return "Night (Twilight Blue)";
+      if (theme === "dark") return "Dark OLED (#000000)";
+      return "Light";
+    }
+
+    function closeHypnoImgExportMenu() {
+      if (_hypnoImgMenuState.el) _hypnoImgMenuState.el.classList.add("hidden");
+      if (_hypnoImgMenuState.activeBtn) {
+        _hypnoImgMenuState.activeBtn.setAttribute("aria-expanded", "false");
+      }
+      _hypnoImgMenuState.activeBtn = null;
+    }
+
+    function positionHypnoImgExportMenu(menu, btnEl) {
+      if (!menu || menu.classList.contains("hidden") || !btnEl) return;
+      var rect = btnEl.getBoundingClientRect();
+      var mw = menu.offsetWidth || 266;
+      var mh = menu.offsetHeight || 228;
+      var left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+      var top = rect.bottom + 6;
+      if (top + mh > window.innerHeight - 8 && rect.top - mh - 6 > 8) {
+        top = rect.top - mh - 6;
+      }
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+    }
+
+    function updateHypnoImgMarkerCountLbl(menu) {
+      var lblEl = menu.querySelector("#hyp_img_marker_picker_lbl");
+      if (!lblEl) return;
+      var markers = (state.session && state.session.event_markers) || [];
+      if (!markers.length) {
+        lblEl.textContent = "Markers to display:";
+        return;
+      }
+      var selCount = 0;
+      if (state.hypnoImgSelectedMarkers instanceof Set) {
+        markers.forEach(function (m) {
+          if (state.hypnoImgSelectedMarkers.has(m.label)) selCount++;
+        });
+      }
+      lblEl.textContent = "Markers to display (" + selCount + "/" + markers.length + "):";
+    }
+
+    function renderHypnoImgMarkerPicker(menu) {
+      var picker = menu.querySelector("#hyp_img_marker_picker");
+      var listEl = menu.querySelector("#hyp_img_marker_list");
+      if (!picker || !listEl) return;
+      var show = Boolean(state.hypnoImgShowEvents);
+      picker.classList.toggle("hidden", !show);
+      if (!show) return;
+
+      var markers = (state.session && state.session.event_markers) || [];
+      if (!(state.hypnoImgSelectedMarkers instanceof Set)) {
+        state.hypnoImgSelectedMarkers = new Set(markers.map(function (m) { return m.label; }));
+      }
+      updateHypnoImgMarkerCountLbl(menu);
+      listEl.innerHTML = "";
+      if (!markers.length) {
+        var emptyEl = document.createElement("div");
+        emptyEl.className = "fig-marker-empty";
+        emptyEl.textContent = "No event markers in this recording.";
+        listEl.appendChild(emptyEl);
+        return;
+      }
+      markers.forEach(function (m) {
+        var row = document.createElement("label");
+        row.className = "fig-marker-row";
+        row.title = m.label + " (" + m.count + ")";
+
+        var cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = state.hypnoImgSelectedMarkers.has(m.label);
+        cb.onchange = function () {
+          if (cb.checked) state.hypnoImgSelectedMarkers.add(m.label);
+          else state.hypnoImgSelectedMarkers.delete(m.label);
+          updateHypnoImgMarkerCountLbl(menu);
+        };
+
+        var nameSpan = document.createElement("span");
+        nameSpan.className = "fig-marker-name";
+        nameSpan.textContent = m.label;
+
+        var cntSpan = document.createElement("span");
+        cntSpan.className = "fig-marker-cnt";
+        cntSpan.textContent = "(" + m.count + ")";
+
+        row.appendChild(cb);
+        row.appendChild(nameSpan);
+        row.appendChild(cntSpan);
+        listEl.appendChild(row);
+      });
+    }
+
+    function syncHypnoImgMenuState(menu) {
+      var subEl = menu.querySelector("#hyp_img_theme_sub");
+      if (subEl) {
+        subEl.textContent = "High-res PNG in active " + themeDisplayName(currentTheme) + " palette";
+      }
+      var evChk = menu.querySelector("#hyp_img_events_chk");
+      if (evChk) evChk.checked = Boolean(state.hypnoImgShowEvents);
+      renderHypnoImgMarkerPicker(menu);
+      var maChk = menu.querySelector("#hyp_img_ma_chk");
+      if (maChk) maChk.checked = Boolean(state.hypnoImgShowMa);
+      var maLbl = menu.querySelector("#hyp_img_ma_lbl");
+      if (maLbl) {
+        var nMa = 0;
+        var hasMaArr = (state.session && state.session.epochs && state.session.epochs.has_ma) || [];
+        for (var mai = 0; mai < hasMaArr.length; mai++) {
+          if (hasMaArr[mai]) nMa++;
+        }
+        maLbl.textContent = nMa > 0 ? ("Show +MA ticks (" + nMa + ")") : "Show +MA ticks";
+      }
+      var remChk = menu.querySelector("#hyp_img_rem_chk");
+      if (remChk) remChk.checked = Boolean(state.hypnoImgHighlightRem);
+      var titleChk = menu.querySelector("#hyp_img_apa_title_chk");
+      if (titleChk) titleChk.checked = Boolean(state.hypnoImgIncludeTitle);
+    }
+
+    function ensureHypnoImgExportMenu() {
+      if (_hypnoImgMenuState.el) return _hypnoImgMenuState.el;
+      var menu = document.createElement("div");
+      menu.id = "hypno_img_export_menu";
+      menu.className = "fig-export-menu hidden";
+      menu.setAttribute("role", "menu");
+      menu.innerHTML =
+        "<button type='button' class='fig-export-item' data-mode='theme_png' role='menuitem'>" +
+          "<span>Current Theme PNG</span>" +
+          "<span id='hyp_img_theme_sub' class='fig-export-sub'>High-res PNG in active Light palette</span>" +
+        "</button>" +
+        "<button type='button' class='fig-export-item' data-mode='apa_png' role='menuitem'>" +
+          "<span>APA 7th — Publication PNG (300 DPI)</span>" +
+          "<span class='fig-export-sub'>Pure white, open axes, publication-ready</span>" +
+        "</button>" +
+        "<button type='button' class='fig-export-item' data-mode='apa_svg' role='menuitem'>" +
+          "<span>APA 7th — Vector SVG</span>" +
+          "<span class='fig-export-sub'>Editable vector graphics for manuscripts</span>" +
+        "</button>" +
+        "<div class='fig-export-divider'></div>" +
+        "<label class='fig-export-toggle'>" +
+          "<input type='checkbox' id='hyp_img_events_chk' />" +
+          "<span>Show event markers</span>" +
+        "</label>" +
+        "<div id='hyp_img_marker_picker' class='fig-marker-picker hidden'>" +
+          "<div class='fig-marker-picker-head'>" +
+            "<span id='hyp_img_marker_picker_lbl' class='fig-marker-picker-lbl'>Markers to display:</span>" +
+            "<span class='fig-marker-picker-actions'>" +
+              "<button type='button' id='hyp_img_markers_all' class='fig-marker-link'>All</button>" +
+              "<span class='fig-marker-sep'>/</span>" +
+              "<button type='button' id='hyp_img_markers_none' class='fig-marker-link'>None</button>" +
+            "</span>" +
+          "</div>" +
+          "<div id='hyp_img_marker_list' class='fig-marker-list'></div>" +
+        "</div>" +
+        "<label class='fig-export-toggle'>" +
+          "<input type='checkbox' id='hyp_img_ma_chk' />" +
+          "<span id='hyp_img_ma_lbl'>Show +MA ticks</span>" +
+        "</label>" +
+        "<label class='fig-export-toggle'>" +
+          "<input type='checkbox' id='hyp_img_rem_chk' />" +
+          "<span>Highlight REM</span>" +
+        "</label>" +
+        "<label class='fig-export-toggle'>" +
+          "<input type='checkbox' id='hyp_img_apa_title_chk' />" +
+          "<span>Include title in APA export</span>" +
+        "</label>";
+      document.body.appendChild(menu);
+
+      var evChk = menu.querySelector("#hyp_img_events_chk");
+      var pickerEl = menu.querySelector("#hyp_img_marker_picker");
+      var allBtn = menu.querySelector("#hyp_img_markers_all");
+      var noneBtn = menu.querySelector("#hyp_img_markers_none");
+      var maChk = menu.querySelector("#hyp_img_ma_chk");
+      var remChk = menu.querySelector("#hyp_img_rem_chk");
+      var titleChk = menu.querySelector("#hyp_img_apa_title_chk");
+      syncHypnoImgMenuState(menu);
+
+      evChk.onchange = function () {
+        state.hypnoImgShowEvents = Boolean(evChk.checked);
+        renderHypnoImgMarkerPicker(menu);
+        positionHypnoImgExportMenu(menu, _hypnoImgMenuState.activeBtn || $("export_hypno_img_btn"));
+      };
+      if (pickerEl) {
+        pickerEl.onclick = function (ev) { ev.stopPropagation(); };
+      }
+      if (allBtn) {
+        allBtn.onclick = function (ev) {
+          ev.stopPropagation();
+          var markers = (state.session && state.session.event_markers) || [];
+          state.hypnoImgSelectedMarkers = new Set(markers.map(function (m) { return m.label; }));
+          renderHypnoImgMarkerPicker(menu);
+        };
+      }
+      if (noneBtn) {
+        noneBtn.onclick = function (ev) {
+          ev.stopPropagation();
+          state.hypnoImgSelectedMarkers = new Set();
+          renderHypnoImgMarkerPicker(menu);
+        };
+      }
+      maChk.onchange = function () {
+        state.hypnoImgShowMa = Boolean(maChk.checked);
+      };
+      remChk.onchange = function () {
+        state.hypnoImgHighlightRem = Boolean(remChk.checked);
+        try { localStorage.setItem("onera-scorer-hypimg-rem", state.hypnoImgHighlightRem ? "1" : "0"); } catch (e) {}
+      };
+      titleChk.onchange = function () {
+        state.hypnoImgIncludeTitle = Boolean(titleChk.checked);
+      };
+
+      menu.querySelectorAll(".fig-export-toggle").forEach(function (lbl) {
+        lbl.onclick = function (ev) { ev.stopPropagation(); };
+      });
+
+      menu.querySelectorAll(".fig-export-item").forEach(function (itemBtn) {
+        itemBtn.onclick = function (ev) {
+          ev.stopPropagation();
+          var mode = itemBtn.dataset.mode || "theme_png";
+          var btn = _hypnoImgMenuState.activeBtn || $("export_hypno_img_btn");
+          closeHypnoImgExportMenu();
+          if (!state.session) return;
+
+          var isApa = mode === "apa_png" || mode === "apa_svg";
+          var fmt = mode === "apa_svg" ? "svg" : "png";
+          var rad = document.querySelector('input[name="notation_radio"]:checked');
+          var useRk = Boolean(rad && rad.value === "RK");
+          var stem = state.session.stem || "recording";
+          var fallbackName = isApa
+            ? (stem + "_hypnogram_APA7." + fmt)
+            : (stem + "_hypnogram_" + currentTheme + ".png");
+
+          var prevTxt = btn ? btn.textContent : "";
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = "Exporting…";
+          }
+
+          state.editQueue.then(function () {
+            return fetch("/api/export/hypnogram_image", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                style: isApa ? "apa" : "theme",
+                theme: currentTheme,
+                fmt: fmt,
+                show_events: Boolean(state.hypnoImgShowEvents),
+                selected_markers: state.hypnoImgShowEvents
+                  ? Array.from(state.hypnoImgSelectedMarkers || [])
+                  : null,
+                show_ma: Boolean(state.hypnoImgShowMa),
+                highlight_rem: Boolean(state.hypnoImgHighlightRem),
+                include_title: isApa ? Boolean(state.hypnoImgIncludeTitle) : false,
+                use_rk: useRk,
+                title: state.session.recording_label ? ("Hypnogram — " + state.session.recording_label) : ""
+              })
+            });
+          }).then(function (res) {
+            if (!res.ok) {
+              return res.json().catch(function () { return {}; }).then(function (d) {
+                throw new Error((d && d.detail) || ("Hypnogram image export failed (" + res.status + ")"));
+              });
+            }
+            var cd = res.headers.get("Content-Disposition") || "";
+            var m = cd.match(/filename="([^"]+)"/);
+            var fname = m ? m[1] : fallbackName;
+            return res.blob().then(function (blob) { return { blob: blob, fname: fname }; });
+          }).then(function (obj) {
+            downloadBlob(obj.blob, obj.fname);
+            var stEl = $("export_status_callout");
+            if (stEl) {
+              stEl.className = "onera-callout is-success";
+              stEl.textContent = "✅ Exported clean hypnogram image: " + obj.fname;
+              stEl.classList.remove("hidden");
+            }
+          }).catch(function (err) {
+            var stEl = $("export_status_callout");
+            if (stEl) {
+              stEl.className = "onera-callout is-danger";
+              stEl.textContent = "❌ Hypnogram image export failed: " + err.message;
+              stEl.classList.remove("hidden");
+            }
+          }).finally(function () {
+            if (btn) {
+              btn.disabled = false;
+              btn.textContent = prevTxt || "Save Hypnogram Image ▾";
+            }
+          });
+        };
+      });
+
+      if (!_hypnoImgMenuState.docBound) {
+        _hypnoImgMenuState.docBound = true;
+        document.addEventListener("click", function (ev) {
+          if (!_hypnoImgMenuState.el || _hypnoImgMenuState.el.classList.contains("hidden")) return;
+          if (_hypnoImgMenuState.el.contains(ev.target)) return;
+          if (_hypnoImgMenuState.activeBtn && _hypnoImgMenuState.activeBtn.contains(ev.target)) return;
+          closeHypnoImgExportMenu();
+        });
+        window.addEventListener("resize", closeHypnoImgExportMenu);
+        window.addEventListener("scroll", function (ev) {
+          if (_hypnoImgMenuState.el && ev && ev.target && _hypnoImgMenuState.el.contains(ev.target)) return;
+          closeHypnoImgExportMenu();
+        }, true);
+      }
+
+      _hypnoImgMenuState.el = menu;
+      return menu;
+    }
+
+    if ($("export_hypno_img_btn")) {
+      $("export_hypno_img_btn").onclick = function (ev) {
+        ev.stopPropagation();
+        var btnEl = $("export_hypno_img_btn");
+        var menu = ensureHypnoImgExportMenu();
+        var isSameOpen = _hypnoImgMenuState.activeBtn === btnEl && !menu.classList.contains("hidden");
+        if (isSameOpen) {
+          closeHypnoImgExportMenu();
+          return;
+        }
+        _hypnoImgMenuState.activeBtn = btnEl;
+        btnEl.setAttribute("aria-expanded", "true");
+        syncHypnoImgMenuState(menu);
+
+        menu.classList.remove("hidden");
+        positionHypnoImgExportMenu(menu, btnEl);
+      };
+    }
 
     apiJson("/api/state").then(function (initSt) {
       if (initSt.version && $("about_version_pill")) {

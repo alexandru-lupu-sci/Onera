@@ -19,7 +19,6 @@
         <div class="header-brand">
           <h1 class="app-title">Onera SleepScorer</h1>
           <div class="app-byline">
-            Alexandru Lupu ·
             <a href="https://github.com/alexandru-lupu-sci" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
           </div>
         </div>
@@ -30,7 +29,7 @@
       </div>
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Score whole-night sleep recordings automatically, manually, or by comparing two scorers.
+          Score sleep recordings automatically (with human-in-the-process), manually, or by comparing two scorers.
         </p>
         <div class="about-grid">
           <div class="about-card">
@@ -41,26 +40,26 @@
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Four Ways to Score</span>
+              <span class="about-card-title">Three Ways to Score</span>
             </div>
-            <p>Run automated scoring (YASA), score manually from scratch, resume a saved session or edit any scored file, or compare two scorers (Consensus).</p>
+            <p>Run automated scoring (YASA) and edit manually the epochs where YASA is less confident, score manually, or compare two scorers (Consensus).</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Review &amp; Edit Quickly</span>
+              <span class="about-card-title">Review &amp; Edit Quickly and Interactively</span>
             </div>
-            <p>Inspect the hypnogram and EEG traces, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score with keyboard shortcuts.</p>
+            <p>Inspect the hypnogram and EEG signals, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score quicklywith keyboard shortcuts.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Export Your Hypnogram</span>
+              <span class="about-card-title">Export Your Scored Night</span>
             </div>
             <p>Save finished scorings in AASM or R&amp;K format for BrainVision, BIDS, MNE, or spreadsheet/CSV analysis.</p>
           </div>
         </div>
         <div class="about-footer">
           <span id="about_version_pill" class="about-pill hidden"></span>
-          <span class="about-pill">100% Local &amp; Private</span>
+          <span class="about-pill">100% Local, Private &amp; Free</span>
         </div>
       </div>
     </header>
@@ -122,13 +121,14 @@
           <!-- Left Subcard: Wake Overrides & Ignore Intervals -->
           <div class="config-subcard">
             <div class="section-sub">Wake Overrides &amp; Ignore Intervals</div>
+            <div class="wake-subnote">Everything before LightsOff and everything between each Ignore Pair is automatically set to Wake (W).</div>
             <div class="wake-top-row">
               <div class="field" style="flex:1 1 auto;">
                 <label class="field-label" for="lightsoff_select">LightsOff Anchor Marker:</label>
                 <select id="lightsoff_select" class="select-input"></select>
               </div>
-              <button type="button" id="add_ignore_pair_btn" class="btn">➕ Add Pair</button>
-              <button type="button" id="remove_ignore_pair_btn" class="btn">➖ Remove Pair</button>
+              <button type="button" id="add_ignore_pair_btn" class="btn"><span class="btn-sym" aria-hidden="true">+</span> Add Pair</button>
+              <button type="button" id="remove_ignore_pair_btn" class="btn"><span class="btn-sym" aria-hidden="true">&minus;</span> Remove Pair</button>
             </div>
             <div id="ignore_pairs_wrap" class="ignore-pairs-wrap"></div>
           </div>
@@ -273,11 +273,16 @@
                 <div class="consensus-mode-grid">
                   <div class="consensus-scorer-slot">
                     <div class="consensus-slot-head">
-                      <label class="btn" style="margin:0;">
-                        Scorer 1 File
+                      <label id="cons_s1_file_btn" class="btn cons-file-btn" style="margin:0;">
+                        <span id="cons_s1_btn_check" class="cons-btn-check hidden" aria-hidden="true">✓</span>
+                        <span>Scorer 1 File</span>
                         <input id="cons_s1_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
                       </label>
-                      <span id="cons_s1_file_name" class="resume-file-name">No file selected</span>
+                      <span id="cons_s1_file_pill" class="cons-file-pill" title="No file selected">
+                        <span id="cons_s1_file_icon" class="cons-file-pill-icon hidden" aria-hidden="true">✓</span>
+                        <span id="cons_s1_file_name" class="cons-file-pill-name">No file selected</span>
+                        <span id="cons_s1_file_ep" class="cons-file-pill-ep hidden"></span>
+                      </span>
                     </div>
                     <div class="field">
                       <label class="field-label" for="cons_s1_label_input">Short Label (Scorer 1 / defaults for unresolved):</label>
@@ -287,11 +292,16 @@
 
                   <div class="consensus-scorer-slot">
                     <div class="consensus-slot-head">
-                      <label class="btn" style="margin:0;">
-                        Scorer 2 File
+                      <label id="cons_s2_file_btn" class="btn cons-file-btn" style="margin:0;">
+                        <span id="cons_s2_btn_check" class="cons-btn-check hidden" aria-hidden="true">✓</span>
+                        <span>Scorer 2 File</span>
                         <input id="cons_s2_file_input" type="file" accept=".Markers,.markers,.txt,.tsv,.csv,.vmrk,.json" style="display:none;" />
                       </label>
-                      <span id="cons_s2_file_name" class="resume-file-name">No file selected</span>
+                      <span id="cons_s2_file_pill" class="cons-file-pill" title="No file selected">
+                        <span id="cons_s2_file_icon" class="cons-file-pill-icon hidden" aria-hidden="true">✓</span>
+                        <span id="cons_s2_file_name" class="cons-file-pill-name">No file selected</span>
+                        <span id="cons_s2_file_ep" class="cons-file-pill-ep hidden"></span>
+                      </span>
                     </div>
                     <div class="field">
                       <label class="field-label" for="cons_s2_label_input">Short Label (Scorer 2):</label>
@@ -317,6 +327,7 @@
                     <button type="button" id="run_consensus_btn" class="btn mode-action-btn">▶ Run Consensus Comparison</button>
                   </div>
                 </div>
+                <div id="cons_validation_note" class="cons-validation-note hidden" role="status"></div>
               </div>
             </div>
           </div>
@@ -385,12 +396,12 @@
 
           <span class="onera-tb-sep">|</span>
 
-          <button type="button" id="onera_keys_btn" class="onera-ctrl-btn is-standalone onera-fs-only" title="Shortcuts: 0=W · 1=N1 · 2=N2 · 3=N3 · 5=REM · F=ART · G=+MA · X=Unselect · Backspace=Revert · ←/→=Epoch · ↑/↓=Amp · Multi-select: Hold Ctrl (Cmd on macOS) + Click · Shift + Drag">⌨ Keys</button>
+          <button type="button" id="onera_keys_btn" class="onera-ctrl-btn is-standalone onera-fs-only" title="Shortcuts: 0=W · 1=N1 · 2=N2 · 3=N3 · 5=REM · F=ART · G=+MA · X=Unselect · Backspace=Revert · ←/→=Epoch · ↑/↓=Amp · Alt+Drag=Ruler · Multi-select: Hold Ctrl (Cmd on macOS) + Click · Shift + Drag">⌨ Keys</button>
           <button type="button" id="onera_fs_btn" class="onera-ctrl-btn is-standalone fs-toggle-btn" title="Toggle Full-Screen Scoring Workspace (Esc to exit)">⛶ Full Screen</button>
           <button type="button" id="onera_fs_how_btn" class="onera-ctrl-btn is-standalone onera-fs-only onera-fs-how-btn" title="How this scoring mode works &amp; tips">? How It Works</button>
         </div>
         <div id="shortcuts_bar" class="shortcuts-bar">
-          <b>Shortcuts:</b> <code>0</code>=W · <code>1</code>=N1 · <code>2</code>=N2 · <code>3</code>=N3 · <code>5</code>=REM · <code>F</code>=ART · <code>G</code>=+MA · <code>X</code>=Unselect · <code>Backspace</code>=Revert · <code>←</code>/<code>→</code>=Epoch · <code>↑</code>/<code>↓</code>=Amp · <b>Multi-Select:</b> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click · <code>Shift</code> + Drag
+          <b>Shortcuts:</b> <code>0</code>=W · <code>1</code>=N1 · <code>2</code>=N2 · <code>3</code>=N3 · <code>5</code>=REM · <code>F</code>=ART · <code>G</code>=+MA · <code>X</code>=Unselect · <code>Backspace</code>=Revert · <code>←</code>/<code>→</code>=Epoch · <code>↑</code>/<code>↓</code>=Amp · <code>Alt</code>+Drag=Ruler · <b>Multi-Select:</b> Hold <code>Ctrl</code> (<code>Cmd</code> on macOS) + Click · <code>Shift</code> + Drag
         </div>
       </div>
 
@@ -445,10 +456,24 @@
                 <button type="button" id="onera_cols_1" class="onera-ctrl-btn is-active">1 Col</button>
                 <button type="button" id="onera_cols_2" class="onera-ctrl-btn">2 Col</button>
               </div>
+              <button type="button" id="onera_guide75_btn" class="onera-ctrl-btn is-standalone" title="Toggle ±37.5 µV (75 µV peak-to-peak) slow-wave reference lines on EEG rows" aria-pressed="false">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="3" y1="7" x2="21" y2="7" stroke-dasharray="3.5 3.5" />
+                  <line x1="3" y1="17" x2="21" y2="17" stroke-dasharray="3.5 3.5" />
+                </svg>
+                <span>75 µV Guide</span>
+              </button>
+              <button type="button" id="onera_ruler_btn" class="onera-ctrl-btn is-standalone" title="Waveform Ruler / Caliper (or hold Alt + Drag on any trace · Esc to clear)" aria-pressed="false">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="7" width="20" height="10" rx="2" />
+                  <path d="M6 7v4M10 7v2.5M14 7v4M18 7v2.5" />
+                </svg>
+                <span>Ruler</span>
+              </button>
             </div>
           </div>
           <div id="onera_wave_wrap">
-            <canvas id="onera_wave_canvas" title="Drag horizontally to pan · Drag left grip to reorder channels"></canvas>
+            <canvas id="onera_wave_canvas"></canvas>
           </div>
         </div>
 
@@ -457,6 +482,11 @@
           <div class="onera-prob-head">
             <span id="prob_ep_num" style="font-weight:700;font-size:11.5px;">Ep #1</span>
             <span id="prob_cue_badge" style="padding:1px 6px;border-radius:999px;font-size:9.8px;font-weight:700;border:1px solid var(--onera-border);white-space:nowrap;">—</span>
+          </div>
+          <div id="prob_stage_row" class="onera-prob-stage-row">
+            <span class="onera-prob-stage-lbl">Stage:</span>
+            <span id="prob_stage_val" class="onera-prob-stage-val">—</span>
+            <span id="prob_ma_tag" class="onera-ma-pill hidden">+MA</span>
           </div>
           <div id="consensus_sidebar_block" class="consensus-sidebar-block hidden">
             <div class="cons-scorer-row">
@@ -474,7 +504,7 @@
           <div id="yasa_sidebar_block" class="yasa-sidebar-block">
             <div id="prob_votes" class="onera-prob-votes">Votes: —</div>
             <div id="prob_bars" class="onera-prob-bars"></div>
-            <div class="onera-prob-foot">
+            <div id="prob_thresh_foot" class="onera-prob-foot">
               <span style="display:inline-block;width:10px;border-top:1.5px dashed var(--onera-coral-dot);"></span>
               <span id="prob_thresh_lbl">Thresh 60%</span>
             </div>
@@ -536,7 +566,13 @@
         <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
         <button type="button" id="export_preview_btn" class="btn">Preview</button>
         <button type="button" id="export_download_btn" class="btn hidden">⬇Browser Download</button>
+        <span class="export-action-sep" aria-hidden="true"></span>
+        <button type="button" id="export_hypno_img_btn" class="btn fig-export-btn" aria-haspopup="menu" aria-expanded="false" title="Export clean full-night hypnogram image (Active Theme PNG or APA 7th PNG / Vector SVG)">Save Hypnogram Image ▾</button>
       </div>
+
+      <div id="export_notation_note" class="export-notation-note hidden" role="status"></div>
+
+      <div class="field-hint">Numeric stage codes (<code>.txt</code> &amp; <code>Stage_Int</code>): <code>0 = W</code>, <code>1 = N1/S1</code>, <code>2 = N2/S2</code>, <code>3 = N3/S3</code>, <code>4 = S4 (R&amp;K)</code>, <code>5 = REM</code>, <code>8 = MT (R&amp;K)</code>.</div>
 
       <div id="export_conflict_callout" class="onera-callout is-warn hidden"></div>
       <div id="export_unscored_callout" class="onera-callout is-warn hidden"></div>
@@ -547,36 +583,61 @@
 
   <!-- Concise "How It Works" Modal -->
   <div id="how_it_works_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_it_works_title">
-    <div class="onera-card onera-modal-card">
+    <div class="onera-card onera-modal-card is-wide">
       <div class="onera-modal-head">
-        <h3 id="how_it_works_title">How Onera SleepScorer Works</h3>
+        <h3 id="how_it_works_title">How Configuration &amp; Scoring Modes Work</h3>
         <button type="button" id="how_it_works_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
       </div>
       <div class="onera-modal-body">
         <div class="how-item">
-          <div class="how-item-title">What this step does</div>
-          <p>Sets up your recording, markers, and channels so you can start automated, manual, resumed, or two-scorer consensus sleep scoring.</p>
-        </div>
-        <div class="how-item">
-          <div class="how-item-title">How to use it</div>
-          <ol class="how-modes-list">
-            <li>Choose your raw EEG folder, output folder, and recording at the top.</li>
-            <li>Set a <code>LightsOff</code> marker or ignore intervals if your recording has wake periods before sleep or during dream reports.</li>
-            <li>Review the auto-selected EEG, EOG, EMG, and reference channels (the defaults work for most setups).</li>
-            <li>Click <strong>Run Automated Sleep Scoring</strong>, <strong>Start Manual Sleep Scoring</strong>, <strong>Resume / Edit Scoring</strong>, or <strong>Run Consensus Comparison</strong>.</li>
-          </ol>
-        </div>
-        <div class="how-item">
-          <div class="how-item-title">Key options</div>
+          <div class="how-item-title">1. Wake Overrides &amp; Ignore Intervals</div>
           <ul class="how-modes-list">
-            <li><strong>Confidence Threshold:</strong> Epochs where the model is less sure than this percentage get flagged for quick review; 60% is a good default.</li>
-            <li><strong>Multi-Electrode Consensus:</strong> Optional: averages predictions across multiple EEG electrodes for steadier results.</li>
+            <li><strong>LightsOff Anchor Marker:</strong> Automatically marks everything <em>before</em> this marker as <strong>Wake</strong> to save time. Leave as <em>(None)</em> to ignore.</li>
+            <li><strong>Ignore Pair (Start → Stop):</strong> Marks everything <em>between</em> two markers as <strong>Wake</strong>—useful for midnight bathroom breaks, dream reports, or noisy sensor fixes. Use <strong>Add / Remove Pair</strong> for multiple breaks.</li>
+            <li><strong>Exclude forced Wake overrides from flags</strong> <em>(under Automated Scoring)</em>: Keeps these pre-marked Wake epochs out of your review queue even if the raw EEG signal looked messy.</li>
           </ul>
         </div>
-        <div class="how-tip"><strong>Quick tip:</strong> Leaving the default settings works well for most nights.</div>
-      </div>
-      <div class="how-support-footer">
-        Onera is free and open-source. Enjoying it? Support the project on <a href="https://ko-fi.com/alexandrulupusci" target="_blank" rel="noopener noreferrer">Ko-fi</a>.
+
+        <div class="how-item">
+          <div class="how-item-title">2. Channels &amp; Referencing</div>
+          <p>Controls which signals the automated scorer reads and which ones are drawn on your screen. Onera auto-detects these from your channel names, so the defaults work for most recordings.</p>
+          <ul class="how-modes-list">
+            <li><strong>EEG Reference Channels:</strong> Subtracts shared background noise using your reference electrode(s) (usually behind-the-ear mastoids like <code>M1</code>/<code>M2</code> or <code>A1</code>/<code>A2</code>) from EEG channels only, leaving EOG and EMG untouched. Leave empty if your EEG channels are already referenced (for example <code>C4-M1</code>).</li>
+            <li><strong>YASA Scoring Inputs (Primary EEG, EOG, EMG):</strong> The signals fed into automated scoring. Only one <strong>Primary EEG</strong> is required; adding optional <strong>EOG</strong> (eye movements) and <strong>EMG</strong> (chin muscle tone) helps tell <strong>Wake</strong>, <strong>N1</strong>, and <strong>REM</strong> apart better.</li>
+            <li><strong>Waveform Display Montage (All Modes):</strong> Chooses which channels appear on screen when reviewing waveforms. Changing this only changes what you see when you review the scoring, it doesn't change automated scoring results.</li>
+          </ul>
+        </div>
+
+        <div class="how-item">
+          <div class="how-item-title">3. Multi-Electrode Consensus (Optional)</div>
+          <p>Instead of relying on a single brain electrode, Onera runs automated scoring independently on several EEG channels (such as <code>F3</code>, <code>F4</code>, <code>C3</code>, <code>C4</code>) and averages their stage probabilities for each 30-second block.</p>
+          <ul class="how-modes-list">
+            <li><strong>Why turn it on?</strong> If one electrode has noise or slips slightly during the night, the other electrodes balance it out—giving steadier scores and showing whether the channels agreed. Leave it off for the fastest single-channel run, or pick a preset (or <strong>Custom EEG Channels</strong>) when you have multiple clean scalp channels.</li>
+          </ul>
+        </div>
+
+        <div class="how-item">
+          <div class="how-item-title">4. Automated Scoring (YASA), Confidence &amp; Flagged Epochs</div>
+          <p><strong>YASA</strong> automatically scores the entire night in 30-second blocks ("epochs") so you only have to inspect the uncertain epochs instead of scoring every minute from scratch.</p>
+          <ul class="how-modes-list">
+            <li><strong>How accurate is YASA compared to human scorers?</strong> In published validation studies (Vallat &amp; Walker, 2021), YASA achieves about <strong>84–87% agreement</strong> with expert human consensus (86.6% in healthy adults)—practically matching how often two trained human sleep scorers agree with each other (~83%). Like humans, YASA is strongest on clear <strong>Wake</strong>, <strong>N2</strong>, <strong>N3</strong>, and <strong>REM</strong>, and least certain during stage transitions or light <strong>N1</strong> sleep.</li>
+            <li><strong>Confidence Threshold &amp; Flagged Epochs:</strong> For every 30-second epochs, YASA outputs how confident it is (0–100%) in its top stage. Any epoch below your <strong>Confidence Threshold</strong> becomes a <strong>Flagged Epoch</strong> (marked in red) so you can jump straight to it with <strong>Prev Flag / Next Flag</strong> so you can manually check the EEG signals and take a decision.</li>
+            <li>Automated scoring (YASA) predicts sleep stages (W, N1, N2, N3, REM) only — it does not detect micro-arousals (<code>+MA</code>) automatically.</li>
+          </ul>
+          <div class="how-subnote">
+            <strong>Why is 60% the default instead of 95%?</strong> Think of this slider as <em>"how picky should the review filter be?"</em>—not a 95% statistical significance cutoff. Because YASA divides 100% probability across 5 possible stages, 60% means one stage is clearly ahead. Since YASA's typical confidence across a night averages around ~86%, leaving it at <strong>60%</strong> flags only the genuinely uncertain epochs (stage transitions, noisy segments, or borderline N1). Setting it to <strong>90–95%</strong> will flag almost the whole night—including obvious sleep—forcing you to check nearly every block manually.
+          </div>
+        </div>
+
+        <div class="how-item">
+          <div class="how-item-title">5. All Four Scoring Modes</div>
+          <ul class="how-modes-list">
+            <li><strong>Automated Scoring (YASA):</strong> Scores the whole night automatically and queues only the low-confidence <strong>Flagged Epochs</strong> (~9% of the night)for fast automated review with human-in-the-process.</li>
+            <li><strong>Manual Scoring:</strong> Opens an empty timeline using your <strong>Waveform Display Montage</strong> so you can score every 30-second epoch by hand with buttons or keyboard shortcuts (including <code>+MA</code> for micro-arousals and <code>ART</code> for artifacts). Any <code>LightsOff</code> or <code>Ignore</code> periods start pre-filled as <strong>Wake (<code>W</code>)</strong>.</li>
+            <li><strong>Resume Session / Edit Scored File:</strong> Reopens a saved scoring (auto-detected from your output folder, or any <code>.Markers</code>, <code>.vmrk</code>, <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.json</code> file you drop in). Pick <strong>Edit file directly (Manual)</strong> to edit saved stages right away, or <strong>Overlay onto YASA probabilities (Automated)</strong> to see YASA's probabilities and flags alongside your saved edits (click <strong>Restore saved YASA channels</strong> to match the original setup).</li>
+            <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Loads two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), measures their agreement, and flags only the epochs where they disagree so you can settle conflicts into one final file (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes let you also flag <strong><code>+MA</code> differences</strong>, show <strong>YASA as a 3rd opinion</strong>, or <strong>auto-resolve ties</strong> whenever YASA agrees with one scorer and meets your <strong>Confidence Threshold</strong>.</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>

@@ -3,7 +3,7 @@
 Downloads the latest published GitHub Release (preferring the clean release ZIP
 asset, falling back to zipball_url or the main branch snapshot when no release
 exists yet), replaces application files in place while strictly preserving
-.venv, .git, .onera_sessions, .onera_prefs.json, demo_data, __pycache__, and
+.venv, .git, .onera_sessions, .onera_prefs.json, __pycache__, and
 all user folders, restores executable bits on macOS .command launchers, and
 finishes with `uv sync`.
 """
@@ -51,7 +51,6 @@ BACKUP_APP_DIRS = frozenset(
         "assets",
         "docs",
         "macos",
-        "onera_demo",
         "onera_hub",
         "onera_preawakening",
         "onera_scorer",
@@ -102,7 +101,6 @@ PRESERVED_NAMES = frozenset(
         ".onera_backups",
         ".onera_sessions",
         ".onera_prefs.json",
-        "demo_data",
         "__pycache__",
         "gemini.md",
         ".ds_store",
@@ -114,7 +112,6 @@ RUNNING_APP_MARKERS = (
     "Onera_Hub.py",
     "Onera_SleepScorer.py",
     "Onera_PreAwakening.py",
-    "generate_demo_data.py",
 )
 EXECUTABLE_SUFFIXES = (".command", ".sh")
 
@@ -194,7 +191,7 @@ def _detect_running_onera_windows(exclude_pids: set[int]) -> list[str]:
     ps_cmd = (
         "Get-CimInstance Win32_Process | "
         "Where-Object { $_.CommandLine -and ($_.CommandLine -match "
-        "'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py|generate_demo_data\\.py') } | "
+        "'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py') } | "
         "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
     )
     try:
@@ -261,7 +258,7 @@ def _detect_running_onera_posix(exclude_pids: set[int]) -> list[str]:
 
 
 def detect_running_onera() -> list[str]:
-    """Detect whether any Onera Hub, analysis, or demo process appears to be running."""
+    """Detect whether any Onera Hub or analysis process appears to be running."""
     # Exclude this process and its parent shell so the updater does not match itself.
     exclude_pids = {os.getpid()}
     if hasattr(os, "getppid"):
@@ -601,7 +598,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
     Top-level user-created files and folders not present in *source_root* are
     untouched; managed subdirectories prune removed app files while preserving
     `PRESERVED_NAMES` (`.venv`, `.git`, `.onera_sessions`, `.onera_prefs.json`,
-    `demo_data`, `__pycache__`).
+    `__pycache__`).
     """
     updated_files = 0
     try:
@@ -617,7 +614,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
     except PermissionError as exc:
         raise UpdaterError(
             f"Could not overwrite a locked file ({exc.filename or exc}).\n"
-            "Please close Onera (including any open SleepScorer, PreAwakening, or EEG Data Generator windows) "
+            "Please close Onera (including any open SleepScorer or PreAwakening windows) "
             "and try updating again."
         ) from exc
     except OSError as exc:
@@ -625,7 +622,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
         if getattr(exc, "winerror", None) in (5, 32, 33):
             raise UpdaterError(
                 f"A file is currently in use ({exc.filename or exc}).\n"
-                "Please close Onera (including any open SleepScorer, PreAwakening, or EEG Data Generator windows) "
+                "Please close Onera (including any open SleepScorer or PreAwakening windows) "
                 "and try updating again."
             ) from exc
         raise UpdaterError(f"Failed while updating files: {exc}") from exc
@@ -919,7 +916,7 @@ def download_and_apply_update(
 
     Automatically creates a lightweight local backup before modifying files,
     strictly preserves `.venv`, `.git`, `.onera_sessions`, `.onera_prefs.json`,
-    `demo_data`, `.onera_backups`, and user folders, and returns metadata
+    `.onera_backups`, and user folders, and returns metadata
     including `deps_changed` so Onera Hub can run `uv sync` outside `.venv`.
     """
     if branch.strip() and version.strip():

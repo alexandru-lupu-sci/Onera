@@ -130,8 +130,19 @@ def _get_cached_update_check() -> dict[str, Any]:
         return dict(_update_cache)
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """Serve static assets with strict no-cache headers for WebView2 reliability."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
+
+
 app = FastAPI(title="Onera SleepScorer", version=APP_VERSION)
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = SessionManager()
 
@@ -256,11 +267,28 @@ class ExportRequest(BaseModel):
     include_events: bool = True
 
 
+class HypnogramImageExportRequest(BaseModel):
+    style: str = "theme"
+    theme: str = "light"
+    fmt: str = "png"
+    show_events: bool = False
+    selected_markers: list[str] | None = None
+    show_ma: bool = False
+    highlight_rem: bool = True
+    include_title: bool = False
+    use_rk: bool = False
+    title: str = ""
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(
         STATIC_DIR / "index.html",
-        headers={"Cache-Control": "no-cache"},
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 
@@ -531,6 +559,23 @@ def export_download(req: ExportRequest) -> Response:
             content=raw_bytes,
             media_type="text/plain; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/export/hypnogram_image")
+def export_hypnogram_image(req: HypnogramImageExportRequest) -> Response:
+    try:
+        raw_bytes, media_type, fname = manager.export_hypnogram_image(req.model_dump())
+        safe_name = fname.replace('"', "")
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "Cache-Control": "no-store",
+            },
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

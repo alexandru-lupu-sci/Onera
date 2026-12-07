@@ -26,7 +26,7 @@
         <div class="header-actions">
           <div id="app_mode_seg" class="segmented-ctrl" role="group" aria-label="Workspace Mode">
             <button type="button" class="segmented-btn is-active" data-val="single">Single Recording</button>
-            <button type="button" class="segmented-btn" data-val="batch">Batch Study</button>
+            <button type="button" class="segmented-btn" data-val="batch">Batch Export</button>
           </div>
           <button type="button" id="toggle_about_btn" class="btn btn-sm">About</button>
           <button type="button" id="fs_toggle_btn" class="btn btn-sm" title="Toggle Full Screen">⛶</button>
@@ -34,34 +34,50 @@
         </div>
       </div>
 
+      <div id="mode_desc_bar" class="mode-desc-bar">
+        <strong>Single Recording:</strong> Inspect, clean, and analyze one participant's night in detail.
+      </div>
+
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Analyze whole-night sleep structure and brain activity right before awakenings.
+          Analyze whole-night sleep architecture and pre-awakening brain activity—one recording at a time or across an entire study.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Whole-Night &amp; Staging</span>
+              <span class="about-card-title">Single Recording vs. Batch Export</span>
             </div>
-            <p>Pairs scored hypnograms with raw EEG recordings for full-night statistics (TST, SE, WASO) and pre-awakening stage breakdowns.</p>
+            <p>Switch modes at the top right: use <strong>Single Recording</strong> to inspect, clean, and explore one participant's night in detail, or <strong>Batch Export</strong> to process multiple participants and nights together into one combined study workbook.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Interactive Cleaning</span>
+              <span class="about-card-title">Whole-Night Hypnogram &amp; Stages</span>
             </div>
-            <p>Re-reference, exclude or spherically interpolate bad channels, apply zero-phase filters, and inspect/override individual artifact epochs.</p>
+            <p>Pairs raw EEG with sleep scorings to plot full-night hypnograms, compute clinical sleep statistics (<code>TST</code>, <code>SE</code>, <code>WASO</code>, <code>SFI</code>, <code>SOL</code>), and summarize pre-awakening sleep stages and event latencies.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Spectral, 1/f &amp; Micro-EEG</span>
+              <span class="about-card-title">Cleaning &amp; Artifact Rejection</span>
             </div>
-            <p>Compute Welch bandpower, 1/f aperiodic decomposition, pre-awakening time trajectories, YASA spindles/slow oscillations, and hemispheric asymmetry.</p>
+            <p>Re-reference channels, drop or spherically interpolate bad electrodes, apply zero-phase high-pass, low-pass, and notch filters with before/after PSD checks, and screen artifact epochs across every awakening.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Maps, TFR &amp; Modular Export</span>
+              <span class="about-card-title">Power Spectral (PSD &amp; 1/f) &amp; Trajectories</span>
             </div>
-            <p>Explore scalp topomaps and STFT spectrograms, then export selected metric groups across all awakenings to multi-sheet <code>.xlsx</code> or <code>.csv</code>.</p>
+            <p>Computes clean bandpower across sleep frequency bands, separates the broadband <code>1/f</code> background slope from rhythmic peaks, and tracks how bands and <code>SWA/Beta</code> / <code>Alpha/Theta</code> ratios evolve before waking.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Spindles, Slow Oscillations &amp; Asymmetry</span>
+            </div>
+            <p>Detects individual sleep spindles and <code>0.3–1.5 Hz</code> slow oscillations (counts, density, amplitude, slope) inside clean EEG, and measures left-vs-right hemispheric asymmetry and frontal-to-posterior gradients.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head">
+              <span class="about-card-title">Topomaps &amp; Spectrograms</span>
+            </div>
+            <p>Renders 2D scalp topographies (whole-window, timeline scrubbing, and pre- vs. post-stimulus split-screen) and continuous time-frequency spectrograms, with per-table CSV/XLSX and PNG exports.</p>
           </div>
         </div>
         <div class="about-footer">
@@ -71,15 +87,14 @@
       </div>
     </header>
 
-    <!-- Sticky Drill-Down Banner (visible when fixing a recording from Batch Study) -->
-    <div id="drilldown_banner" class="drilldown-banner hidden" role="region" aria-label="Batch Drill-Down">
+    <!-- Sticky Drill-Down Banner (visible when fixing a recording from Batch Export) -->
+    <div id="drilldown_banner" class="drilldown-banner hidden" role="region" aria-label="Batch Export Drill-Down">
       <div class="drilldown-banner-text">
-        <span class="pipeline-zone-tag">Batch Drill-Down</span>
         <span id="drilldown_banner_label">—</span>
       </div>
-      <div class="section-header-actions">
+      <div class="drilldown-banner-actions">
         <button type="button" id="drilldown_reset_btn" class="btn btn-sm" title="Discard per-recording overrides and restore Global Batch Settings">↺ Reset to Global</button>
-        <button type="button" id="drilldown_back_btn" class="btn btn-sm btn-sage">← Back to Batch Matrix</button>
+        <button type="button" id="drilldown_back_btn" class="btn btn-sm btn-sage">← Back to Batch Export</button>
       </div>
     </div>
 
@@ -89,25 +104,25 @@
     <!-- ================================================================ -->
     <div id="pipeline_ribbon" class="onera-card pipeline-ribbon hidden">
       <div class="pipeline-ribbon-info">
-        <span class="ribbon-badge is-sage">✓ Pipeline Ready</span>
+        <span class="ribbon-badge is-sage">✓ Configuration Ready</span>
         <span id="pipeline_ribbon_text" class="pipeline-ribbon-text">—</span>
         <span id="ribbon_stale_badge" class="meta-pill is-sky hidden">Targeting changed — re-run pre-processing</span>
       </div>
       <div class="pipeline-ribbon-actions">
-        <button type="button" id="edit_pipeline_btn" class="btn btn-sm btn-sky">Edit Pipeline</button>
+        <button type="button" id="edit_pipeline_btn" class="btn btn-sm btn-sky">Edit Configuration</button>
       </div>
     </div>
 
     <div id="pipeline_setup_panel" class="onera-card pipeline-setup-card">
       <div class="pipeline-setup-head">
         <div class="pipeline-head-title-wrap">
-          <span class="pipeline-zone-tag">Zone A · Setup Pipeline</span>
-          <span id="pipeline_head_sub" class="field-label">Complete Steps 1–3 to unlock all analysis modules below</span>
+          <span class="pipeline-zone-tag">Setup Pipeline</span>
+          <span id="pipeline_head_sub" class="field-label">Complete Steps 1–3 and confirm Artifact Rejection to unlock all analysis modules below</span>
         </div>
         <div class="section-header-actions">
-          <label class="check-label compact-check" title="Automatically collapse Setup Pipeline into a 1-line ribbon once preprocessing finishes">
+          <label class="check-label compact-check" title="Automatically collapse Setup Pipeline into a 1-line ribbon once you confirm Artifact Rejection">
             <input type="checkbox" id="auto_collapse_pipeline_chk" checked />
-            Auto-collapse after run
+            Auto-collapse after confirm
           </label>
           <button type="button" id="collapse_pipeline_btn" class="btn btn-sm hidden" title="Collapse pipeline to 1-line summary ribbon">▴ Collapse Pipeline</button>
         </div>
@@ -235,7 +250,7 @@
           </div>
 
           <div class="form-row" style="align-items:center;">
-            <button type="button" id="run_preprocess_btn" class="btn btn-sage">▶ Run Signal Pre-Processing</button>
+            <button type="button" id="run_preprocess_btn" class="btn btn-sage btn-primary-cta">▶ Run Signal Pre-Processing</button>
             <span id="prep_stale_badge" class="meta-pill is-sky hidden">Targeting parameters changed — re-run pre-processing to update</span>
           </div>
 
@@ -279,28 +294,24 @@
         </div>
       </section>
 
-      <!-- Step 3: Artifact Rejection & Interactive Epoch Inspector -->
+      <!-- Step 3: Artifact Rejection -->
       <section id="artifacts_section" class="pipeline-step hidden">
         <div class="pipeline-step-head">
           <div class="pipeline-step-title-row">
             <span class="step-num-badge">3</span>
-            <h2>Artifact Rejection &amp; Epoch Inspector</h2>
+            <h2>Artifact Rejection</h2>
+            <span id="art_confirm_status_pill" class="meta-pill is-sky">Review &amp; Confirm</span>
           </div>
           <div class="section-header-actions">
-            <button type="button" id="toggle_art_charts_btn" class="btn btn-sm">▸ PSD &amp; Rejection Summary</button>
             <button type="button" class="btn btn-sm how-trigger-btn" data-how="artifacts">? How It Works</button>
           </div>
         </div>
 
         <div class="pipeline-step-body">
           <div class="artifacts-compact-controls">
-            <div class="field">
-              <label class="field-label" for="awake_select">Awakening:</label>
-              <select id="awake_select" class="select-input"></select>
-            </div>
             <div class="slider-card">
               <div class="slider-head">
-                <span class="field-label">Epoch Length</span>
+                <span class="field-label">Artifact Rejection Epoch Length</span>
                 <span id="epoch_len_val" class="slider-val">4 s</span>
               </div>
               <div class="slider-wrap">
@@ -345,50 +356,15 @@
             </div>
           </div>
 
-          <div id="artifact_diag_pills" class="meta-pills-row"></div>
-
-          <!-- Interactive Epoch Inspector Strip + Inline Waveform Preview -->
-          <div id="epoch_inspector_card" class="plot-card epoch-inspector-card">
-            <div class="plot-card-head">
-              <div class="epoch-strip-title-wrap">
-                <span class="plot-card-title">Interactive Epoch Strip (click any epoch to inspect &amp; override)</span>
-                <span class="epoch-legend-inline">
-                  <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Retained</span>
-                  <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Auto-Rejected</span>
-                  <span class="ep-leg-item"><span class="ep-dot is-override"></span>Overridden</span>
-                </span>
-              </div>
-              <div class="section-header-actions">
-                <button type="button" id="ep_prev_rej_btn" class="btn btn-sm" title="Inspect previous auto-rejected epoch">◀ Prev Rejected</button>
-                <button type="button" id="ep_next_rej_btn" class="btn btn-sm" title="Inspect next auto-rejected epoch">Next Rejected ▶</button>
-                <button type="button" id="ep_reset_overrides_btn" class="btn btn-sm hidden" title="Clear all manual epoch keep/reject overrides for this awakening">↺ Reset Overrides</button>
-              </div>
+          <div class="art-awakenings-panel">
+            <div class="art-awakenings-head">
+              <span class="field-label">Awakenings Retention (click any awakening to inspect its PSD &amp; rejection breakdown):</span>
+              <span id="artifact_diag_line" class="art-diag-line"></span>
             </div>
-            <div class="canvas-wrap h-epoch-strip">
-              <canvas id="epoch_strip_canvas"></canvas>
-              <div id="epoch_strip_tooltip" class="plot-tooltip"></div>
-            </div>
-
-            <div id="epoch_wave_drawer" class="epoch-wave-drawer hidden">
-              <div class="epoch-wave-head">
-                <div id="epoch_wave_meta" class="meta-pills-row"></div>
-                <div class="section-header-actions">
-                  <button type="button" id="ep_prev_btn" class="btn btn-sm" title="Previous epoch">◀</button>
-                  <button type="button" id="ep_next_btn" class="btn btn-sm" title="Next epoch">▶</button>
-                  <button type="button" id="ep_keep_btn" class="btn btn-sm btn-sage">✓ Keep Epoch</button>
-                  <button type="button" id="ep_reject_btn" class="btn btn-sm btn-coral">✕ Reject Epoch</button>
-                  <button type="button" id="ep_auto_btn" class="btn btn-sm">Restore Auto</button>
-                  <button type="button" id="ep_close_wave_btn" class="btn btn-sm" title="Close waveform inspector">✕</button>
-                </div>
-              </div>
-              <div class="canvas-wrap h-epoch-wave">
-                <canvas id="epoch_wave_canvas"></canvas>
-                <div id="epoch_wave_tooltip" class="plot-tooltip"></div>
-              </div>
-            </div>
+            <div id="artifact_awakenings_bar" class="art-awakenings-bar"></div>
           </div>
 
-          <div id="art_charts_grid" class="artifacts-plots-grid hidden">
+          <div id="art_charts_grid" class="artifacts-plots-grid">
             <div class="plot-card">
               <div class="plot-card-head">
                 <span class="plot-card-title">PSD BEFORE Rejection</span>
@@ -420,6 +396,11 @@
               </div>
             </div>
           </div>
+
+          <div class="art-confirm-bar">
+            <span id="art_confirm_hint" class="art-confirm-hint">Review retained/rejected epochs across awakenings above, then confirm to unlock all analysis modules.</span>
+            <button type="button" id="confirm_artifacts_btn" class="btn btn-sage btn-primary-cta">✓ Confirm Artifact Rejection &amp; Unlock Analysis</button>
+          </div>
         </div>
       </section>
     </div>
@@ -432,39 +413,51 @@
         <div class="module-tiles-wrap">
           <div class="mod-tile" data-mod="stages">
             <button type="button" class="mod-main-btn">Stages</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Stages alongside other views" aria-label="Pin Stages">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Stages"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile" data-mod="hypno">
             <button type="button" class="mod-main-btn">Whole-Night</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Whole-Night alongside other views" aria-label="Pin Whole-Night">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Whole-Night"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="spectral" data-requires-prep="1">
             <button type="button" class="mod-main-btn">PSD &amp; 1/f</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin PSD &amp; 1/f" aria-label="Pin PSD &amp; 1/f">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin PSD &amp; 1/f"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="trajectory" data-requires-prep="1">
             <button type="button" class="mod-main-btn">Trajectory</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Trajectory" aria-label="Pin Trajectory">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Trajectory"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="micro" data-requires-prep="1">
             <button type="button" class="mod-main-btn">Spindles &amp; SO</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Spindles &amp; SO" aria-label="Pin Spindles &amp; SO">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Spindles &amp; SO"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="mod-tile is-disabled" data-mod="rem" data-requires-prep="1">
+            <button type="button" class="mod-main-btn">REM Density</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin REM Density"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="mod-tile is-disabled" data-mod="complexity" data-requires-prep="1">
+            <button type="button" class="mod-main-btn">Complexity</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Complexity"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="asymmetry" data-requires-prep="1">
-            <button type="button" class="mod-main-btn">Asymmetry</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Asymmetry" aria-label="Pin Asymmetry">⌖</button>
+            <button type="button" class="mod-main-btn">Regions &amp; Conn</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Regions &amp; Conn"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="topomap" data-requires-prep="1">
             <button type="button" class="mod-main-btn">Topomaps</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Topomaps" aria-label="Pin Topomaps">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Topomaps"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="spectrogram" data-requires-prep="1">
             <button type="button" class="mod-main-btn">Spectrogram</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Spectrogram" aria-label="Pin Spectrogram">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Spectrogram"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="mod-tile is-disabled" data-mod="physiology" data-requires-prep="1">
+            <button type="button" class="mod-main-btn">Physiology</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Physiology"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
           <div class="mod-tile is-disabled" data-mod="export" data-requires-prep="1">
             <button type="button" class="mod-main-btn">Export</button>
-            <button type="button" class="mod-pin-btn" title="Pin / unpin Export" aria-label="Pin Export">⌖</button>
+            <button type="button" class="mod-pin-btn" title="Pin module to keep it visible alongside others" aria-label="Pin Export"><svg class="mod-pin-icon" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1.5H8.6v4L8 14.5l-.6-1V9.5H4.5V8l1.8-1.9z" stroke-linejoin="round"/></svg></button>
           </div>
         </div>
 
@@ -482,8 +475,29 @@
             <select id="nav_awake_select" class="select-input" style="width:auto;min-width:128px;height:26px;font-size:12px;"></select>
             <button type="button" id="nav_next_awake_btn" class="btn btn-sm" title="Next awakening">▶</button>
           </div>
+          <div id="nav_scope_wrap" class="nav-awake-switcher hidden">
+            <div id="nav_scope_seg" class="segmented-ctrl is-compact" role="group" aria-label="View Scope">
+              <button type="button" class="segmented-btn is-active" data-val="single">Single Awakening</button>
+              <button type="button" class="segmented-btn" data-val="mean">Mean (All)</button>
+              <button type="button" class="segmented-btn" data-val="condition">By Condition</button>
+            </div>
+            <select id="nav_scope_groupby_select" class="select-input hidden" style="width:auto;min-width:136px;height:26px;font-size:12px;" aria-label="Group awakenings by">
+              <option value="event">By Event Marker</option>
+              <option value="stage">By Sleep Stage</option>
+            </select>
+          </div>
         </div>
       </nav>
+
+      <div id="scope_status_bar" class="scope-status-bar hidden">
+        <div id="scope_status_pills" class="meta-pills-row"></div>
+        <div id="scope_contrast_wrap" class="scope-contrast-wrap hidden">
+          <span class="field-label">Difference Contrast:</span>
+          <select id="scope_cond_a_select" class="select-input" style="width:auto;min-width:130px;height:26px;font-size:12px;"></select>
+          <span class="field-label">−</span>
+          <select id="scope_cond_b_select" class="select-input" style="width:auto;min-width:130px;height:26px;font-size:12px;"></select>
+        </div>
+      </div>
 
       <div id="nav_rec_progress_card" class="onera-summary-card hidden" style="padding:9px 13px;display:flex;flex-direction:column;gap:5px;">
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
@@ -503,8 +517,6 @@
           <div class="section-header">
             <h2>Pre-Awakening Sleep Stages</h2>
             <div class="section-header-actions">
-              <button type="button" id="download_stages_csv_btn" class="btn btn-sm">⬇ CSV</button>
-              <button type="button" id="download_stages_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="stages">? How It Works</button>
             </div>
           </div>
@@ -512,6 +524,13 @@
             <div id="stages_summary_pills" class="meta-pills-row"></div>
             <div id="stages_empty_callout" class="onera-callout is-warn hidden">
               No awakenings detected for the selected awakening marker.
+            </div>
+            <div class="table-action-bar">
+              <span class="table-action-title">Per-Awakening Stages</span>
+              <div class="section-header-actions">
+                <button type="button" id="download_stages_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                <button type="button" id="download_stages_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+              </div>
             </div>
             <div id="stages_table_wrap"></div>
           </div>
@@ -524,14 +543,12 @@
             <div class="section-header-actions">
               <button type="button" id="hypno_reset_visuals_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed visual markers">↺ Reset Visuals</button>
               <button type="button" id="hypno_reset_btn" class="btn btn-sm" title="Reset hypnogram zoom to full night">Full Night</button>
-              <button type="button" id="hypno_save_png_btn" class="btn btn-sm">Save PNG</button>
-              <button type="button" id="download_stats_csv_btn" class="btn btn-sm">⬇ Stats CSV</button>
-              <button type="button" id="download_stats_xlsx_btn" class="btn btn-sm">⬇ Stats XLSX</button>
+              <button type="button" id="hypno_save_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="hypno">? How It Works</button>
             </div>
           </div>
           <div class="section-body">
-            <div class="field">
+            <div class="field field-compact-wide">
               <span class="field-label">Markers Displayed on Hypnogram:</span>
               <div id="hypno_markers_ms" class="onera-multiselect"></div>
             </div>
@@ -551,9 +568,13 @@
               </div>
             </div>
             <div id="yasa_stats_block" style="display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div class="table-action-bar">
                 <h3 class="sub-heading">Whole-Night Sleep Macro-Architecture (YASA)</h3>
-                <button type="button" id="toggle_defs_btn" class="btn btn-sm">▸ Clinical Metric Definitions</button>
+                <div class="section-header-actions">
+                  <button type="button" id="toggle_defs_btn" class="btn btn-sm">▸ Clinical Metric Definitions</button>
+                  <button type="button" id="download_stats_csv_btn" class="btn btn-sm">⬇ Stats CSV</button>
+                  <button type="button" id="download_stats_xlsx_btn" class="btn btn-sm">⬇ Stats XLSX</button>
+                </div>
               </div>
               <div id="yasa_defs_panel" class="onera-callout hidden">
                 <ul class="defs-list">
@@ -578,8 +599,6 @@
           <div class="section-header">
             <h2>Spectral Power (PSD) &amp; Aperiodic 1/f Decomposition</h2>
             <div class="section-header-actions">
-              <button type="button" id="download_bp_csv_btn" class="btn btn-sm">⬇ Bandpower CSV</button>
-              <button type="button" id="download_bp_xlsx_btn" class="btn btn-sm">⬇ Bandpower XLSX</button>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="spectral">? How It Works</button>
             </div>
           </div>
@@ -591,6 +610,13 @@
               <div class="spectral-table-col">
                 <div id="spectral_empty_callout" class="onera-callout is-warn hidden">
                   No clean epochs available. Adjust the artifact rejection criteria above to retain epochs.
+                </div>
+                <div class="table-action-bar">
+                  <span class="table-action-title">Channel Bandpower</span>
+                  <div class="section-header-actions">
+                    <button type="button" id="download_bp_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                    <button type="button" id="download_bp_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                  </div>
                 </div>
                 <div id="spectral_table_wrap"></div>
               </div>
@@ -640,7 +666,7 @@
                 <span id="spectral_psd_title" class="plot-card-title">Average Clean Power Spectral Density</span>
                 <div style="display:inline-flex;align-items:center;gap:8px;">
                   <button type="button" id="toggle_psd_bands_btn" class="btn btn-sm" title="Toggle colored frequency band shading">Clean PSD (Hide Bands)</button>
-                  <button type="button" id="save_spectral_psd_png_btn" class="btn btn-sm">Save PNG</button>
+                  <button type="button" id="save_spectral_psd_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
               </div>
               <div class="canvas-wrap h-psd-tall">
@@ -670,8 +696,6 @@
             <h2>Pre-Awakening Time-Course Trajectory</h2>
             <div class="section-header-actions">
               <button type="button" id="traj_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed trajectory markers">↺ Reset Markers</button>
-              <button type="button" id="download_traj_csv_btn" class="btn btn-sm">⬇ CSV</button>
-              <button type="button" id="download_traj_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="trajectory">? How It Works</button>
             </div>
           </div>
@@ -685,7 +709,7 @@
                   <button type="button" class="segmented-btn" data-val="120">120 s</button>
                 </div>
               </div>
-              <div class="field grow" style="min-width:220px;">
+              <div class="field traj-chan-field">
                 <span class="field-label">EEG Channels (Mean):</span>
                 <div id="traj_chan_ms" class="onera-multiselect"></div>
               </div>
@@ -703,7 +727,7 @@
               <div class="plot-card">
                 <div class="plot-card-head">
                   <span id="traj_bands_title" class="plot-card-title">Bandpower Evolution (-T → Awakening)</span>
-                  <button type="button" id="save_traj_bands_png_btn" class="btn btn-sm">Save PNG</button>
+                  <button type="button" id="save_traj_bands_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
                 <div class="canvas-wrap h-traj">
                   <canvas id="traj_bands_canvas"></canvas>
@@ -715,7 +739,7 @@
               <div class="plot-card">
                 <div class="plot-card-head">
                   <span class="plot-card-title">Arousal &amp; Depth Ratios (SWA/Beta &amp; Alpha/Theta)</span>
-                  <button type="button" id="save_traj_ratios_png_btn" class="btn btn-sm">Save PNG</button>
+                  <button type="button" id="save_traj_ratios_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
                 <div class="canvas-wrap h-traj">
                   <canvas id="traj_ratios_canvas"></canvas>
@@ -726,6 +750,13 @@
               </div>
             </div>
 
+            <div class="table-action-bar">
+              <span class="table-action-title">Time-Bin Values</span>
+              <div class="section-header-actions">
+                <button type="button" id="download_traj_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                <button type="button" id="download_traj_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+              </div>
+            </div>
             <div id="traj_table_wrap"></div>
           </div>
         </section>
@@ -735,8 +766,6 @@
           <div class="section-header">
             <h2>Pre-Awakening Micro-Architecture (Spindles &amp; Slow Oscillations)</h2>
             <div class="section-header-actions">
-              <button type="button" id="download_micro_csv_btn" class="btn btn-sm">⬇ CSV</button>
-              <button type="button" id="download_micro_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="micro">? How It Works</button>
             </div>
           </div>
@@ -756,44 +785,260 @@
               No clean epochs available for spindle &amp; slow-wave detection.
             </div>
 
-            <div id="micro_kpi_grid" class="kpi-grid"></div>
+            <div id="micro_results_shell" class="micro-results-shell">
+              <div id="micro_results_content" class="micro-results-content">
+                <div id="micro_kpi_grid" class="kpi-grid"></div>
 
-            <div id="micro_timeline_card" class="plot-card">
-              <div class="plot-card-head">
-                <span class="plot-card-title">Detected Spindles &amp; Slow Oscillations Timeline (Clean Epochs Only)</span>
-                <div class="section-header-actions">
-                  <span class="epoch-legend-inline">
-                    <span class="ep-leg-item"><span class="ep-dot is-override"></span>Spindle</span>
-                    <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Slow Oscillation</span>
-                    <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Rejected Epoch</span>
-                  </span>
-                  <button type="button" id="micro_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed timeline markers">↺ Reset Markers</button>
-                  <button type="button" id="save_micro_png_btn" class="btn btn-sm">Save PNG</button>
+                <div id="micro_timeline_card" class="plot-card">
+                  <div class="plot-card-head">
+                    <span id="micro_timeline_title" class="plot-card-title">Detected Spindles &amp; Slow Oscillations Timeline (Clean Epochs Only)</span>
+                    <div class="section-header-actions">
+                      <span id="micro_timeline_leg" class="epoch-legend-inline">
+                        <span class="ep-leg-item"><span class="ep-dot is-override"></span>Spindle</span>
+                        <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Slow Oscillation</span>
+                        <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Rejected Epoch</span>
+                      </span>
+                      <select id="micro_ws_metric_select" class="select-input hidden" style="width:auto;height:26px;font-size:12px;">
+                        <option value="spindle_density">Spindle Density (/min)</option>
+                        <option value="so_density">SO Density (/min)</option>
+                        <option value="so_spindle_mvl">SO–Spindle Coupling (MVL)</option>
+                      </select>
+                      <button type="button" id="micro_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed timeline markers">↺ Reset Markers</button>
+                      <button type="button" id="save_micro_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                    </div>
+                  </div>
+                  <div class="canvas-wrap h-micro-tl">
+                    <canvas id="micro_timeline_canvas"></canvas>
+                    <canvas id="micro_ws_canvas" class="hidden"></canvas>
+                    <div id="micro_timeline_tooltip" class="plot-tooltip"></div>
+                    <div id="micro_marker_actions" class="marker-hover-actions hidden"></div>
+                    <div id="micro_rename_popover" class="marker-rename-popover hidden"></div>
+                  </div>
+                </div>
+
+                <div class="table-action-bar">
+                  <span class="table-action-title">Per-Channel Spindles &amp; Slow Oscillations</span>
+                  <div class="section-header-actions">
+                    <button type="button" id="download_micro_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                    <button type="button" id="download_micro_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                  </div>
+                </div>
+                <div id="micro_table_wrap"></div>
+
+                <!-- SO-Spindle Coupling & +MA Density Panel -->
+                <div id="micro_coupling_panel" class="subpanel-divider">
+                  <div class="subpanel-head">
+                    <h3>Slow-Oscillation–Spindle Coupling &amp; Micro-Arousals (+MA)</h3>
+                    <span class="field-label">Analytic 0.3–1.5 Hz SO phase locked at each spindle peak</span>
+                  </div>
+                  <div id="coupling_kpi_grid" class="kpi-grid"></div>
+                  <div class="micro-coupling-grid">
+                    <div id="coupling_polar_card" class="plot-card">
+                      <div class="plot-card-head">
+                        <span class="plot-card-title">Circular SO Phase Polar Histogram</span>
+                        <button type="button" id="save_coupling_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                      </div>
+                      <div class="canvas-wrap h-polar">
+                        <canvas id="coupling_polar_canvas"></canvas>
+                        <div id="coupling_polar_tooltip" class="plot-tooltip"></div>
+                      </div>
+                    </div>
+                    <div class="coupling-table-col">
+                      <div class="table-action-bar" style="margin-top:0;">
+                        <span class="table-action-title">Per-Channel SO–Spindle Coupling</span>
+                        <div class="section-header-actions">
+                          <button type="button" id="download_coupling_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                          <button type="button" id="download_coupling_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                        </div>
+                      </div>
+                      <div id="coupling_table_wrap"></div>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div class="canvas-wrap h-micro-tl">
-                <canvas id="micro_timeline_canvas"></canvas>
-                <div id="micro_timeline_tooltip" class="plot-tooltip"></div>
-                <div id="micro_marker_actions" class="marker-hover-actions hidden"></div>
-                <div id="micro_rename_popover" class="marker-rename-popover hidden"></div>
+              <div id="micro_loading_overlay" class="micro-loading-overlay hidden" role="status" aria-live="polite">
+                <div class="micro-loading-pill">
+                  <span class="micro-spinner" aria-hidden="true"></span>
+                  <span id="micro_loading_text">Loading Spindles &amp; Slow Oscillations...</span>
+                </div>
               </div>
             </div>
-
-            <div id="micro_table_wrap"></div>
           </div>
         </section>
 
-        <!-- Module: Asymmetry (New) -->
+        <!-- Module: REM Density -->
+        <section id="rem_section" class="onera-card section-card hidden" data-mod="rem">
+          <div class="section-header">
+            <h2>REM Density — Rapid Eye Movements &amp; Phasic/Tonic REM</h2>
+            <div class="section-header-actions">
+              <button type="button" class="btn btn-sm how-trigger-btn" data-how="rem">? How It Works</button>
+            </div>
+          </div>
+          <div class="section-body">
+            <div class="rem-controls-bar">
+              <div class="field">
+                <label class="field-label" for="rem_ch1_select">EOG Channel 1:</label>
+                <select id="rem_ch1_select" class="select-input"></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="rem_ch2_select">EOG Channel 2 / ROC:</label>
+                <select id="rem_ch2_select" class="select-input"></select>
+              </div>
+              <div class="field" style="max-width:125px;">
+                <label class="field-label" for="rem_min_amp_input">Min Amp (µV):</label>
+                <input type="number" id="rem_min_amp_input" class="text-input" value="50" min="10" max="400" step="5" />
+              </div>
+              <div class="field" style="max-width:110px;">
+                <label class="field-label" for="rem_dur_min_input">Min Dur (s):</label>
+                <input type="number" id="rem_dur_min_input" class="text-input" value="0.3" min="0.1" max="1.5" step="0.05" />
+              </div>
+              <div class="field" style="max-width:110px;">
+                <label class="field-label" for="rem_dur_max_input">Max Dur (s):</label>
+                <input type="number" id="rem_dur_max_input" class="text-input" value="1.2" min="0.4" max="3.0" step="0.1" />
+              </div>
+              <div class="field">
+                <span class="field-label">Detection Scope:</span>
+                <div id="rem_scope_seg" class="segmented-ctrl" role="group" aria-label="REM Detection Scope">
+                  <button type="button" class="segmented-btn is-active" data-val="rem">REM Epochs Only</button>
+                  <button type="button" class="segmented-btn" data-val="full">Full Window</button>
+                </div>
+              </div>
+            </div>
+            <div id="rem_meta_pills" class="meta-pills-row"></div>
+
+            <div id="rem_notice_callout" class="onera-callout is-info hidden"></div>
+
+            <div id="rem_results_content">
+              <div id="rem_kpi_grid" class="kpi-grid"></div>
+              <div id="rem_stim_badge" class="stim-contrast-bar hidden"></div>
+
+              <div id="rem_plot_card" class="plot-card">
+                <div class="plot-card-head">
+                  <span id="rem_plot_title" class="plot-card-title">Cleaned EOG Trace &amp; Detected REM Raster (0.5–5 Hz)</span>
+                  <div class="section-header-actions">
+                    <span id="rem_trace_leg" class="epoch-legend-inline">
+                      <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Phasic REM</span>
+                      <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Rejected Epoch</span>
+                    </span>
+                    <select id="rem_ws_metric_select" class="select-input hidden" style="width:auto;height:26px;font-size:12px;">
+                      <option value="rem_density_per_min">REM Density (/min)</option>
+                      <option value="rem_3s_density_pct">3s REM Density (%)</option>
+                      <option value="phasic_rem_pct">Phasic REM (%)</option>
+                    </select>
+                    <button type="button" id="rem_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed timeline markers">↺ Reset Markers</button>
+                    <button type="button" id="save_rem_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                  </div>
+                </div>
+                <div class="canvas-wrap h-rem">
+                  <canvas id="rem_trace_canvas"></canvas>
+                  <canvas id="rem_ws_canvas" class="hidden"></canvas>
+                  <div id="rem_trace_tooltip" class="plot-tooltip"></div>
+                  <div id="rem_marker_actions" class="marker-hover-actions hidden"></div>
+                  <div id="rem_rename_popover" class="marker-rename-popover hidden"></div>
+                </div>
+              </div>
+
+              <div class="table-action-bar">
+                <span class="table-action-title">Detected Rapid Eye Movements</span>
+                <div class="section-header-actions">
+                  <button type="button" id="download_rem_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                  <button type="button" id="download_rem_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                </div>
+              </div>
+              <div id="rem_table_wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Module: Signal Complexity & Entropy -->
+        <section id="complexity_section" class="onera-card section-card hidden" data-mod="complexity">
+          <div class="section-header">
+            <h2>Signal Complexity &amp; Entropy (Dream Recall Biomarkers)</h2>
+            <div class="section-header-actions">
+              <button type="button" class="btn btn-sm how-trigger-btn" data-how="complexity">? How It Works</button>
+            </div>
+          </div>
+          <div class="section-body">
+            <div class="micro-controls-bar">
+              <div class="field">
+                <span class="field-label">Time-Course Bin Size:</span>
+                <div id="comp_bin_seg" class="segmented-ctrl" role="group" aria-label="Complexity Time Bin">
+                  <button type="button" class="segmented-btn" data-val="30">30 s</button>
+                  <button type="button" class="segmented-btn is-active" data-val="60">60 s</button>
+                  <button type="button" class="segmented-btn" data-val="120">120 s</button>
+                </div>
+              </div>
+              <div id="comp_meta_pills" class="meta-pills-row"></div>
+            </div>
+
+            <div id="comp_empty_callout" class="onera-callout is-warn hidden">
+              No clean epochs available for signal complexity analysis.
+            </div>
+
+            <div id="comp_results_content">
+              <div id="comp_kpi_grid" class="kpi-grid"></div>
+
+              <div class="dual-plot-grid">
+                <div class="plot-card">
+                  <div class="plot-card-head">
+                    <span class="plot-card-title">Per-Channel LZC &amp; Spectral Entropy</span>
+                    <button type="button" id="save_comp_bar_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                  </div>
+                  <div class="canvas-wrap h-comp">
+                    <canvas id="comp_bar_canvas"></canvas>
+                    <div id="comp_bar_tooltip" class="plot-tooltip"></div>
+                  </div>
+                </div>
+                <div class="plot-card">
+                  <div class="plot-card-head">
+                    <span class="plot-card-title">Complexity Time-Course Approaching Awakening</span>
+                    <div class="section-header-actions">
+                      <button type="button" id="comp_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden or renamed timeline markers">↺ Reset Markers</button>
+                      <button type="button" id="save_comp_traj_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                    </div>
+                  </div>
+                  <div class="comp-controls-row">
+                    <div id="comp_metric_pills" class="meta-pills-row"></div>
+                    <div id="comp_scale_seg" class="segmented-ctrl is-compact" role="group" aria-label="Complexity Y-Axis Scale">
+                      <button type="button" class="segmented-btn is-active" data-val="raw">Raw</button>
+                      <button type="button" class="segmented-btn" data-val="zscore">Z-Score</button>
+                    </div>
+                  </div>
+                  <div class="canvas-wrap h-comp">
+                    <canvas id="comp_traj_canvas"></canvas>
+                    <div id="comp_traj_tooltip" class="plot-tooltip"></div>
+                    <div id="comp_marker_actions" class="marker-hover-actions hidden"></div>
+                    <div id="comp_rename_popover" class="marker-rename-popover hidden"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-action-bar">
+                <span class="table-action-title">Per-Channel Complexity &amp; Hjorth Parameters</span>
+                <div class="section-header-actions">
+                  <button type="button" id="download_comp_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                  <button type="button" id="download_comp_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                </div>
+              </div>
+              <div id="comp_table_wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Module: Regions & Connectivity -->
         <section id="asymmetry_section" class="onera-card section-card hidden" data-mod="asymmetry">
           <div class="section-header">
-            <h2>Hemispheric Asymmetry &amp; Anterior–Posterior Gradients</h2>
+            <h2>Regional Gradients, Hot Zone &amp; Functional Connectivity</h2>
             <div class="section-header-actions">
-              <button type="button" id="download_asym_csv_btn" class="btn btn-sm">⬇ CSV</button>
-              <button type="button" id="download_asym_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+              <div id="regions_subtab_seg" class="segmented-ctrl" role="group" aria-label="Regions Subtab">
+                <button type="button" class="segmented-btn is-active" data-val="hotzone">Asymmetry &amp; Hot Zone</button>
+                <button type="button" class="segmented-btn" data-val="wpli">Connectivity (wPLI)</button>
+              </div>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="asymmetry">? How It Works</button>
             </div>
           </div>
           <div class="section-body">
+            <div id="asym_tab_hotzone">
             <div class="asym-top-row">
               <div class="onera-callout is-info" style="flex:1 1 360px;">
                 <strong>Reading Log Asymmetry <code>ln(Right) − ln(Left)</code>:</strong> Positive values (sage) indicate greater <strong>right-hemisphere</strong> power; negative values (steel-blue) indicate greater <strong>left-hemisphere</strong> power.
@@ -817,7 +1062,7 @@
               <div class="plot-card">
                 <div class="plot-card-head">
                   <span id="asym_pairs_title" class="plot-card-title">Hemispheric Asymmetry Index ln(Right) − ln(Left)</span>
-                  <button type="button" id="save_asym_pairs_png_btn" class="btn btn-sm">Save PNG</button>
+                  <button type="button" id="save_asym_pairs_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
                 <div class="canvas-wrap h-asym">
                   <canvas id="asym_pairs_canvas"></canvas>
@@ -827,7 +1072,7 @@
               <div class="plot-card">
                 <div class="plot-card-head">
                   <span id="asym_ap_title" class="plot-card-title">Anterior–Posterior Gradients ln(Anterior) − ln(Posterior)</span>
-                  <button type="button" id="save_asym_ap_png_btn" class="btn btn-sm">Save PNG</button>
+                  <button type="button" id="save_asym_ap_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
                 <div class="canvas-wrap h-asym">
                   <canvas id="asym_ap_canvas"></canvas>
@@ -836,8 +1081,70 @@
               </div>
             </div>
 
+            <div id="hotzone_panel" class="subpanel-divider">
+              <div class="subpanel-head">
+                <h3>Posterior Hot Zone Index (Parietal–Occipital Dreaming Biomarker)</h3>
+                <span class="field-label">ln(Posterior HF 20–45 Hz) − ln(Posterior SWA 1–4 Hz)</span>
+              </div>
+              <div id="hotzone_notice" class="onera-callout is-info hidden"></div>
+              <div id="hotzone_kpi_grid" class="kpi-grid"></div>
+            </div>
+
             <div id="asym_ratio_pills" class="meta-pills-row"></div>
+            <div class="table-action-bar">
+              <span class="table-action-title">Hemispheric Pairs, Hot Zone &amp; Regional Gradients</span>
+              <div class="section-header-actions">
+                <button type="button" id="download_asym_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                <button type="button" id="download_asym_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+              </div>
+            </div>
             <div id="asym_table_wrap"></div>
+            </div>
+
+            <div id="asym_tab_wpli" class="hidden">
+              <div class="micro-controls-bar">
+                <div class="field">
+                  <span class="field-label">Frequency Band:</span>
+                  <div id="wpli_band_seg" class="segmented-ctrl" role="group" aria-label="wPLI Band">
+                    <button type="button" class="segmented-btn" data-val="SWA">SWA</button>
+                    <button type="button" class="segmented-btn" data-val="Theta">Theta</button>
+                    <button type="button" class="segmented-btn is-active" data-val="Alpha">Alpha</button>
+                    <button type="button" class="segmented-btn" data-val="Slow spindles">Slow Spindles</button>
+                    <button type="button" class="segmented-btn" data-val="Fast spindles">Fast Spindles</button>
+                    <button type="button" class="segmented-btn" data-val="Beta">Beta</button>
+                  </div>
+                </div>
+                <div id="wpli_meta_pills" class="meta-pills-row"></div>
+              </div>
+
+              <div id="wpli_empty_callout" class="onera-callout is-warn hidden">
+                At least 2 clean EEG channels are required to compute functional connectivity (wPLI).
+              </div>
+
+              <div id="wpli_results_content">
+                <div id="wpli_kpi_grid" class="kpi-grid"></div>
+
+                <div id="wpli_matrix_card" class="plot-card">
+                  <div class="plot-card-head">
+                    <span id="wpli_matrix_title" class="plot-card-title">Weighted Phase Lag Index (wPLI) — Alpha</span>
+                    <button type="button" id="save_wpli_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                  </div>
+                  <div class="canvas-wrap h-wpli">
+                    <canvas id="wpli_matrix_canvas"></canvas>
+                    <div id="wpli_matrix_tooltip" class="plot-tooltip"></div>
+                  </div>
+                </div>
+
+                <div class="table-action-bar">
+                  <span class="table-action-title">Electrode-Pair wPLI Connectivity</span>
+                  <div class="section-header-actions">
+                    <button type="button" id="download_wpli_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                    <button type="button" id="download_wpli_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                  </div>
+                </div>
+                <div id="wpli_table_wrap"></div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -854,7 +1161,7 @@
             <div class="plot-card">
               <div class="plot-card-head">
                 <span id="whole_topo_title" class="plot-card-title">Whole-Window Scalp Topography</span>
-                <button type="button" id="save_whole_topo_png_btn" class="btn btn-sm">Save PNG</button>
+                <button type="button" id="save_whole_topo_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
               </div>
               <div id="whole_topo_callout" class="onera-callout is-info hidden"></div>
               <div id="whole_topo_canvas_wrap" class="canvas-wrap topo-canvas-wrap h-topo-single">
@@ -917,7 +1224,7 @@
                   </label>
                 </div>
                 <div id="topo_win_markers_pills" class="meta-pills-row"></div>
-                <button type="button" id="save_dyn_topo_png_btn" class="btn btn-sm" style="width:100%;">Save Topomap PNG</button>
+                <button type="button" id="save_dyn_topo_png_btn" class="btn btn-sm fig-export-btn" style="width:100%;">Save Figure ▾</button>
               </aside>
             </div>
           </div>
@@ -944,8 +1251,9 @@
                     <span id="tfr_title" class="plot-card-title">Pre-Awakening Spectrogram</span>
                     <span id="tfr_subtitle" class="field-label"></span>
                   </div>
-                  <div class="canvas-wrap h-spec">
+                  <div id="tfr_canvas_wrap" class="canvas-wrap h-spec">
                     <canvas id="tfr_canvas"></canvas>
+                    <canvas id="tfr_multi_canvas" class="hidden"></canvas>
                     <div id="tfr_tooltip" class="plot-tooltip"></div>
                     <div id="tfr_marker_actions" class="marker-hover-actions hidden"></div>
                     <div id="tfr_rename_popover" class="marker-rename-popover hidden"></div>
@@ -993,9 +1301,127 @@
                 </div>
                 <div class="side-actions-stack">
                   <button type="button" id="tfr_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden spectrogram markers">↺ Reset Markers</button>
-                  <button type="button" id="save_tfr_png_btn" class="btn btn-sm" style="width:100%;">Save PNG</button>
+                  <button type="button" id="save_tfr_png_btn" class="btn btn-sm fig-export-btn" style="width:100%;">Save Figure ▾</button>
                 </div>
               </aside>
+            </div>
+          </div>
+        </section>
+
+        <!-- Module: Autonomic Physiology -->
+        <section id="physiology_section" class="onera-card section-card hidden" data-mod="physiology">
+          <div class="section-header">
+            <h2>Autonomic Physiology (ECG/HRV, Chin EMG &amp; Respiration)</h2>
+            <div class="section-header-actions">
+              <button type="button" class="btn btn-sm how-trigger-btn" data-how="physiology">? How It Works</button>
+            </div>
+          </div>
+          <div class="section-body">
+            <div class="phys-controls-bar">
+              <div class="field">
+                <label class="field-label" for="phys_ecg_select">ECG Channel:</label>
+                <select id="phys_ecg_select" class="select-input"></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="phys_emg_select">Chin EMG Channel:</label>
+                <select id="phys_emg_select" class="select-input"></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="phys_resp_select">Respiration Channel:</label>
+                <select id="phys_resp_select" class="select-input"></select>
+              </div>
+            </div>
+            <div id="phys_meta_pills" class="meta-pills-row"></div>
+
+            <div id="phys_empty_callout" class="onera-callout is-info hidden">
+              No physiological window data available.
+            </div>
+
+            <div id="phys_results_content">
+              <div id="phys_stim_bar" class="stim-contrast-bar hidden"></div>
+
+              <div class="phys-modality-grid">
+                <div class="phys-modality-card">
+                  <div class="phys-mod-head">
+                    <h3>Cardiac (ECG / HRV)</h3>
+                    <span id="phys_ecg_status" class="field-label"></span>
+                  </div>
+                  <div id="phys_ecg_kpis" class="kpi-grid"></div>
+                  <div id="phys_ecg_absent" class="phys-absent-box hidden">No ECG channel detected</div>
+                  <div id="phys_ecg_plot_wrap" class="plot-card">
+                    <div class="plot-card-head">
+                      <span class="plot-card-title">Instantaneous Heart Rate (BPM)</span>
+                      <div class="section-header-actions">
+                        <button type="button" id="phys_ecg_reset_markers_btn" class="btn btn-sm hidden">↺ Reset Markers</button>
+                        <button type="button" id="save_phys_ecg_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                      </div>
+                    </div>
+                    <div class="canvas-wrap h-phys">
+                      <canvas id="phys_ecg_canvas"></canvas>
+                      <div id="phys_ecg_tooltip" class="plot-tooltip"></div>
+                      <div id="phys_ecg_marker_actions" class="marker-hover-actions hidden"></div>
+                      <div id="phys_ecg_rename_popover" class="marker-rename-popover hidden"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="phys-modality-card">
+                  <div class="phys-mod-head">
+                    <h3>Muscle Tone (Chin EMG)</h3>
+                    <span id="phys_emg_status" class="field-label"></span>
+                  </div>
+                  <div id="phys_emg_kpis" class="kpi-grid"></div>
+                  <div id="phys_emg_absent" class="phys-absent-box hidden">No Chin EMG channel detected</div>
+                  <div id="phys_emg_plot_wrap" class="plot-card">
+                    <div class="plot-card-head">
+                      <span class="plot-card-title">Chin EMG RMS (10–100 Hz, µV)</span>
+                      <div class="section-header-actions">
+                        <button type="button" id="phys_emg_reset_markers_btn" class="btn btn-sm hidden">↺ Reset Markers</button>
+                        <button type="button" id="save_phys_emg_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                      </div>
+                    </div>
+                    <div class="canvas-wrap h-phys">
+                      <canvas id="phys_emg_canvas"></canvas>
+                      <div id="phys_emg_tooltip" class="plot-tooltip"></div>
+                      <div id="phys_emg_marker_actions" class="marker-hover-actions hidden"></div>
+                      <div id="phys_emg_rename_popover" class="marker-rename-popover hidden"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="phys-modality-card">
+                  <div class="phys-mod-head">
+                    <h3>Respiration</h3>
+                    <span id="phys_resp_status" class="field-label"></span>
+                  </div>
+                  <div id="phys_resp_kpis" class="kpi-grid"></div>
+                  <div id="phys_resp_absent" class="phys-absent-box hidden">No Respiration channel detected</div>
+                  <div id="phys_resp_plot_wrap" class="plot-card">
+                    <div class="plot-card-head">
+                      <span class="plot-card-title">Breathing Rate (breaths/min)</span>
+                      <div class="section-header-actions">
+                        <button type="button" id="phys_resp_reset_markers_btn" class="btn btn-sm hidden">↺ Reset Markers</button>
+                        <button type="button" id="save_phys_resp_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                      </div>
+                    </div>
+                    <div class="canvas-wrap h-phys">
+                      <canvas id="phys_resp_canvas"></canvas>
+                      <div id="phys_resp_tooltip" class="plot-tooltip"></div>
+                      <div id="phys_resp_marker_actions" class="marker-hover-actions hidden"></div>
+                      <div id="phys_resp_rename_popover" class="marker-rename-popover hidden"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-action-bar">
+                <span class="table-action-title">Autonomic Physiology Summary</span>
+                <div class="section-header-actions">
+                  <button type="button" id="download_phys_csv_btn" class="btn btn-sm">⬇ CSV</button>
+                  <button type="button" id="download_phys_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
+                </div>
+              </div>
+              <div id="phys_table_wrap"></div>
             </div>
           </div>
         </section>
@@ -1044,15 +1470,35 @@
                   Spindles &amp; Slow Oscillations
                 </label>
                 <label class="check-label export-group-item">
+                  <input type="checkbox" class="export-group-chk" value="coupling" checked />
+                  SO–Spindle Coupling &amp; +MA
+                </label>
+                <label class="check-label export-group-item">
+                  <input type="checkbox" class="export-group-chk" value="rem" checked />
+                  REM Density &amp; Phasic/Tonic
+                </label>
+                <label class="check-label export-group-item">
+                  <input type="checkbox" class="export-group-chk" value="complexity" checked />
+                  Signal Complexity &amp; Entropy
+                </label>
+                <label class="check-label export-group-item">
                   <input type="checkbox" class="export-group-chk" value="asymmetry" checked />
-                  Asymmetry &amp; Gradients
+                  Asymmetry &amp; Hot Zone
+                </label>
+                <label class="check-label export-group-item">
+                  <input type="checkbox" class="export-group-chk" value="connectivity" checked />
+                  Hot Zone &amp; Connectivity (wPLI)
+                </label>
+                <label class="check-label export-group-item">
+                  <input type="checkbox" class="export-group-chk" value="physiology" checked />
+                  Autonomic Physiology (ECG/EMG/Resp)
                 </label>
               </div>
             </div>
 
             <div class="form-row" style="align-items:center;">
               <button type="button" id="run_batch_btn" class="btn btn-sage">🔄 Generate / Refresh Master Export (All Awakenings)</button>
-              <span class="field-label">Uses current filters, artifact thresholds, manual epoch overrides, and spectral settings across all awakenings.</span>
+              <span class="field-label">Uses current filters, artifact thresholds, and spectral settings across all awakenings.</span>
             </div>
 
             <div id="batch_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
@@ -1072,12 +1518,20 @@
 
             <div id="batch_export_controls" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
               <div class="form-row">
-                <div class="field" style="min-width:170px;">
+                <div class="field" style="min-width:210px;">
                   <label class="field-label" for="export_format_select">Export Format:</label>
                   <select id="export_format_select" class="select-input">
-                    <option value="xlsx" selected>Excel Multi-Sheet (.xlsx)</option>
-                    <option value="csv">CSV / ZIP Bundle (.csv / .zip)</option>
+                    <option value="xlsx" selected>Multi-Sheet .xlsx</option>
+                    <option value="xlsx_wide">Single-Sheet .xlsx (Wide Table)</option>
+                    <option value="csv">CSV Bundle (.csv / .zip)</option>
                   </select>
+                </div>
+                <div id="export_wide_scope_wrap" class="field hidden">
+                  <span class="field-label">Wide Table Layout:</span>
+                  <div id="export_wide_scope_seg" class="segmented-ctrl" role="group" aria-label="Single Recording Wide Scope">
+                    <button type="button" class="segmented-btn is-active" data-val="summary">Scalp / Regional Summary</button>
+                    <button type="button" class="segmented-btn" data-val="all_channels">All Channels Wide</button>
+                  </div>
                 </div>
                 <div class="field grow">
                   <label class="field-label" for="export_dir_input">Output Directory:</label>
@@ -1101,18 +1555,17 @@
     </div> <!-- /single_recording_view -->
 
     <!-- ================================================================ -->
-    <!-- BATCH STUDY MODE (Multi-Subject QC Matrix & Master Export)       -->
+    <!-- BATCH EXPORT MODE (Multi-Subject QC Matrix & Combined Export)    -->
     <!-- ================================================================ -->
     <div id="batch_study_view" class="batch-study-view hidden">
-      <!-- Card 1: Study Recordings Checklist -->
+      <!-- Card 1: Recordings Checklist -->
       <section class="onera-card section-card">
         <div class="section-header">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <h2>1. Study Recordings Checklist</h2>
+            <h2>1. Recordings Checklist</h2>
             <span id="study_selected_pill" class="meta-pill is-sky">0 selected</span>
           </div>
           <div class="section-header-actions">
-            <button type="button" id="study_refresh_btn" class="btn btn-sm">↻ Scan &amp; Refresh</button>
             <button type="button" class="btn btn-sm how-trigger-btn" data-how="batch_study">? How It Works</button>
           </div>
         </div>
@@ -1144,12 +1597,11 @@
         </div>
       </section>
 
-      <!-- Card 2: Global Batch Settings, QC Threshold & Execution -->
+      <!-- Card 2: Global Pipeline Settings, QC Thresholds & Execution -->
       <section class="onera-card section-card">
         <div class="section-header">
-          <h2>2. Global Batch Pipeline Settings &amp; QC Thresholds</h2>
+          <h2>2. Global Pipeline Settings &amp; QC Thresholds</h2>
           <div class="section-header-actions">
-            <button type="button" id="study_toggle_global_btn" class="btn btn-sm">▾ Hide Global Summary</button>
             <button type="button" id="study_edit_global_btn" class="btn btn-sm btn-sky">Edit Global Settings</button>
           </div>
         </div>
@@ -1180,7 +1632,7 @@
 
           <div id="study_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
-              <span id="study_progress_title">Running Multi-Subject Batch Analysis</span>
+              <span id="study_progress_title">Running Batch Export Analysis</span>
               <span id="study_progress_pct">0%</span>
             </div>
             <div class="progress-track">
@@ -1193,10 +1645,20 @@
         </div>
       </section>
 
-      <!-- Card 3: Live Study QC Matrix -->
+      <!-- Batch Study Results Sub-Tabs (shown once batch results exist) -->
+      <div id="study_results_subtabs" class="study-subtabs-bar hidden">
+        <div id="study_subtab_seg" class="segmented-ctrl" role="tablist" aria-label="Batch Study Views">
+          <button type="button" class="segmented-btn is-active" data-val="qc">QC Matrix</button>
+          <button type="button" class="segmented-btn" data-val="figures">Group Figures</button>
+          <button type="button" class="segmented-btn" data-val="export">Master Export</button>
+        </div>
+        <span id="study_subtab_hint" class="field-label">Participant-first grand averages · honors all QC exclusions &amp; drill-down overrides</span>
+      </div>
+
+      <!-- Card 3: Quality Control (QC) Matrix -->
       <section id="study_matrix_card" class="onera-card section-card hidden">
         <div class="section-header">
-          <h2>3. Study Quality Control (QC) Matrix</h2>
+          <h2>3. Quality Control (QC) Matrix</h2>
           <div class="section-header-actions">
             <div id="study_matrix_filter_seg" class="segmented-ctrl" role="group" aria-label="Matrix Filter">
               <button type="button" class="segmented-btn is-active" data-val="all">All Recordings</button>
@@ -1207,16 +1669,237 @@
         <div class="section-body">
           <div id="study_matrix_summary_pills" class="meta-pills-row"></div>
           <div class="onera-callout is-info">
-            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect waveforms or adjust channels/thresholds for that recording alone, and click <strong>Back to Batch Matrix</strong> to update.
+            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect waveforms or adjust channels/thresholds for that recording alone, and click <strong>Back to Batch Export</strong> to update.
           </div>
           <div id="study_matrix_wrap" class="batch-table-scroll"></div>
         </div>
       </section>
 
-      <!-- Card 4: Study-Wide Master Export -->
+      <!-- Card 3B: Batch Study Group Figures Studio -->
+      <section id="study_group_figures_card" class="onera-card section-card hidden">
+        <div class="section-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2>Group Figures Studio (Participant-First Grand Averages)</h2>
+            <span id="gf_sample_pill" class="meta-pill is-sky hidden"></span>
+          </div>
+          <div class="section-header-actions">
+            <button type="button" class="btn btn-sm how-trigger-btn" data-how="group_figures">? How It Works</button>
+          </div>
+        </div>
+        <div class="section-body">
+          <div class="gf-controls-bar">
+            <div class="field">
+              <label class="field-label" for="gf_groupby_select">Group By:</label>
+              <select id="gf_groupby_select" class="select-input">
+                <option value="event" selected>Experimental Event / Condition</option>
+                <option value="stage">Sleep Stage (N2 / N3 / REM)</option>
+                <option value="night">Night / Condition Tag</option>
+                <option value="overall">Overall Grand Mean</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="gf_stage_filter_select">Filter by Sleep Stage:</label>
+              <select id="gf_stage_filter_select" class="select-input">
+                <option value="all" selected>All Stages</option>
+                <option value="nrem">NREM Only (N1/N2/N3)</option>
+                <option value="rem">REM Only</option>
+                <option value="N2">N2 Only</option>
+                <option value="N3">N3 Only</option>
+                <option value="N1">N1 Only</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">Error Ribbons / Bars:</span>
+              <div id="gf_err_seg" class="segmented-ctrl" role="group" aria-label="Group Error Bars">
+                <button type="button" class="segmented-btn is-active" data-val="sem">±SEM</button>
+                <button type="button" class="segmented-btn" data-val="ci95">±95% CI</button>
+              </div>
+            </div>
+            <label class="check-label">
+              <input type="checkbox" id="gf_exclude_flagged_chk" checked />
+              Exclude QC-Flagged Awakenings
+            </label>
+            <div id="gf_contrast_wrap" class="gf-contrast-group hidden">
+              <div class="field">
+                <label class="field-label" for="gf_cond_a_select">Condition A:</label>
+                <select id="gf_cond_a_select" class="select-input"></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="gf_cond_b_select">Condition B:</label>
+                <select id="gf_cond_b_select" class="select-input"></select>
+              </div>
+            </div>
+          </div>
+
+          <div id="gf_figure_pills" class="gf-pills-row" role="tablist" aria-label="Group Figure Types">
+            <button type="button" class="gf-pill-btn is-active" data-fig="psd">Grand-Average PSD &amp; 1/f</button>
+            <button type="button" class="gf-pill-btn" data-fig="topomap">Group Scalp Topographies</button>
+            <button type="button" class="gf-pill-btn" data-fig="trajectory">Group Trajectory</button>
+            <button type="button" class="gf-pill-btn" data-fig="spectrogram">Group Spectrogram</button>
+            <button type="button" class="gf-pill-btn" data-fig="biomarker">Biomarker Comparison</button>
+            <button type="button" class="gf-pill-btn" data-fig="wpli">Group wPLI Connectivity</button>
+          </div>
+
+          <!-- Per-Figure Contextual Controls -->
+          <div id="gf_subcontrols_bar" class="gf-subcontrols-bar">
+            <div id="gf_ctrl_psd" class="gf-ctrl-group">
+              <div class="field">
+                <label class="field-label" for="gf_psd_roi_select">Channel / ROI:</label>
+                <select id="gf_psd_roi_select" class="select-input">
+                  <option value="All EEG" selected>All EEG Channels</option>
+                  <option value="Frontal">Frontal ROI</option>
+                  <option value="Central">Central ROI</option>
+                  <option value="Parietal">Parietal ROI</option>
+                  <option value="Occipital">Occipital ROI</option>
+                  <option value="Custom">Custom Channels</option>
+                </select>
+              </div>
+              <div id="gf_psd_custom_wrap" class="field traj-chan-field hidden">
+                <span class="field-label">Select Channels:</span>
+                <div id="gf_psd_chan_ms" class="onera-multiselect"></div>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="gf_psd_bands_chk" checked />
+                Show Frequency Bands
+              </label>
+            </div>
+
+            <div id="gf_ctrl_topomap" class="gf-ctrl-group hidden">
+              <label class="check-label">
+                <input type="checkbox" id="gf_topo_diff_chk" checked />
+                Include Condition A − Condition B Difference Topomap
+              </label>
+            </div>
+
+            <div id="gf_ctrl_trajectory" class="gf-ctrl-group hidden">
+              <div class="field">
+                <label class="field-label" for="gf_traj_metric_select">Trajectory Metric:</label>
+                <select id="gf_traj_metric_select" class="select-input">
+                  <option value="SWA" selected>SWA Power</option>
+                  <option value="Theta">Theta Power</option>
+                  <option value="Alpha">Alpha Power</option>
+                  <option value="Slow spindles">Slow Spindles Power</option>
+                  <option value="Fast spindles">Fast Spindles Power</option>
+                  <option value="Beta">Beta Power</option>
+                  <option value="SWA/Beta">SWA / Beta Ratio</option>
+                  <option value="Alpha/Theta">Alpha / Theta Ratio</option>
+                  <option value="LZC">Lempel-Ziv Complexity (LZC)</option>
+                  <option value="Spectral_Entropy">Spectral Entropy</option>
+                  <option value="Hjorth_Complexity">Hjorth Complexity</option>
+                  <option value="Heart_Rate">Heart Rate (BPM)</option>
+                  <option value="Chin_EMG_RMS">Chin EMG RMS (µV)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="gf_ctrl_spectrogram" class="gf-ctrl-group hidden">
+              <div class="field">
+                <label class="field-label" for="gf_spec_cmap_select">Colormap:</label>
+                <select id="gf_spec_cmap_select" class="select-input">
+                  <option value="RdBu_r" selected>RdBu_r</option>
+                  <option value="viridis">viridis</option>
+                  <option value="magma">magma</option>
+                  <option value="inferno">inferno</option>
+                  <option value="cividis">cividis</option>
+                </select>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="gf_spec_diff_chk" checked />
+                Include Condition A − Condition B Difference Spectrogram
+              </label>
+            </div>
+
+            <div id="gf_ctrl_biomarker" class="gf-ctrl-group hidden">
+              <div class="field">
+                <label class="field-label" for="gf_biomarker_select">Biomarker:</label>
+                <select id="gf_biomarker_select" class="select-input">
+                  <option value="rem_density_per_min" selected>REM Density (REMs/min)</option>
+                  <option value="rem_3s_density_pct">3s REM Density (%)</option>
+                  <option value="phasic_rem_pct">Phasic REM (%)</option>
+                  <option value="spindle_density">Spindle Density (/min)</option>
+                  <option value="so_density">SO Density (/min)</option>
+                  <option value="so_spindle_mvl">SO–Spindle MVL</option>
+                  <option value="lzc">Lempel-Ziv Complexity (LZC)</option>
+                  <option value="spectral_entropy">Spectral Entropy</option>
+                  <option value="aperiodic_exponent">1/f Exponent</option>
+                  <option value="posterior_hot_zone">Posterior Hot Zone Index</option>
+                  <option value="frontal_alpha_asymmetry">Frontal Alpha Asymmetry</option>
+                  <option value="heart_rate_bpm">Heart Rate (BPM)</option>
+                  <option value="hrv_rmssd_ms">HRV RMSSD (ms)</option>
+                  <option value="rem_atonia_index">REM Atonia Index</option>
+                </select>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="gf_paired_lines_chk" checked />
+                Connect Paired Participants
+              </label>
+            </div>
+
+            <div id="gf_ctrl_wpli" class="gf-ctrl-group hidden">
+              <div class="field">
+                <span class="field-label">Frequency Band:</span>
+                <div id="gf_wpli_band_seg" class="segmented-ctrl" role="group" aria-label="Group wPLI Band">
+                  <button type="button" class="segmented-btn" data-val="SWA">SWA</button>
+                  <button type="button" class="segmented-btn" data-val="Theta">Theta</button>
+                  <button type="button" class="segmented-btn is-active" data-val="Alpha">Alpha</button>
+                  <button type="button" class="segmented-btn" data-val="Slow spindles">Slow Spindles</button>
+                  <button type="button" class="segmented-btn" data-val="Fast spindles">Fast Spindles</button>
+                  <button type="button" class="segmented-btn" data-val="Beta">Beta</button>
+                </div>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="gf_wpli_diff_chk" checked />
+                Include Difference Matrix
+              </label>
+            </div>
+          </div>
+
+          <div id="gf_empty_callout" class="onera-callout is-warn hidden"></div>
+
+          <div id="gf_results_shell" class="micro-results-shell">
+            <div id="gf_results_content" class="micro-results-content">
+              <div id="gf_ap_summary_grid" class="kpi-grid hidden"></div>
+
+              <div id="gf_plot_card" class="plot-card">
+                <div class="plot-card-head">
+                  <span id="gf_plot_title" class="plot-card-title">Grand-Average Power Spectral Density</span>
+                  <button type="button" id="save_gf_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
+                </div>
+                <div id="gf_canvas_wrap" class="canvas-wrap h-psd-tall">
+                  <canvas id="gf_psd_canvas"></canvas>
+                  <canvas id="gf_topo_canvas" class="hidden"></canvas>
+                  <canvas id="gf_traj_canvas" class="hidden"></canvas>
+                  <canvas id="gf_spec_canvas" class="hidden"></canvas>
+                  <canvas id="gf_bio_canvas" class="hidden"></canvas>
+                  <canvas id="gf_wpli_canvas" class="hidden"></canvas>
+                  <div id="gf_tooltip" class="plot-tooltip"></div>
+                </div>
+              </div>
+
+              <div class="table-action-bar">
+                <span class="table-action-title">Condition Summary Statistics (Participant-Level)</span>
+                <div class="section-header-actions">
+                  <button type="button" id="download_gf_stats_csv_btn" class="btn btn-sm">⬇ Stats CSV</button>
+                  <button type="button" id="download_gf_stats_xlsx_btn" class="btn btn-sm">⬇ Stats XLSX</button>
+                </div>
+              </div>
+              <div id="gf_stats_table_wrap"></div>
+            </div>
+
+            <div id="gf_loading_overlay" class="micro-loading-overlay hidden" role="status" aria-live="polite">
+              <div class="micro-loading-pill">
+                <span class="micro-spinner" aria-hidden="true"></span>
+                <span id="gf_loading_text">Computing Grand-Average Figures...</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 4: Combined Batch Export -->
       <section id="study_export_card" class="onera-card section-card hidden">
         <div class="section-header">
-          <h2>4. Study-Wide Master Export (.xlsx &amp; .csv)</h2>
+          <h2>4. Combined Batch Export (.xlsx &amp; .csv)</h2>
         </div>
         <div class="section-body">
           <div class="export-groups-box">
@@ -1257,19 +1940,47 @@
                 Spindles &amp; Slow Oscillations
               </label>
               <label class="check-label export-group-item">
+                <input type="checkbox" class="study-sheet-chk" value="coupling" checked />
+                SO–Spindle Coupling &amp; +MA
+              </label>
+              <label class="check-label export-group-item">
+                <input type="checkbox" class="study-sheet-chk" value="rem" checked />
+                REM Density &amp; Phasic/Tonic
+              </label>
+              <label class="check-label export-group-item">
+                <input type="checkbox" class="study-sheet-chk" value="complexity" checked />
+                Signal Complexity &amp; Entropy
+              </label>
+              <label class="check-label export-group-item">
                 <input type="checkbox" class="study-sheet-chk" value="asymmetry" checked />
-                Asymmetry &amp; Gradients
+                Asymmetry &amp; Hot Zone
+              </label>
+              <label class="check-label export-group-item">
+                <input type="checkbox" class="study-sheet-chk" value="connectivity" checked />
+                Hot Zone &amp; Connectivity (wPLI)
+              </label>
+              <label class="check-label export-group-item">
+                <input type="checkbox" class="study-sheet-chk" value="physiology" checked />
+                Autonomic Physiology (ECG/EMG/Resp)
               </label>
             </div>
           </div>
 
           <div class="form-row">
-            <div class="field" style="min-width:190px;">
+            <div class="field" style="min-width:215px;">
               <label class="field-label" for="study_export_format_select">Export Format:</label>
               <select id="study_export_format_select" class="select-input">
-                <option value="xlsx" selected>Excel Multi-Sheet (.xlsx)</option>
-                <option value="csv">CSV / ZIP Bundle (.csv / .zip)</option>
+                <option value="xlsx" selected>Multi-Sheet .xlsx</option>
+                <option value="xlsx_wide">Single-Sheet .xlsx (Wide Table)</option>
+                <option value="csv">CSV Bundle (.csv / .zip)</option>
               </select>
+            </div>
+            <div id="study_export_wide_scope_wrap" class="field hidden">
+              <span class="field-label">Wide Table Layout:</span>
+              <div id="study_export_wide_scope_seg" class="segmented-ctrl" role="group" aria-label="Batch Study Wide Scope">
+                <button type="button" class="segmented-btn is-active" data-val="summary">Scalp / Regional Summary</button>
+                <button type="button" class="segmented-btn" data-val="all_channels">All Channels Wide</button>
+              </div>
             </div>
             <div class="field grow">
               <label class="field-label" for="study_export_dir_input">Output Directory:</label>
@@ -1292,15 +2003,12 @@
 
   <!-- Contextual "How It Works" Modal -->
   <div id="how_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_modal_title">
-    <div class="onera-card onera-modal-card">
+    <div class="onera-card onera-modal-card is-wide">
       <div class="onera-modal-head">
         <h3 id="how_modal_title">How Onera PreAwakening Works</h3>
         <button type="button" id="how_modal_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
       </div>
       <div id="how_modal_body" class="onera-modal-body"></div>
-      <div class="how-support-footer">
-        Onera is free and open-source. Enjoying it? Support the project on <a href="https://ko-fi.com/alexandrulupusci" target="_blank" rel="noopener noreferrer">Ko-fi</a>.
-      </div>
     </div>
   </div>
 

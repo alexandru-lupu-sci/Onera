@@ -36,7 +36,7 @@ ICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
 PREFS_PATH = REPO_ROOT / ".onera_sessions" / "hub_prefs.json"
 VALID_THEMES = ("light", "night", "dark")
 
-APP_ORDER = ("scorer", "preawakening", "demo")
+APP_ORDER = ("scorer", "preawakening")
 
 
 @dataclass(frozen=True)
@@ -63,14 +63,6 @@ APP_SPECS: dict[str, AppSpec] = {
         window_title="Onera Pre-Awakening",
         description="Whole-night macro-architecture & pre-awakening spectral, topographic, and STFT EEG analysis.",
         entry_script=REPO_ROOT / "apps" / "Onera_PreAwakening.py",
-    ),
-    "demo": AppSpec(
-        app_id="demo",
-        name="EEG Data Generator",
-        window_title="Onera EEG Data Generator",
-        description="Interactive HTML5 synthetic PSG/EEG dataset generator for testing workflows and demos.",
-        entry_script=REPO_ROOT / "scripts" / "generate_demo_data.py",
-        extra_args=("--web",),
     ),
 }
 
@@ -256,7 +248,7 @@ class ChildWindowApi:
 
 
 class HubManager:
-    """Central coordinator for Onera's three apps, windows, theme, and updates."""
+    """Central coordinator for Onera's apps, windows, theme, and updates."""
 
     def __init__(self, repo_root: Path = REPO_ROOT) -> None:
         self.repo_root = repo_root

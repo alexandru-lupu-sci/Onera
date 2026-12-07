@@ -45,11 +45,11 @@
     }
     if (t === "night") {
       return {
-        bg: "#12151a",
+        bg: "#0f1520",
         fg: "#e8edf5",
         muted: "#a3b0c2",
-        grid: "rgba(148, 168, 196, 0.10)",
-        frame: "#303846",
+        grid: "rgba(140, 174, 218, 0.11)",
+        frame: "#2e3c54",
         stageLine: "#9db9d9",
         art: "#d4747e",
         steel: "#6ea4de",
@@ -61,7 +61,7 @@
         awakeShade: "rgba(212, 116, 126, 0.09)",
         awakeColor: "#d4747e",
         eventPalette: ["#7eb899", "#7ea8d4", "#78c2ad", "#94a3b8"],
-        badgeBg: "rgba(18, 21, 26, 0.92)"
+        badgeBg: "rgba(15, 21, 32, 0.92)"
       };
     }
     return {
@@ -92,6 +92,23 @@
   function fmtClockHm(secSinceMidnight) {
     var s = ((Math.round(secSinceMidnight) % 86400) + 86400) % 86400;
     return pad2(Math.floor(s / 3600)) + ":" + pad2(Math.floor((s % 3600) / 60));
+  }
+
+  function formatBandTitle(name) {
+    var s = String(name || "").trim();
+    if (!s) return "";
+    if (s.toLowerCase() === "slow spindles") return "Slow Spindles";
+    if (s.toLowerCase() === "fast spindles") return "Fast Spindles";
+    return s;
+  }
+
+  function hexToRgba(hex, alpha) {
+    var h = String(hex || "#2b78c5").replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var r = parseInt(h.slice(0, 2), 16) || 0;
+    var g = parseInt(h.slice(2, 4), 16) || 0;
+    var b = parseInt(h.slice(4, 6), 16) || 0;
+    return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
   }
 
   function fmtClockHms(secSinceMidnight) {
@@ -435,6 +452,25 @@
       },
       hasEdits: function () {
         return st.hiddenIds.size > 0 || Object.keys(st.renames).length > 0;
+      },
+      getFilteredMarkers: function (rawMarkers) {
+        var out = [];
+        var list = rawMarkers || [];
+        for (var i = 0; i < list.length; i++) {
+          var mk = list[i];
+          var uid = markerUid(mk);
+          if (st.hiddenIds.has(uid)) continue;
+          var orig = markerLabel(mk);
+          if (!orig) continue;
+          var disp = st.renames[uid] ? st.renames[uid] : orig;
+          out.push({
+            time_min: mk.time_min,
+            desc: disp,
+            label: disp,
+            is_exp: Boolean(mk.is_exp)
+          });
+        }
+        return out;
       }
     };
   }
@@ -445,8 +481,14 @@
     var title = meta.title || "";
     var subtitle = meta.subtitle || "";
     var legendItems = meta.legendItems || [];
-    // Always export images in light theme regardless of active UI theme.
-    var th = getThemePalette("light");
+    var hooks = getExportHooks(canvas);
+    var prevTheme = hooks ? hooks.getTheme() : null;
+    var reqTheme = meta.theme || "light";
+    var targetTheme = reqTheme === "current" ? (prevTheme || "light") : reqTheme;
+    if (targetTheme !== "light" && targetTheme !== "night" && targetTheme !== "dark") {
+      targetTheme = "light";
+    }
+    var th = getThemePalette(targetTheme);
 
     function saveCanvasPng(targetCanvas) {
       targetCanvas.toBlob(function (blob) {
@@ -462,22 +504,17 @@
       }, "image/png");
     }
 
-    var hooks = getExportHooks(canvas);
-    var prevTheme = null;
-    if (hooks) {
-      prevTheme = hooks.getTheme();
-      if (prevTheme !== "light") {
-        hooks.setThemeRaw("light");
-        hooks.draw();
-        if (hooks.getExportLegend && meta.legendItems) {
-          legendItems = hooks.getExportLegend();
-        }
+    if (hooks && prevTheme !== targetTheme) {
+      hooks.setThemeRaw(targetTheme);
+      hooks.draw();
+      if (hooks.getExportLegend && meta.legendItems) {
+        legendItems = hooks.getExportLegend();
       }
     }
 
     try {
       if (!title && !subtitle && !legendItems.length) {
-        if (prevTheme !== null && prevTheme !== "light") {
+        if (prevTheme !== null && prevTheme !== targetTheme) {
           var plainOut = document.createElement("canvas");
           plainOut.width = canvas.width;
           plainOut.height = canvas.height;
@@ -573,7 +610,7 @@
       octx.drawImage(canvas, 0, Math.round(headerH * dpr));
       saveCanvasPng(out);
     } finally {
-      if (hooks && prevTheme !== null && prevTheme !== "light") {
+      if (hooks && prevTheme !== null && prevTheme !== targetTheme) {
         hooks.setThemeRaw(prevTheme);
         hooks.draw();
       }
@@ -1224,6 +1261,7 @@
         return hiddenIds.size > 0 || Object.keys(renames).length > 0;
       },
       getExportLegend: getExportLegend,
+      getDisplayMarkers: getDisplayMarkers,
       setTheme: function (t) {
         theme = t;
         renderLegend();
@@ -1236,6 +1274,8 @@
     var PSD_PAD = { L: 58, R: 16 };
     var theme = "light";
     var curve = null;
+    var multiCurves = null;
+    var multiOpts = {};
     var bands = [];
     var showBands = true;
     var yBoundsOverride = null;
@@ -1243,6 +1283,12 @@
     var showAperiodic = true;
     var hoverIdx = -1;
     var rafId = null;
+
+    var MULTI_PAL = {
+      light: ["#0072B2", "#D55E00", "#009E73", "#334155", "#CC79A7", "#E69F00"],
+      night: ["#6ea4de", "#f08c4b", "#68b08c", "#a3b0c2", "#d88cb6", "#f5b841"],
+      dark: ["#6a8eb3", "#d47942", "#558f6e", "#848b96", "#b8769b", "#d9a038"]
+    };
 
     var BAND_FILLS = [
       "rgba(74, 111, 148, 0.09)",
@@ -1266,12 +1312,72 @@
       var yMin = Infinity, yMax = -Infinity;
       for (var i = 0; i < c.mean_db.length; i++) {
         var m = c.mean_db[i];
-        var s = c.std_db ? (c.std_db[i] || 0) : 0;
+        var s = c.std_db ? (c.std_db[i] || 0) : (c.err_db ? (c.err_db[i] || 0) : 0);
+        if (m == null || !isFinite(m)) continue;
         if (m - s < yMin) yMin = m - s;
         if (m + s > yMax) yMax = m + s;
       }
-      var pad = Math.max(2, (yMax - yMin) * 0.08);
-      return [yMin - pad, yMax + pad];
+      if (!isFinite(yMin) || !isFinite(yMax)) return [-40, 40];
+      var pad = Math.max(2, (yMax - yMin) * 0.10);
+      return [yMin - pad * 0.8, yMax + pad * 1.8];
+    }
+
+    function computeMultiYBounds(list) {
+      var yMin = Infinity, yMax = -Infinity;
+      (list || []).forEach(function (c) {
+        var ms = c.mean_db || [];
+        var es = c.err_db || c.std_db || [];
+        for (var i = 0; i < ms.length; i++) {
+          var m = ms[i];
+          var e = es[i] || 0;
+          if (m == null || !isFinite(m)) continue;
+          if (m - e < yMin) yMin = m - e;
+          if (m + e > yMax) yMax = m + e;
+        }
+      });
+      if (!isFinite(yMin) || !isFinite(yMax)) return [-40, 40];
+      var dr = Math.max(4, yMax - yMin);
+      return [yMin - 0.08 * dr, yMax + 0.24 * dr];
+    }
+
+    function drawBandLabels(ctx, th, fMin, fMax, padL, padT, plotW, plotH, toX) {
+      if (!showBands || !bands || !bands.length) return;
+      ctx.font = "600 9.8px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      var tierBoxes = [[], [], []];
+      for (var bi = 0; bi < bands.length; bi++) {
+        var bLo = Math.max(fMin, bands[bi][0]);
+        var bHi = Math.min(fMax, bands[bi][1]);
+        if (bHi <= bLo) continue;
+        var bx0 = toX(bLo), bx1 = toX(bHi);
+        ctx.fillStyle = BAND_FILLS[bi % BAND_FILLS.length];
+        ctx.fillRect(bx0, padT, bx1 - bx0, plotH);
+
+        var lbl = formatBandTitle(bands[bi][2]);
+        if ((bHi - bLo) <= 3.0 || lbl.toLowerCase().indexOf("spindle") >= 0) {
+          var low = lbl.toLowerCase();
+          if (low.indexOf("slow") >= 0 && low.indexOf("spindle") >= 0) lbl = "S-Sp";
+          else if (low.indexOf("fast") >= 0 && low.indexOf("spindle") >= 0) lbl = "F-Sp";
+          else if (low.indexOf("spindle") >= 0) lbl = "Sp";
+        }
+        var cxB = (bx0 + bx1) * 0.5;
+        var tw = ctx.measureText(lbl).width + 6;
+        var x0B = cxB - tw * 0.5, x1B = cxB + tw * 0.5;
+        var chosenTier = -1;
+        for (var t = 0; t < tierBoxes.length; t++) {
+          var hit = tierBoxes[t].some(function (r) { return !(x1B + 2 < r[0] || x0B - 2 > r[1]); });
+          if (!hit) { chosenTier = t; break; }
+        }
+        if (chosenTier >= 0) {
+          tierBoxes[chosenTier].push([x0B, x1B]);
+          var ty = padT + 4 + chosenTier * 13;
+          ctx.fillStyle = th.badgeBg;
+          ctx.fillRect(x0B, ty, tw, 12);
+          ctx.fillStyle = th.muted;
+          ctx.fillText(lbl, cxB, ty + 1);
+        }
+      }
     }
 
     function draw() {
@@ -1285,7 +1391,8 @@
       ctx.fillStyle = th.bg;
       ctx.fillRect(0, 0, W, H);
 
-      if (!curve || !curve.freqs || !curve.freqs.length) {
+      var isMulti = Boolean(multiCurves && multiCurves.length);
+      if (!isMulti && (!curve || !curve.freqs || !curve.freqs.length)) {
         ctx.fillStyle = th.muted;
         ctx.font = "600 13px sans-serif";
         ctx.textAlign = "center";
@@ -1294,14 +1401,34 @@
         return;
       }
 
-      var padL = PSD_PAD.L, padR = PSD_PAD.R, padT = 18, padB = 38;
+      var padL = PSD_PAD.L, padR = PSD_PAD.R, padB = 38;
       var plotW = Math.max(50, W - padL - padR);
+      var pal = MULTI_PAL[theme] || MULTI_PAL.light;
+
+      // Top legend layout for multi-curve mode
+      var legEntries = [];
+      var legRows = 0;
+      if (isMulti) {
+        ctx.font = "700 10.5px sans-serif";
+        var lxCur = padL;
+        for (var ci0 = 0; ci0 < multiCurves.length; ci0++) {
+          var lbl0 = String(multiCurves[ci0].label || ("Condition " + (ci0 + 1)));
+          var iw = 24 + ctx.measureText(lbl0).width;
+          if (legEntries.length > 0 && lxCur + iw > padL + plotW) {
+            legRows += 1;
+            lxCur = padL;
+          }
+          legEntries.push({ lbl: lbl0, col: pal[ci0 % pal.length], x: lxCur, row: legRows });
+          lxCur += iw;
+        }
+      }
+      var padT = isMulti ? (22 + legRows * 14) : 18;
       var plotH = Math.max(50, H - padT - padB);
-      var freqs = curve.freqs;
+      var freqs = isMulti ? multiCurves[0].freqs : curve.freqs;
       var fMin = freqs[0], fMax = freqs[freqs.length - 1];
       if (fMax <= fMin) fMax = fMin + 1;
 
-      var yb = yBoundsOverride || computeYBounds(curve);
+      var yb = yBoundsOverride || (isMulti ? computeMultiYBounds(multiCurves) : computeYBounds(curve));
       var yMin = yb[0], yMax = yb[1];
       if (yMax <= yMin) yMax = yMin + 1;
 
@@ -1313,24 +1440,7 @@
       ctx.rect(padL, padT, plotW, plotH);
       ctx.clip();
 
-      // Optional frequency band vertical shading
-      if (showBands && bands && bands.length) {
-        ctx.font = "600 10px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        for (var bi = 0; bi < bands.length; bi++) {
-          var bLo = Math.max(fMin, bands[bi][0]);
-          var bHi = Math.min(fMax, bands[bi][1]);
-          if (bHi <= bLo) continue;
-          var bx0 = toX(bLo), bx1 = toX(bHi);
-          ctx.fillStyle = BAND_FILLS[bi % BAND_FILLS.length];
-          ctx.fillRect(bx0, padT, bx1 - bx0, plotH);
-          if (bx1 - bx0 >= 32) {
-            ctx.fillStyle = th.muted;
-            ctx.fillText(bands[bi][2], (bx0 + bx1) / 2, padT + 4 + (bi % 2) * 12);
-          }
-        }
-      }
+      drawBandLabels(ctx, th, fMin, fMax, padL, padT, plotW, plotH, toX);
 
       var xStep = niceStep(fMax - fMin, 7);
       var yStep = niceStep(yMax - yMin, 6);
@@ -1349,39 +1459,81 @@
       }
       ctx.stroke();
 
-      // ±1 SD confidence band
-      var meanDb = curve.mean_db;
-      var stdDb = curve.std_db || [];
-      if (stdDb.length === freqs.length) {
-        ctx.fillStyle = th.psdFill;
-        ctx.beginPath();
-        for (var i = 0; i < freqs.length; i++) {
-          var px = toX(freqs[i]);
-          var py = toY(meanDb[i] + (stdDb[i] || 0));
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        for (var j = freqs.length - 1; j >= 0; j--) {
-          ctx.lineTo(toX(freqs[j]), toY(meanDb[j] - (stdDb[j] || 0)));
-        }
-        ctx.closePath();
-        ctx.fill();
-      }
+      if (isMulti) {
+        for (var mci = 0; mci < multiCurves.length; mci++) {
+          var mc = multiCurves[mci];
+          var mFr = mc.freqs || freqs;
+          var mMn = mc.mean_db || [];
+          var mEr = mc.err_db || mc.std_db || [];
+          var mCol = pal[mci % pal.length];
 
-      // Mean PSD curve
-      ctx.strokeStyle = th.psdLine;
-      ctx.lineWidth = 2.0;
-      ctx.beginPath();
-      for (var k = 0; k < freqs.length; k++) {
-        var lx = toX(freqs[k]);
-        var ly = toY(meanDb[k]);
-        if (k === 0) ctx.moveTo(lx, ly);
-        else ctx.lineTo(lx, ly);
+          if (mEr.length === mFr.length) {
+            ctx.fillStyle = hexToRgba(mCol, 0.16);
+            ctx.beginPath();
+            var startedR = false;
+            for (var r1 = 0; r1 < mFr.length; r1++) {
+              if (mMn[r1] == null || !isFinite(mMn[r1])) continue;
+              var rx1 = toX(mFr[r1]), ry1 = toY(mMn[r1] + (mEr[r1] || 0));
+              if (!startedR) { ctx.moveTo(rx1, ry1); startedR = true; }
+              else ctx.lineTo(rx1, ry1);
+            }
+            for (var r2 = mFr.length - 1; r2 >= 0; r2--) {
+              if (mMn[r2] == null || !isFinite(mMn[r2])) continue;
+              ctx.lineTo(toX(mFr[r2]), toY(mMn[r2] - (mEr[r2] || 0)));
+            }
+            if (startedR) {
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+
+          ctx.strokeStyle = mCol;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          var penM = false;
+          for (var mi2 = 0; mi2 < mFr.length; mi2++) {
+            if (mMn[mi2] == null || !isFinite(mMn[mi2])) { penM = false; continue; }
+            var mx2 = toX(mFr[mi2]), my2 = toY(mMn[mi2]);
+            if (!penM) { ctx.moveTo(mx2, my2); penM = true; }
+            else ctx.lineTo(mx2, my2);
+          }
+          ctx.stroke();
+        }
+      } else {
+        // ±1 SD confidence band
+        var meanDb = curve.mean_db;
+        var stdDb = curve.std_db || [];
+        if (stdDb.length === freqs.length) {
+          ctx.fillStyle = th.psdFill;
+          ctx.beginPath();
+          for (var i = 0; i < freqs.length; i++) {
+            var px = toX(freqs[i]);
+            var py = toY(meanDb[i] + (stdDb[i] || 0));
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          for (var j = freqs.length - 1; j >= 0; j--) {
+            ctx.lineTo(toX(freqs[j]), toY(meanDb[j] - (stdDb[j] || 0)));
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Mean PSD curve
+        ctx.strokeStyle = th.psdLine;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        for (var k = 0; k < freqs.length; k++) {
+          var lx = toX(freqs[k]);
+          var ly = toY(meanDb[k]);
+          if (k === 0) ctx.moveTo(lx, ly);
+          else ctx.lineTo(lx, ly);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
 
       // Optional Aperiodic (1/f) fit & periodic peaks overlay
-      if (showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
+      if (!isMulti && showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
         var apF = aperiodicOverlay.freqs;
         var apDb = aperiodicOverlay.aperiodic_db || [];
         var fullDb = aperiodicOverlay.full_fit_db || [];
@@ -1417,6 +1569,15 @@
           ctx.restore();
         }
 
+        // Compact legend badge in top-right of plot (placed before peak labels so peak collision checks avoid it)
+        var legTxt = "1/f slope: " + Number(aperiodicOverlay.exponent).toFixed(2) + " · R²=" + Number(aperiodicOverlay.r_squared).toFixed(2);
+        ctx.font = "700 10px sans-serif";
+        var lTw = ctx.measureText(legTxt).width + 14;
+        var lBx = padL + plotW - lTw - 8;
+        var lBy = padT + 8;
+
+        var placedPeakBoxes = [{ x0: lBx - 4, y0: lBy - 2, x1: lBx + lTw + 4, y1: lBy + 22 }];
+        var peakPts = [];
         var pks = aperiodicOverlay.peaks || [];
         for (var pi = 0; pi < pks.length; pi++) {
           var pk = pks[pi];
@@ -1434,25 +1595,81 @@
           ctx.strokeStyle = th.bg;
           ctx.lineWidth = 1.2;
           ctx.stroke();
-          ctx.fillStyle = th.sage;
-          ctx.font = "700 9.8px sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "bottom";
-          ctx.fillText(pk.cf_hz.toFixed(1) + "Hz", pxPk, Math.max(padT + 14, pyPk - 6));
+          peakPts.push({ pk: pk, px: pxPk, py: pyPk });
         }
 
-        // Compact legend badge in top-right of plot
-        var legTxt = "1/f slope: " + Number(aperiodicOverlay.exponent).toFixed(2) + " · R²=" + Number(aperiodicOverlay.r_squared).toFixed(2);
-        ctx.font = "700 10px sans-serif";
-        var lTw = ctx.measureText(legTxt).width + 14;
-        var lBx = padL + plotW - lTw - 8;
-        var lBy = padT + 8;
+        // Sort peaks left-to-right and resolve label collisions cleanly
+        peakPts.sort(function (a, b) { return a.px - b.px; });
+        var pkOffsets = [
+          [0, -8], [0, -22], [18, -11], [-18, -11],
+          [0, -36], [0, 17], [24, -24], [-24, -24],
+          [34, -8], [-34, -8], [0, 29], [28, 15], [-28, 15]
+        ];
+        ctx.font = "700 9.8px sans-serif";
+        for (var pki = 0; pki < peakPts.length; pki++) {
+          var item = peakPts[pki];
+          var pkLbl = item.pk.cf_hz.toFixed(1) + "Hz";
+          var pkTw = ctx.measureText(pkLbl).width + 6;
+          var pkTh = 13;
+          var chosenBox = null;
+          for (var oi = 0; oi < pkOffsets.length; oi++) {
+            var off = pkOffsets[oi];
+            var candCx = Math.max(padL + pkTw / 2 + 2, Math.min(padL + plotW - pkTw / 2 - 2, item.px + off[0]));
+            var candBotY = Math.max(padT + pkTh + 2, Math.min(padT + plotH - 3, item.py + off[1]));
+            var candRect = {
+              x0: candCx - pkTw / 2,
+              y0: candBotY - pkTh,
+              x1: candCx + pkTw / 2,
+              y1: candBotY
+            };
+            var overlaps = false;
+            for (var bi2 = 0; bi2 < placedPeakBoxes.length; bi2++) {
+              var pb = placedPeakBoxes[bi2];
+              if (!(candRect.x1 + 3 < pb.x0 || candRect.x0 - 3 > pb.x1 || candRect.y1 + 2 < pb.y0 || candRect.y0 - 2 > pb.y1)) {
+                overlaps = true;
+                break;
+              }
+            }
+            if (!overlaps) {
+              chosenBox = { cx: candCx, botY: candBotY, rect: candRect };
+              break;
+            }
+          }
+          if (!chosenBox) {
+            var fbCx = Math.max(padL + pkTw / 2 + 2, Math.min(padL + plotW - pkTw / 2 - 2, item.px));
+            var fbY = Math.max(padT + pkTh + 2, item.py - 8 - (pki % 3) * 14);
+            chosenBox = { cx: fbCx, botY: fbY, rect: { x0: fbCx - pkTw / 2, y0: fbY - pkTh, x1: fbCx + pkTw / 2, y1: fbY } };
+          }
+          placedPeakBoxes.push(chosenBox.rect);
+
+          var midBoxY = chosenBox.botY - pkTh * 0.5;
+          if (Math.hypot(chosenBox.cx - item.px, midBoxY - item.py) > 13) {
+            ctx.save();
+            ctx.strokeStyle = th.sage;
+            ctx.globalAlpha = 0.55;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(item.px, item.py);
+            ctx.lineTo(chosenBox.cx, chosenBox.botY > item.py ? chosenBox.rect.y0 : chosenBox.botY);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          ctx.fillStyle = th.badgeBg;
+          ctx.fillRect(chosenBox.rect.x0, chosenBox.rect.y0, pkTw, pkTh);
+          ctx.fillStyle = th.sage;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(pkLbl, chosenBox.cx, chosenBox.botY - 1);
+        }
+
         ctx.fillStyle = th.badgeBg;
         ctx.strokeStyle = th.steel;
         ctx.lineWidth = 1;
         ctx.fillRect(lBx, lBy, lTw, 20);
         ctx.strokeRect(lBx, lBy, lTw, 20);
         ctx.fillStyle = th.steel;
+        ctx.font = "700 10px sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(legTxt, lBx + lTw / 2, lBy + 10);
@@ -1460,7 +1677,6 @@
 
       if (hoverIdx >= 0 && hoverIdx < freqs.length) {
         var hx = toX(freqs[hoverIdx]);
-        var hy = toY(meanDb[hoverIdx]);
         ctx.strokeStyle = th.muted;
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
@@ -1469,13 +1685,40 @@
         ctx.lineTo(snapHalf(hx), padT + plotH);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = th.psdLine;
-        ctx.beginPath();
-        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-        ctx.fill();
+        if (isMulti) {
+          for (var hci = 0; hci < multiCurves.length; hci++) {
+            var hv = (multiCurves[hci].mean_db || [])[hoverIdx];
+            if (hv != null && isFinite(hv)) {
+              ctx.fillStyle = pal[hci % pal.length];
+              ctx.beginPath();
+              ctx.arc(hx, toY(hv), 4, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        } else {
+          var hy = toY(curve.mean_db[hoverIdx]);
+          ctx.fillStyle = th.psdLine;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
       ctx.restore();
+
+      if (isMulti && legEntries.length) {
+        ctx.font = "700 10.5px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (var lgi = 0; lgi < legEntries.length; lgi++) {
+          var le = legEntries[lgi];
+          var lgy = 10 + le.row * 14;
+          ctx.fillStyle = le.col;
+          ctx.fillRect(le.x, lgy - 1.5, 12, 3);
+          ctx.fillStyle = th.fg;
+          ctx.fillText(le.lbl, le.x + 16, lgy);
+        }
+      }
 
       ctx.strokeStyle = th.frame;
       ctx.lineWidth = 1;
@@ -1508,7 +1751,9 @@
     }
 
     canvas.addEventListener("mousemove", function (e) {
-      if (!curve || !curve.freqs || !curve.freqs.length) return;
+      var isMulti = Boolean(multiCurves && multiCurves.length);
+      var freqs = isMulti ? (multiCurves[0].freqs || []) : ((curve && curve.freqs) || []);
+      if (!freqs.length) return;
       var rect = canvas.getBoundingClientRect();
       var cx = e.clientX - rect.left;
       var cy = e.clientY - rect.top;
@@ -1520,7 +1765,6 @@
         scheduleDraw();
         return;
       }
-      var freqs = curve.freqs;
       var fMin = freqs[0], fMax = freqs[freqs.length - 1];
       var fTarget = fMin + ((cx - padL) / plotW) * (fMax - fMin);
       var bestIdx = 0, bestDist = Infinity;
@@ -1530,21 +1774,32 @@
       }
       hoverIdx = bestIdx;
       var fVal = freqs[bestIdx];
-      var mVal = curve.mean_db[bestIdx];
-      var sVal = curve.std_db ? (curve.std_db[bestIdx] || 0) : 0;
-      var matchedBands = (bands || []).filter(function (b) { return fVal >= b[0] && fVal <= b[1]; }).map(function (b) { return b[2]; });
-      var html = "<strong>" + fVal.toFixed(2) + " Hz</strong><br/>Mean: " + mVal.toFixed(2) + " dB (±" + sVal.toFixed(2) + ")";
-      if (showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
-        var apF = aperiodicOverlay.freqs;
-        if (fVal >= apF[0] && fVal <= apF[apF.length - 1]) {
-          var apIdx = 0, apDist = Infinity;
-          for (var ai = 0; ai < apF.length; ai++) {
-            var dA = Math.abs(apF[ai] - fVal);
-            if (dA < apDist) { apDist = dA; apIdx = ai; }
+      var matchedBands = (bands || []).filter(function (b) { return fVal >= b[0] && fVal <= b[1]; }).map(function (b) { return formatBandTitle(b[2]); });
+      var html = "<strong>" + fVal.toFixed(2) + " Hz</strong>";
+      if (isMulti) {
+        var errLbl = multiOpts.err_label || "±SEM";
+        multiCurves.forEach(function (mc) {
+          var mv = (mc.mean_db || [])[bestIdx];
+          var ev = (mc.err_db || mc.std_db || [])[bestIdx];
+          html += "<br/>" + (mc.label || "Condition") + ": <strong>" + (mv != null ? Number(mv).toFixed(2) + " dB" : "—") + "</strong>" +
+            (ev != null && isFinite(ev) ? (" (" + errLbl.replace("±", "± ") + Number(ev).toFixed(2) + ")") : "");
+        });
+      } else {
+        var mVal = curve.mean_db[bestIdx];
+        var sVal = curve.std_db ? (curve.std_db[bestIdx] || 0) : 0;
+        html += "<br/>Mean: " + mVal.toFixed(2) + " dB (±" + sVal.toFixed(2) + ")";
+        if (showAperiodic && aperiodicOverlay && aperiodicOverlay.freqs && aperiodicOverlay.freqs.length) {
+          var apF = aperiodicOverlay.freqs;
+          if (fVal >= apF[0] && fVal <= apF[apF.length - 1]) {
+            var apIdx = 0, apDist = Infinity;
+            for (var ai = 0; ai < apF.length; ai++) {
+              var dA = Math.abs(apF[ai] - fVal);
+              if (dA < apDist) { apDist = dA; apIdx = ai; }
+            }
+            var apVal = aperiodicOverlay.aperiodic_db[apIdx];
+            var perVal = aperiodicOverlay.periodic_db ? aperiodicOverlay.periodic_db[apIdx] : (mVal - apVal);
+            html += "<br/>1/f Baseline: " + apVal.toFixed(2) + " dB (Periodic: " + (perVal >= 0 ? "+" : "") + perVal.toFixed(2) + " dB)";
           }
-          var apVal = aperiodicOverlay.aperiodic_db[apIdx];
-          var perVal = aperiodicOverlay.periodic_db ? aperiodicOverlay.periodic_db[apIdx] : (mVal - apVal);
-          html += "<br/>1/f Baseline: " + apVal.toFixed(2) + " dB (Periodic: " + (perVal >= 0 ? "+" : "") + perVal.toFixed(2) + " dB)";
         }
       }
       if (matchedBands.length) html += "<br/>Band: " + matchedBands.join(", ");
@@ -1568,9 +1823,20 @@
 
     return {
       setData: function (newCurve, optBands, optYBounds) {
+        multiCurves = null;
+        multiOpts = {};
         curve = newCurve || null;
         bands = optBands || [];
         yBoundsOverride = optYBounds || null;
+        hoverIdx = -1;
+        scheduleDraw();
+      },
+      setMultiData: function (newCurves, optBands, opts) {
+        curve = null;
+        multiCurves = (newCurves && newCurves.length) ? newCurves : null;
+        bands = optBands || [];
+        multiOpts = opts || {};
+        yBoundsOverride = null;
         hoverIdx = -1;
         scheduleDraw();
       },
@@ -1981,7 +2247,7 @@
       var nCols = firstValidRow ? firstValidRow.bands.length : 1;
       var hasRowLabels = rows.some(function (r) { return r.raw_label; });
 
-      var padL = hasRowLabels ? 96 : 12;
+      var padL = hasRowLabels ? 116 : 12;
       var padR = 12;
       var padT = 26;
       var padB = 10;
@@ -1989,7 +2255,7 @@
       var rowH = Math.max(100, (H - padT - padB) / nRows);
       var geom = data.geometry;
       var res = geom.res || 64;
-      var lut = getColormapLut(data.cmap || "viridis");
+      var defaultLut = getColormapLut(data.cmap || "viridis");
 
       offCanvas.width = res;
       offCanvas.height = res;
@@ -1998,6 +2264,8 @@
       for (var ri = 0; ri < nRows; ri++) {
         var row = rows[ri];
         var ry = padT + ri * rowH;
+        var rowLut = row.cmap ? getColormapLut(row.cmap) : defaultLut;
+        var rowUnit = row.unit !== undefined ? row.unit : (data.unit || "");
 
         if (hasRowLabels && row.label) {
           ctx.save();
@@ -2038,9 +2306,10 @@
             ctx.font = "700 11.5px sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "bottom";
-            ctx.fillText(band.name, headX + headSize * 0.5, padT - 4);
+            ctx.fillText(formatBandTitle(band.name), headX + headSize * 0.5, padT - 4);
           }
 
+          var lut = band.cmap ? getColormapLut(band.cmap) : rowLut;
           var u8 = decodeBase64Bytes(band.grid_u8_b64);
           var img = octx.createImageData(res, res);
           var pxData = img.data;
@@ -2114,8 +2383,9 @@
           ctx.fillText(fmtTick(band.vmin), cbX + cbW + 3, cbY + cbH - 3);
 
           cellBoxes.push({
-            bandName: band.name,
+            bandName: formatBandTitle(band.name),
             rowLabel: row.raw_label || "",
+            rowUnit: rowUnit,
             headX: headX,
             headY: headY,
             headSize: headSize,
@@ -2153,7 +2423,7 @@
         if (d2 < bestDist) { bestDist = d2; bestIdx = s; }
       }
       var val = hitCell.chValues[bestIdx];
-      var valStr = (val != null) ? (Number(val).toFixed(2) + " " + (data.unit || "")) : "—";
+      var valStr = (val != null) ? (Number(val).toFixed(2) + " " + (hitCell.rowUnit || data.unit || "")) : "—";
       var hdr = (hitCell.rowLabel ? (hitCell.rowLabel + " · ") : "") + hitCell.bandName;
       showTip(tooltipEl, rect.width, rect.height, cx, cy,
         "<strong>" + hdr + "</strong><br/>" + sensors[bestIdx].name + ": <strong>" + valStr + "</strong>");
@@ -2769,6 +3039,9 @@
       hasHiddenMarkers: function () {
         return markerMgr.hasEdits();
       },
+      getFilteredMarkers: function (rawMarkers) {
+        return markerMgr.getFilteredMarkers(rawMarkers || (spec && spec.events) || []);
+      },
       setColormap: function (cm) {
         cmapName = cm || "RdBu_r";
         offDirty = true;
@@ -3184,7 +3457,26 @@
       return keys;
     }
 
-    function computeBounds(arr) {
+    function getSeriesDisplayLabel(k, isRight) {
+      var lbl = (data && data.series_labels && data.series_labels[k]) || k;
+      return isRight ? (lbl + " (R)") : lbl;
+    }
+
+    function getLayoutInfo() {
+      var keys = getActiveKeys();
+      var secKeys = dualAxis
+        ? (keys.length >= 2 ? [keys[1]] : [])
+        : ((data && data.secondary_keys) ? data.secondary_keys.filter(function (k) { return keys.indexOf(k) >= 0; }) : []);
+      var hasRight = secKeys.length > 0 && keys.some(function (k) { return secKeys.indexOf(k) < 0; });
+      return {
+        keys: keys,
+        secKeys: secKeys,
+        hasRight: hasRight,
+        padR: hasRight ? 58 : PAD.R
+      };
+    }
+
+    function computeBounds(arr, allowNeg) {
       var mn = Infinity, mx = -Infinity;
       for (var i = 0; i < arr.length; i++) {
         var v = arr[i];
@@ -3194,9 +3486,11 @@
         }
       }
       if (!isFinite(mn) || !isFinite(mx)) return [0, 1];
-      if (mx <= mn) return [Math.max(0, mn - 0.5), mx + 0.5];
+      if (mx <= mn) {
+        return allowNeg ? [mn - 0.5, mx + 0.5] : [Math.max(0, mn - 0.5), mx + 0.5];
+      }
       var pad = (mx - mn) * 0.10;
-      return [Math.max(0, mn - pad), mx + pad];
+      return allowNeg ? [mn - pad, mx + pad] : [Math.max(0, mn - pad), mx + pad];
     }
 
     function draw() {
@@ -3219,31 +3513,77 @@
         return;
       }
 
-      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var layout = getLayoutInfo();
+      var keys = layout.keys;
+      var secKeys = layout.secKeys;
+      var hasRight = layout.hasRight;
+      var padL = PAD.L, padR = layout.padR, padB = PAD.B;
       var plotW = Math.max(60, W - padL - padR);
       var dur = Math.max(0.25, Number(data.total_dur_min) || 10);
       var xs = data.bin_centers_min;
       var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
 
+      var seriesMap = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
+      var pal = LINE_PALETTES[theme] || LINE_PALETTES.light;
+      var allowNeg = Boolean(data.allow_negative);
+
+      // Compute legend rows so multi-series labels never clip horizontally
+      ctx.font = "700 10.5px sans-serif";
+      var legEntries = [];
+      var legRowCount = 0;
+      var lxCur = padL;
+      var rightAxisColor = th.sage;
+      for (var li0 = 0; li0 < keys.length; li0++) {
+        var k0 = keys[li0];
+        var isRight0 = hasRight && secKeys.indexOf(k0) >= 0;
+        var col0 = dualAxis ? (li0 === 0 ? th.steel : th.sage) : pal[li0 % pal.length];
+        if (isRight0 && !dualAxis) rightAxisColor = col0;
+        var lbl0 = getSeriesDisplayLabel(k0, !dualAxis && isRight0);
+        var itemW = 24 + ctx.measureText(lbl0).width;
+        if (legEntries.length > 0 && lxCur + itemW > padL + plotW) {
+          legRowCount += 1;
+          lxCur = padL;
+        }
+        legEntries.push({ lbl: lbl0, col: col0, x: lxCur, row: legRowCount });
+        lxCur += itemW;
+      }
+      var legHeight = legEntries.length ? (18 + legRowCount * 14) : 14;
+
       // Pre-place marker name badges on top of the graph with collision staggering
       var markers = data.markers || [];
       var mLayout = trajMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
       var markerBadges = mLayout.badges;
-      var padT = mLayout.nRows > 0 ? (24 + mLayout.nRows * 17 + 4) : PAD.T;
+      var badgeBaseY = Math.max(24, legHeight + 4);
+      var padT = mLayout.nRows > 0 ? (badgeBaseY + mLayout.nRows * 17 + 4) : Math.max(PAD.T, legHeight + 4);
       var plotH = Math.max(60, H - padT - padB);
 
-      var keys = getActiveKeys();
-      var seriesMap = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
-      var pal = LINE_PALETTES[theme] || LINE_PALETTES.light;
-
       var yB1, yB2;
+      var errMap = data.err_series || {};
+      function withErrBounds(keyList) {
+        var comb = [];
+        keyList.forEach(function (k) {
+          var arr = seriesMap[k] || [];
+          var earr = errMap[k] || [];
+          for (var ii = 0; ii < arr.length; ii++) {
+            var v = arr[ii];
+            if (v != null && isFinite(v)) {
+              var ev = (earr[ii] != null && isFinite(earr[ii])) ? earr[ii] : 0;
+              comb.push(v - ev, v + ev);
+            }
+          }
+        });
+        return computeBounds(comb, allowNeg);
+      }
       if (dualAxis && keys.length >= 2) {
-        yB1 = computeBounds(seriesMap[keys[0]] || []);
-        yB2 = computeBounds(seriesMap[keys[1]] || []);
+        yB1 = withErrBounds([keys[0]]);
+        yB2 = withErrBounds([keys[1]]);
+      } else if (hasRight) {
+        var pKeys = keys.filter(function (k) { return secKeys.indexOf(k) < 0; });
+        var sKeys = keys.filter(function (k) { return secKeys.indexOf(k) >= 0; });
+        yB1 = withErrBounds(pKeys);
+        yB2 = withErrBounds(sKeys);
       } else {
-        var combined = [];
-        keys.forEach(function (k) { combined = combined.concat(seriesMap[k] || []); });
-        yB1 = computeBounds(combined);
+        yB1 = withErrBounds(keys);
         yB2 = yB1;
       }
 
@@ -3277,6 +3617,20 @@
       }
       ctx.stroke();
 
+      // Optional zero reference line (e.g., Z-Score mode)
+      if (data.zero_line && yB1[0] < 0 && yB1[1] > 0) {
+        var zy = snapHalf(padT + plotH - ((0 - yB1[0]) / Math.max(1e-9, yB1[1] - yB1[0])) * plotH);
+        ctx.save();
+        ctx.strokeStyle = th.muted;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, zy);
+        ctx.lineTo(padL + plotW, zy);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Event marker vertical dashed lines (visible markers only)
       for (var mi = 0; mi < markerBadges.length; mi++) {
         var mk = markerBadges[mi].mk;
@@ -3292,12 +3646,40 @@
         ctx.restore();
       }
 
-      // Lines
+      // Lines (+ optional ±SEM / ±95% CI ribbons)
       for (var ki = 0; ki < keys.length; ki++) {
         var kName = keys[ki];
         var arr = seriesMap[kName] || [];
-        var yb = (dualAxis && ki === 1) ? yB2 : yB1;
+        var earr = errMap[kName] || [];
+        var useRight = hasRight && secKeys.indexOf(kName) >= 0;
+        var yb = useRight ? yB2 : yB1;
         var col = dualAxis ? (ki === 0 ? th.steel : th.sage) : pal[ki % pal.length];
+
+        if (earr.length === xs.length) {
+          ctx.fillStyle = hexToRgba(col, 0.16);
+          ctx.beginPath();
+          var rStarted = false;
+          for (var rbi = 0; rbi < xs.length; rbi++) {
+            if (arr[rbi] == null || !isFinite(arr[rbi])) continue;
+            var eUp = (earr[rbi] != null && isFinite(earr[rbi])) ? earr[rbi] : 0;
+            var rpx = toX(xs[rbi]);
+            var rpy = padT + plotH - (((arr[rbi] + eUp) - yb[0]) / Math.max(1e-9, yb[1] - yb[0])) * plotH;
+            if (!rStarted) { ctx.moveTo(rpx, rpy); rStarted = true; }
+            else ctx.lineTo(rpx, rpy);
+          }
+          for (var rbi2 = xs.length - 1; rbi2 >= 0; rbi2--) {
+            if (arr[rbi2] == null || !isFinite(arr[rbi2])) continue;
+            var eDn = (earr[rbi2] != null && isFinite(earr[rbi2])) ? earr[rbi2] : 0;
+            var rpx2 = toX(xs[rbi2]);
+            var rpy2 = padT + plotH - (((arr[rbi2] - eDn) - yb[0]) / Math.max(1e-9, yb[1] - yb[0])) * plotH;
+            ctx.lineTo(rpx2, rpy2);
+          }
+          if (rStarted) {
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+
         ctx.strokeStyle = col;
         ctx.lineWidth = 2.0;
         ctx.beginPath();
@@ -3349,37 +3731,38 @@
       ctx.lineWidth = 1;
       ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
 
-      // Legend along top
-      var lx = padL;
+      // Legend along top (with wrapping)
       ctx.font = "700 10.5px sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      for (var li = 0; li < keys.length; li++) {
-        var colL = dualAxis ? (li === 0 ? th.steel : th.sage) : pal[li % pal.length];
-        ctx.fillStyle = colL;
-        ctx.fillRect(lx, 10, 12, 3);
+      for (var li = 0; li < legEntries.length; li++) {
+        var le = legEntries[li];
+        var ly = 11 + le.row * 14;
+        ctx.fillStyle = le.col;
+        ctx.fillRect(le.x, ly - 1.5, 12, 3);
         ctx.fillStyle = th.fg;
-        ctx.fillText(keys[li], lx + 16, 11.5);
-        lx += 24 + ctx.measureText(keys[li]).width;
+        ctx.fillText(le.lbl, le.x + 16, ly);
       }
 
       // Marker name badges on top of each dashed line
-      trajMarkerMgr.drawBadges(ctx, th, markerBadges, padT, 24, false, markers);
+      trajMarkerMgr.drawBadges(ctx, th, markerBadges, padT, badgeBaseY, false, markers);
 
       // Y ticks (left)
+      var decLeft = yStep < 0.05 ? 3 : (yStep < 0.5 ? 2 : 1);
       ctx.fillStyle = dualAxis ? th.steel : th.muted;
       ctx.font = "500 10px sans-serif";
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       for (var yv2 = Math.ceil(yB1[0] / yStep) * yStep; yv2 <= yB1[1] + 1e-6; yv2 += yStep) {
         var gy2 = padT + plotH - ((yv2 - yB1[0]) / Math.max(1e-9, yB1[1] - yB1[0])) * plotH;
-        ctx.fillText(Number(yv2.toFixed(1)).toString(), padL - 6, gy2);
+        var yTxt = Math.abs(yv2) < 1e-9 ? "0" : Number(yv2.toFixed(decLeft)).toString();
+        ctx.fillText(yTxt, padL - 6, gy2);
       }
 
       // Left Y-axis metric label
-      var leftYMetric = dualAxis
+      var leftYMetric = data.y_label || (dualAxis
         ? ((keys[0] || "SWA/Beta") + " Ratio")
-        : (data.unit === "%" ? "Relative Power (%)" : ("Absolute Power (" + (data.unit || "µV²") + ")"));
+        : (data.unit === "%" ? "Relative Power (%)" : ("Absolute Power (" + (data.unit || "µV²") + ")")));
       ctx.save();
       ctx.fillStyle = dualAxis ? th.steel : th.fg;
       ctx.font = "600 10.5px sans-serif";
@@ -3390,25 +3773,28 @@
       ctx.fillText(leftYMetric, 0, 0);
       ctx.restore();
 
-      // Y ticks & metric label (right if dualAxis)
-      if (dualAxis && keys.length >= 2) {
+      // Y ticks & metric label (right if dualAxis or dynamic secondary_keys)
+      if (hasRight) {
         var yStep2 = niceStep(yB2[1] - yB2[0], 5);
-        ctx.fillStyle = th.sage;
+        var decRight = yStep2 < 0.05 ? 3 : 2;
+        ctx.fillStyle = rightAxisColor;
         ctx.font = "500 10px sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         for (var yv3 = Math.ceil(yB2[0] / yStep2) * yStep2; yv3 <= yB2[1] + 1e-6; yv3 += yStep2) {
           var gy3 = padT + plotH - ((yv3 - yB2[0]) / Math.max(1e-9, yB2[1] - yB2[0])) * plotH;
-          ctx.fillText(Number(yv3.toFixed(2)).toString(), padL + plotW + 6, gy3);
+          var yTxt2 = Math.abs(yv3) < 1e-9 ? "0" : Number(yv3.toFixed(decRight)).toString();
+          ctx.fillText(yTxt2, padL + plotW + 6, gy3);
         }
+        var rightYMetric = data.y2_label || (dualAxis ? ((keys[1] || "Alpha/Theta") + " Ratio") : getSeriesDisplayLabel(secKeys[0], false));
         ctx.save();
-        ctx.fillStyle = th.sage;
+        ctx.fillStyle = rightAxisColor;
         ctx.font = "600 10.5px sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.translate(W - 12, padT + plotH / 2);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText((keys[1] || "Alpha/Theta") + " Ratio", 0, 0);
+        ctx.fillText(rightYMetric, 0, 0);
         ctx.restore();
       }
 
@@ -3439,7 +3825,8 @@
         return;
       }
       canvas.style.cursor = "default";
-      var plotW = Math.max(60, rect.width - PAD.L - PAD.R);
+      var layout = getLayoutInfo();
+      var plotW = Math.max(60, rect.width - PAD.L - layout.padR);
       if (cx < PAD.L || cx > PAD.L + plotW) {
         hoverBin = -1;
         hideTip(tooltipEl);
@@ -3455,12 +3842,20 @@
         if (d < bestD) { bestD = d; best = i; }
       }
       hoverBin = best;
-      var keys = getActiveKeys();
+      var keys = layout.keys;
       var seriesMap = dualAxis ? (data.ratio_series || {}) : (data.band_series || {});
+      var tUnit = data.tooltip_unit !== undefined
+        ? (data.tooltip_unit ? (" " + data.tooltip_unit) : "")
+        : (dualAxis ? "" : (" " + (data.unit || "")));
       var html = "<strong>Center: " + xs[best].toFixed(2) + " min</strong>";
+      var errMapT = data.err_series || {};
+      var errLblT = data.err_label ? (" " + data.err_label.replace("±", "± ")) : " ± ";
       keys.forEach(function (k) {
         var val = (seriesMap[k] || [])[best];
-        html += "<br/>" + k + ": <strong>" + (val != null ? Number(val).toFixed(3) : "—") + (dualAxis ? "" : (" " + (data.unit || ""))) + "</strong>";
+        var ev = (errMapT[k] || [])[best];
+        var lbl = getSeriesDisplayLabel(k, false);
+        var eStr = (ev != null && isFinite(ev) && ev > 0) ? (errLblT + Number(ev).toFixed(3)) : "";
+        html += "<br/>" + lbl + ": <strong>" + (val != null ? Number(val).toFixed(3) : "—") + eStr + tUnit + "</strong>";
       });
       showTip(tooltipEl, rect.width, rect.height, cx, e.clientY - rect.top, html);
       scheduleDraw();
@@ -3494,6 +3889,9 @@
       redraw: scheduleDraw,
       resetMarkers: function () { trajMarkerMgr.reset(); },
       hasMarkerEdits: function () { return trajMarkerMgr.hasEdits(); },
+      getFilteredMarkers: function (rawMarkers) {
+        return trajMarkerMgr.getFilteredMarkers(rawMarkers || (data && data.markers) || []);
+      },
       setVisibleSeries: function (visList) {
         visibleSeries = visList;
         scheduleDraw();
@@ -3719,6 +4117,9 @@
       },
       resetMarkers: function () { microMarkerMgr.reset(); },
       hasMarkerEdits: function () { return microMarkerMgr.hasEdits(); },
+      getFilteredMarkers: function (rawMarkers) {
+        return microMarkerMgr.getFilteredMarkers(rawMarkers || (data && data.markers) || []);
+      },
       setTheme: function (t) {
         theme = t;
         scheduleDraw();
@@ -3874,6 +4275,1711 @@
     };
   }
 
+  function createRemRasterChart(canvas, tooltipEl, opts) {
+    opts = opts || {};
+    var PAD = { L: 58, R: 16, T: 26, B: 36 };
+    var theme = "light";
+    var data = null;
+    var hitTicks = [];
+    var hoverTick = -1;
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    var remMarkerMgr = createTopMarkerManager({
+      canvas: canvas,
+      actionsEl: opts.actionsEl || null,
+      popoverEl: opts.popoverEl || null,
+      showTimeInBadge: false,
+      onRedraw: scheduleDraw,
+      onChange: function () { if (opts.onMarkerChange) opts.onMarkerChange(); }
+    });
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      hitTicks = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!data || data.status !== "ok" || !data.trace || !data.trace.times_min || !data.trace.times_min.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText((data && data.message) || "No EOG trace available", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var dur = Math.max(0.25, Number(data.total_dur_min) || 10);
+      var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
+      var markers = data.markers || [];
+      var mLayout = remMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
+      var markerBadges = mLayout.badges;
+      var padT = mLayout.nRows > 0 ? (22 + mLayout.nRows * 17 + 4) : PAD.T;
+      var plotH = Math.max(70, H - padT - padB);
+
+      var rasterH = 22;
+      var waveTop = padT + rasterH + 4;
+      var waveH = Math.max(40, plotH - rasterH - 4);
+
+      var vals = data.trace.values_uv || [];
+      var ts = data.trace.times_min || [];
+      var maxAbs = Math.max(Number(data.min_amp_uv) || 50, 40);
+      for (var vi = 0; vi < vals.length; vi++) {
+        var av = Math.abs(vals[vi] || 0);
+        if (av > maxAbs) maxAbs = av;
+      }
+      maxAbs = Math.min(450, maxAbs * 1.12);
+      var toY = function (v) { return waveTop + waveH * 0.5 - (v / maxAbs) * (waveH * 0.45); };
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+
+      // Stage strip at top of raster
+      var stages = data.stages || [];
+      for (var si = 0; si < stages.length; si++) {
+        var st = stages[si];
+        var sx0 = toX(st.c_t0), sx1 = toX(st.c_t1);
+        ctx.fillStyle = STAGE_COLORS[st.stage] || STAGE_COLORS.UNS;
+        ctx.globalAlpha = 0.72;
+        ctx.fillRect(sx0, padT, Math.max(1, sx1 - sx0), 5);
+        ctx.globalAlpha = 0.06;
+        ctx.fillRect(sx0, waveTop, Math.max(1, sx1 - sx0), waveH);
+        ctx.globalAlpha = 1.0;
+      }
+
+      // Phasic REM shaded spans
+      var phasic = data.phasic_spans_min || [];
+      ctx.fillStyle = th.sageFill;
+      for (var pi = 0; pi < phasic.length; pi++) {
+        var px0 = toX(phasic[pi][0]), px1 = toX(phasic[pi][1]);
+        ctx.fillRect(px0, waveTop, Math.max(2, px1 - px0), waveH);
+      }
+
+      // Rejected epoch rose bands
+      var arts = data.rejected_intervals || [];
+      ctx.fillStyle = th.art;
+      ctx.globalAlpha = 0.14;
+      for (var ai = 0; ai < arts.length; ai++) {
+        var ax0 = toX(arts[ai][0]), ax1 = toX(arts[ai][1]);
+        ctx.fillRect(ax0, padT, Math.max(1.5, ax1 - ax0), plotH);
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Zero & +-min_amp threshold guides
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, snapHalf(toY(0)));
+      ctx.lineTo(padL + plotW, snapHalf(toY(0)));
+      ctx.stroke();
+
+      var minAmp = Number(data.min_amp_uv) || 50;
+      if (minAmp < maxAbs) {
+        ctx.save();
+        ctx.strokeStyle = th.muted;
+        ctx.globalAlpha = 0.45;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, snapHalf(toY(minAmp)));
+        ctx.lineTo(padL + plotW, snapHalf(toY(minAmp)));
+        ctx.moveTo(padL, snapHalf(toY(-minAmp)));
+        ctx.lineTo(padL + plotW, snapHalf(toY(-minAmp)));
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Cleaned EOG waveform
+      ctx.strokeStyle = th.steel;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (var i = 0; i < ts.length; i++) {
+        var wx = toX(ts[i]);
+        var wy = toY(Math.max(-maxAbs, Math.min(maxAbs, vals[i])));
+        if (i === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.stroke();
+
+      // Raster ticks at top lane
+      var evs = data.events || [];
+      for (var ei = 0; ei < evs.length; ei++) {
+        var ev = evs[ei];
+        var ex = toX(ev.time_min);
+        var isHov = (hoverTick === ei);
+        ctx.strokeStyle = th.sage;
+        ctx.lineWidth = isHov ? 2.8 : 1.9;
+        ctx.beginPath();
+        ctx.moveTo(ex, padT + 6);
+        ctx.lineTo(ex, padT + rasterH);
+        ctx.stroke();
+        hitTicks.push({ idx: ei, ev: ev, x: ex, y0: padT, y1: padT + rasterH + 4 });
+      }
+
+      // Event marker vertical dashed lines
+      for (var mi = 0; mi < markerBadges.length; mi++) {
+        var mk = markerBadges[mi].mk;
+        var mx = toX(mk.time_min);
+        ctx.save();
+        ctx.strokeStyle = mk.is_exp ? th.sage : th.muted;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(mx, padT + 5);
+        ctx.lineTo(mx, padT + plotH);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+      ctx.beginPath();
+      ctx.moveTo(padL, snapHalf(waveTop));
+      ctx.lineTo(padL + plotW, snapHalf(waveTop));
+      ctx.stroke();
+
+      remMarkerMgr.drawBadges(ctx, th, markerBadges, padT, 6, false, markers);
+
+      // Y ticks
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      var ampTick = Math.round(maxAbs * 0.75);
+      ctx.fillText("REMs", padL - 6, padT + rasterH * 0.55);
+      ctx.fillText("+" + ampTick, padL - 6, toY(ampTick));
+      ctx.fillText("0 µV", padL - 6, toY(0));
+      ctx.fillText("-" + ampTick, padL - 6, toY(-ampTick));
+
+      // X ticks
+      var stepM = dur <= 15 ? 2 : niceStep(dur, 6);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var tm = -Math.floor(dur / stepM) * stepM; tm <= 0.001; tm += stepM) {
+        ctx.fillText(Number(tm.toFixed(1)).toString(), toX(tm), padT + plotH + 5);
+      }
+      ctx.fillStyle = th.fg;
+      ctx.font = "600 11px sans-serif";
+      ctx.fillText("Time Relative to Awakening (Minutes)", padL + plotW / 2, H - 13);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!data || data.status !== "ok") return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      if (remMarkerMgr.handleMouseMove(cx, cy)) {
+        hoverTick = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      canvas.style.cursor = "default";
+      var best = -1, bestD = 9;
+      for (var i = 0; i < hitTicks.length; i++) {
+        var ht = hitTicks[i];
+        var d = Math.abs(cx - ht.x);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      hoverTick = best;
+      if (best >= 0) {
+        var ev = hitTicks[best].ev;
+        showTip(tooltipEl, rect.width, rect.height, cx, cy,
+          "<strong>REM #" + ev.idx + "</strong> (" + ev.stage + ")<br/>" +
+          "Time: " + ev.time_min.toFixed(2) + " min<br/>" +
+          "Amp: <strong>" + ev.amp_uv + " µV</strong> · Dur: " + ev.dur_s + " s · Slope: " + ev.slope_uv_s + " µV/s");
+      } else {
+        hideTip(tooltipEl);
+      }
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverTick = -1;
+      hideTip(tooltipEl);
+      remMarkerMgr.handleMouseLeave();
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newData) {
+        if (newData && newData.status === "ok") {
+          remMarkerMgr.syncContext((newData.recording_label || "") + "|" + (newData.awakening_num || 0) + "|" + (newData.total_dur_min || 0));
+        }
+        data = newData || null;
+        hoverTick = -1;
+        scheduleDraw();
+      },
+      resetMarkers: function () { remMarkerMgr.reset(); },
+      hasMarkerEdits: function () { return remMarkerMgr.hasEdits(); },
+      getFilteredMarkers: function (rawMarkers) {
+        return remMarkerMgr.getFilteredMarkers(rawMarkers || (data && data.markers) || []);
+      },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createPolarPhaseChart(canvas, tooltipEl) {
+    var theme = "light";
+    var hist = null;
+    var hoverBin = -1;
+    var wedges = [];
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      wedges = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      var counts = (hist && hist.bin_counts) || [];
+      var edges = (hist && hist.bin_edges_deg) || [];
+      var maxC = 0;
+      var totalC = 0;
+      for (var i = 0; i < counts.length; i++) {
+        totalC += counts[i];
+        if (counts[i] > maxC) maxC = counts[i];
+      }
+
+      if (!counts.length || totalC === 0) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No coupled SO–spindle events detected", W / 2, H / 2);
+        return;
+      }
+
+      var cx = W * 0.5;
+      var cy = H * 0.52;
+      var R = Math.max(40, Math.min(W, H) * 0.34);
+
+      // Concentric rings
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      for (var rStep = 0.25; rStep <= 1.01; rStep += 0.25) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, R * rStep, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+      ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+      ctx.stroke();
+
+      // Polar wedges (0 deg = 12 o'clock Up-state, positive clockwise)
+      for (var bi = 0; bi < counts.length; bi++) {
+        var a0Deg = edges[bi];
+        var a1Deg = edges[bi + 1];
+        var rad0 = (a0Deg - 90) * Math.PI / 180;
+        var rad1 = (a1Deg - 90) * Math.PI / 180;
+        var radR = maxC > 0 ? (counts[bi] / maxC) * R : 0;
+        if (radR > 0) {
+          ctx.fillStyle = th.steelFill;
+          ctx.strokeStyle = (hoverBin === bi) ? th.fg : th.steel;
+          ctx.lineWidth = (hoverBin === bi) ? 2.0 : 1.1;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, radR, rad0, rad1);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        wedges.push({ idx: bi, a0: a0Deg, a1: a1Deg, rad0: rad0, rad1: rad1, count: counts[bi], total: totalC, cx: cx, cy: cy, R: R });
+      }
+
+      // Resultant MVL vector arrow
+      if (hist.preferred_phase_deg != null && hist.mvl != null) {
+        var prefRad = (Number(hist.preferred_phase_deg) - 90) * Math.PI / 180;
+        var vecLen = Math.max(R * 0.16, Math.min(R, Number(hist.mvl) * R));
+        var vx = cx + Math.cos(prefRad) * vecLen;
+        var vy = cy + Math.sin(prefRad) * vecLen;
+        ctx.strokeStyle = th.sage;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(vx, vy);
+        ctx.stroke();
+        var headLen = 8;
+        ctx.fillStyle = th.sage;
+        ctx.beginPath();
+        ctx.moveTo(vx, vy);
+        ctx.lineTo(vx - headLen * Math.cos(prefRad - 0.45), vy - headLen * Math.sin(prefRad - 0.45));
+        ctx.lineTo(vx - headLen * Math.cos(prefRad + 0.45), vy - headLen * Math.sin(prefRad + 0.45));
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Cardinal phase labels
+      ctx.fillStyle = th.fg;
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("0° Up-state", cx, cy - R - 7);
+      ctx.textBaseline = "top";
+      ctx.fillText("±180° Down-state", cx, cy + R + 7);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText("+90°", cx + R + 7, cy);
+      ctx.textAlign = "right";
+      ctx.fillText("-90°", cx - R - 7, cy);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!wedges.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var mx = e.clientX - rect.left;
+      var my = e.clientY - rect.top;
+      var w0 = wedges[0];
+      var dx = mx - w0.cx, dy = my - w0.cy;
+      var dist = Math.hypot(dx, dy);
+      if (dist > w0.R + 6) {
+        hoverBin = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var deg = (Math.atan2(dy, dx) * 180 / Math.PI) + 90;
+      while (deg > 180) deg -= 360;
+      while (deg <= -180) deg += 360;
+      var hit = -1;
+      for (var i = 0; i < wedges.length; i++) {
+        if (deg >= wedges[i].a0 && deg <= wedges[i].a1) { hit = i; break; }
+      }
+      hoverBin = hit;
+      if (hit >= 0) {
+        var wd = wedges[hit];
+        var pct = wd.total > 0 ? ((100 * wd.count) / wd.total).toFixed(1) : "0.0";
+        showTip(tooltipEl, rect.width, rect.height, mx, my,
+          "<strong>SO Phase [" + wd.a0 + "°, " + wd.a1 + "°]</strong><br/>Coupled Spindles: <strong>" + wd.count + "</strong> (" + pct + "%)");
+      } else {
+        hideTip(tooltipEl);
+      }
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverBin = -1;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newHist) { hist = newHist || null; hoverBin = -1; scheduleDraw(); },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createGroupedBarChart(canvas, tooltipEl) {
+    var PAD = { L: 46, R: 16, T: 28, B: 38 };
+    var theme = "light";
+    var items = [];
+    var hoverIdx = -1;
+    var barBoxes = [];
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      barBoxes = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      if (!items.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No complexity data available", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padT = PAD.T, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var plotH = Math.max(60, H - padT - padB);
+      var yMax = 1.1;
+      for (var k = 0; k < items.length; k++) {
+        yMax = Math.max(yMax, (items[k].lzc || 0) * 1.12, (items[k].spectral_entropy || 0) * 1.12);
+      }
+      var toY = function (v) { return padT + plotH - (v / yMax) * plotH; };
+
+      // Grid lines
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var yv = 0.2; yv <= yMax + 1e-6; yv += 0.2) {
+        var gy = snapHalf(toY(yv));
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + plotW, gy);
+      }
+      ctx.stroke();
+
+      var grpW = plotW / items.length;
+      var bw = Math.max(4, Math.min(22, grpW * 0.34));
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var gx = padL + (i + 0.5) * grpW;
+        var y1 = toY(it.lzc || 0);
+        var y2 = toY(it.spectral_entropy || 0);
+
+        ctx.fillStyle = th.steelFill;
+        ctx.strokeStyle = th.steel;
+        ctx.lineWidth = (hoverIdx === i) ? 2 : 1.1;
+        ctx.fillRect(gx - bw - 1, y1, bw, padT + plotH - y1);
+        ctx.strokeRect(gx - bw - 1, y1, bw, padT + plotH - y1);
+
+        ctx.fillStyle = th.sageFill;
+        ctx.strokeStyle = th.sage;
+        ctx.fillRect(gx + 1, y2, bw, padT + plotH - y2);
+        ctx.strokeRect(gx + 1, y2, bw, padT + plotH - y2);
+
+        barBoxes.push({ idx: i, x0: padL + i * grpW, x1: padL + (i + 1) * grpW });
+
+        ctx.fillStyle = (hoverIdx === i) ? th.fg : th.muted;
+        ctx.font = "700 10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        if (items.length <= 14 || i % 2 === 0) {
+          ctx.fillText(it.channel, gx, padT + plotH + 6);
+        }
+      }
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+
+      // Y ticks
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (var yv2 = 0; yv2 <= yMax + 1e-6; yv2 += 0.2) {
+        ctx.fillText(yv2.toFixed(1), padL - 6, toY(yv2));
+      }
+
+      // Top Legend
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = th.steel;
+      ctx.fillRect(padL, 10, 12, 6);
+      ctx.fillStyle = th.fg;
+      ctx.fillText("LZC (norm)", padL + 16, 13);
+      var lx2 = padL + 95;
+      ctx.fillStyle = th.sage;
+      ctx.fillRect(lx2, 10, 12, 6);
+      ctx.fillStyle = th.fg;
+      ctx.fillText("Spectral Entropy", lx2 + 16, 13);
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!barBoxes.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      var hit = -1;
+      for (var i = 0; i < barBoxes.length; i++) {
+        if (cx >= barBoxes[i].x0 && cx <= barBoxes[i].x1) { hit = i; break; }
+      }
+      hoverIdx = hit;
+      if (hit < 0) {
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var it = items[hit];
+      showTip(tooltipEl, rect.width, rect.height, cx, cy,
+        "<strong>" + it.channel + "</strong><br/>" +
+        "LZC: <strong>" + it.lzc + "</strong> · PermEn: <strong>" + it.perm_entropy + "</strong><br/>" +
+        "SpecEn: <strong>" + it.spectral_entropy + "</strong><br/>" +
+        "Hjorth Mob: " + it.hjorth_mobility + " · Comp: " + it.hjorth_complexity);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverIdx = -1;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newItems) { items = newItems || []; hoverIdx = -1; scheduleDraw(); },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createWpliMatrixChart(canvas, tooltipEl) {
+    var theme = "light";
+    var channels = [];
+    var matrix = [];
+    var bandName = "Alpha";
+    var multiPanels = null;
+    var hoverCell = null;
+    var gridGeoms = [];
+    var rafId = null;
+
+    var WPLI_STOPS = {
+      light: [
+        [244, 247, 250],
+        [200, 220, 233],
+        [109, 157, 197],
+        [44, 122, 123],
+        [19, 78, 74]
+      ],
+      night: [
+        [17, 25, 38],
+        [27, 48, 72],
+        [44, 88, 124],
+        [56, 137, 140],
+        [107, 212, 200]
+      ],
+      dark: [
+        [5, 7, 10],
+        [18, 32, 46],
+        [34, 67, 89],
+        [49, 110, 111],
+        [94, 168, 158]
+      ]
+    };
+
+    var DIV_STOPS = [
+      [33, 102, 172],
+      [146, 197, 222],
+      [247, 247, 247],
+      [244, 165, 130],
+      [178, 24, 43]
+    ];
+
+    function interpColor(tNorm, stops) {
+      var t = Math.max(0, Math.min(1, tNorm)) * (stops.length - 1);
+      var i = Math.min(stops.length - 2, Math.floor(t));
+      var f = t - i;
+      var r = Math.round(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f);
+      var g = Math.round(stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f);
+      var b = Math.round(stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f);
+      return [r, g, b];
+    }
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function drawSinglePanel(ctx, th, p, boxX, boxY, boxW, boxH, panelIdx) {
+      var chs = p.channels || [];
+      var mat = p.matrix || [];
+      var n = chs.length;
+      if (!n || !mat.length) return;
+      var isDiff = Boolean(p.diverging);
+      var stops = isDiff ? DIV_STOPS : (WPLI_STOPS[theme] || WPLI_STOPS.light);
+      var vmin = p.vmin != null ? Number(p.vmin) : 0.0;
+      var vmax = p.vmax != null ? Number(p.vmax) : 0.1;
+      if (!isDiff && p.vmax == null) {
+        for (var r = 0; r < n; r++) {
+          for (var c = 0; c < n; c++) {
+            if (r !== c && mat[r] && mat[r][c] > vmax) vmax = mat[r][c];
+          }
+        }
+        vmax = Math.min(1.0, Math.max(0.2, Math.ceil(vmax * 10) / 10));
+      } else if (isDiff && p.vmax == null) {
+        var mAbs = 0.05;
+        for (var r2 = 0; r2 < n; r2++) {
+          for (var c2 = 0; c2 < n; c2++) {
+            if (r2 !== c2 && mat[r2] && Math.abs(mat[r2][c2]) > mAbs) mAbs = Math.abs(mat[r2][c2]);
+          }
+        }
+        vmin = -mAbs;
+        vmax = mAbs;
+      }
+
+      var hasTitle = Boolean(p.label);
+      var padL = panelIdx === 0 ? 54 : 18;
+      var padT = (hasTitle ? 26 : 10) + (n > 8 ? 38 : 24);
+      var padR = 54;
+      var padB = 14;
+      var side = Math.max(60, Math.min(boxW - padL - padR, boxH - padT - padB));
+      var x0 = Math.round(boxX + padL + (boxW - padL - padR - side) * 0.5);
+      var y0 = Math.round(boxY + padT + (boxH - padT - padB - side) * 0.5);
+      var cell = side / n;
+
+      gridGeoms.push({
+        panelIdx: panelIdx,
+        x0: x0, y0: y0, side: side, cell: cell, n: n,
+        channels: chs, matrix: mat, band: p.band || bandName, isDiff: isDiff, label: p.label || ""
+      });
+
+      if (hasTitle) {
+        ctx.fillStyle = th.fg;
+        ctx.font = "700 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(p.label, x0 + side * 0.5, boxY + 6);
+      }
+
+      var span = Math.max(1e-6, vmax - vmin);
+      for (var ri = 0; ri < n; ri++) {
+        for (var ci = 0; ci < n; ci++) {
+          var cx = x0 + ci * cell;
+          var cy = y0 + ri * cell;
+          if (ri === ci) {
+            ctx.fillStyle = th.grid;
+            ctx.fillRect(cx, cy, cell, cell);
+          } else {
+            var val = Number((mat[ri] && mat[ri][ci]) || 0);
+            var tNorm = (val - vmin) / span;
+            var rgb = interpColor(tNorm, stops);
+            ctx.fillStyle = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+            ctx.fillRect(cx, cy, cell, cell);
+            if (n <= 10 && cell >= 24) {
+              var lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+              ctx.fillStyle = lum > 0.58 ? "#1e242c" : "#f8fafc";
+              ctx.font = "600 9px sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText(val.toFixed(2), cx + cell * 0.5, cy + cell * 0.5);
+            }
+          }
+          ctx.strokeStyle = th.bg;
+          ctx.lineWidth = 0.7;
+          ctx.strokeRect(cx, cy, cell, cell);
+        }
+      }
+
+      if (hoverCell && hoverCell.panelIdx === panelIdx) {
+        ctx.strokeStyle = th.fg;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x0 + hoverCell.c * cell, y0 + hoverCell.r * cell, cell, cell);
+      }
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(x0), snapHalf(y0), Math.round(side), Math.round(side));
+
+      ctx.fillStyle = th.fg;
+      ctx.font = "700 9.5px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      if (panelIdx === 0 || n <= 12) {
+        for (var li = 0; li < n; li++) {
+          ctx.fillText(chs[li], x0 - 5, y0 + (li + 0.5) * cell);
+        }
+      }
+
+      for (var ti = 0; ti < n; ti++) {
+        var lx = x0 + (ti + 0.5) * cell;
+        ctx.save();
+        ctx.translate(lx, y0 - 5);
+        if (n > 8) {
+          ctx.rotate(-Math.PI / 4);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+        } else {
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+        }
+        ctx.fillText(chs[ti], 0, 0);
+        ctx.restore();
+      }
+
+      var cbX = x0 + side + 10;
+      var cbW = 10;
+      for (var py = 0; py < side; py++) {
+        var frac = 1.0 - py / Math.max(1, side - 1);
+        var cRgb = interpColor(frac, stops);
+        ctx.fillStyle = "rgb(" + cRgb[0] + "," + cRgb[1] + "," + cRgb[2] + ")";
+        ctx.fillRect(cbX, y0 + py, cbW, 1.5);
+      }
+      ctx.strokeStyle = th.frame;
+      ctx.strokeRect(snapHalf(cbX), snapHalf(y0), cbW, Math.round(side));
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 9.5px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText((isDiff && vmax > 0 ? "+" : "") + vmax.toFixed(2), cbX + cbW + 4, y0 + 4);
+      ctx.fillText(((vmin + vmax) * 0.5).toFixed(2), cbX + cbW + 4, y0 + side * 0.5);
+      ctx.fillText(vmin.toFixed(2), cbX + cbW + 4, y0 + side - 4);
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      gridGeoms = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      var panels = (multiPanels && multiPanels.length)
+        ? multiPanels
+        : ((channels.length && matrix.length) ? [{ channels: channels, matrix: matrix, band: bandName, diverging: false }] : []);
+
+      if (!panels.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No wPLI matrix available", W / 2, H / 2);
+        return;
+      }
+
+      var nP = panels.length;
+      var pW = W / nP;
+      for (var pi = 0; pi < nP; pi++) {
+        drawSinglePanel(ctx, th, panels[pi], pi * pW, 0, pW, H, pi);
+      }
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!gridGeoms.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      var hit = null;
+      for (var i = 0; i < gridGeoms.length; i++) {
+        var g = gridGeoms[i];
+        if (cx >= g.x0 && cx <= g.x0 + g.side && cy >= g.y0 && cy <= g.y0 + g.side) {
+          hit = g;
+          break;
+        }
+      }
+      if (!hit) {
+        hoverCell = null;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var col = Math.min(hit.n - 1, Math.floor((cx - hit.x0) / hit.cell));
+      var row = Math.min(hit.n - 1, Math.floor((cy - hit.y0) / hit.cell));
+      hoverCell = { panelIdx: hit.panelIdx, r: row, c: col };
+      var val = (row === col) ? 0.0 : Number((hit.matrix[row] && hit.matrix[row][col]) || 0);
+      var prefix = hit.label ? (hit.label + "<br/>") : "";
+      var metricLbl = hit.isDiff ? ("Δ " + formatBandTitle(hit.band) + " wPLI") : (formatBandTitle(hit.band) + " wPLI");
+      showTip(tooltipEl, rect.width, rect.height, cx, cy,
+        prefix + "<strong>" + hit.channels[row] + " ↔ " + hit.channels[col] + "</strong><br/>" +
+        metricLbl + ": <strong>" + (row === col ? "—" : ((hit.isDiff && val > 0 ? "+" : "") + val.toFixed(4))) + "</strong>");
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverCell = null;
+      hideTip(tooltipEl);
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (chs, mat, bName) {
+        multiPanels = null;
+        channels = chs || [];
+        matrix = mat || [];
+        bandName = bName || "Alpha";
+        hoverCell = null;
+        scheduleDraw();
+      },
+      setMultiData: function (panels) {
+        channels = [];
+        matrix = [];
+        multiPanels = (panels && panels.length) ? panels : null;
+        hoverCell = null;
+        scheduleDraw();
+      },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createPhysTraceChart(canvas, tooltipEl, opts) {
+    opts = opts || {};
+    var colorKey = opts.colorKey || "steel";
+    var PAD = { L: 54, R: 16, T: 26, B: 34 };
+    var theme = "light";
+    var trace = null;
+    var multiSeries = null;
+    var multiUnit = "";
+    var multiDur = 10;
+    var hoverIdx = -1;
+    var rafId = null;
+
+    var PHYS_PAL = ["#0072B2", "#D55E00", "#009E73", "#334155", "#CC79A7"];
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    var physMarkerMgr = createTopMarkerManager({
+      canvas: canvas,
+      actionsEl: opts.actionsEl || null,
+      popoverEl: opts.popoverEl || null,
+      sharedState: opts.markerState || null,
+      showTimeInBadge: false,
+      onRedraw: scheduleDraw,
+      onChange: function () { if (opts.onMarkerChange) opts.onMarkerChange(); }
+    });
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      var isMulti = Boolean(multiSeries && multiSeries.length);
+      if (!isMulti && (!trace || !trace.times_min || !trace.times_min.length)) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No trace data", W / 2, H / 2);
+        return;
+      }
+
+      var padL = PAD.L, padR = PAD.R, padB = PAD.B;
+      var plotW = Math.max(60, W - padL - padR);
+      var dur = isMulti ? Math.max(0.25, Number(multiDur) || 10) : Math.max(0.25, Number(trace.total_dur_min) || 10);
+      var toX = function (m) { return padL + ((m + dur) / dur) * plotW; };
+      var markers = isMulti ? [] : (trace.markers || []);
+      var mLayout = physMarkerMgr.layoutBadges(ctx, markers, padL, plotW, -dur, 0, toX);
+      var markerBadges = mLayout.badges;
+
+      var legEntries = [];
+      var legRows = 0;
+      if (isMulti) {
+        ctx.font = "700 10px sans-serif";
+        var lx0 = padL;
+        for (var si0 = 0; si0 < multiSeries.length; si0++) {
+          var l0 = String(multiSeries[si0].label || ("Condition " + (si0 + 1)));
+          var iw0 = 22 + ctx.measureText(l0).width;
+          if (legEntries.length > 0 && lx0 + iw0 > padL + plotW) { legRows += 1; lx0 = padL; }
+          legEntries.push({ lbl: l0, col: PHYS_PAL[si0 % PHYS_PAL.length], x: lx0, row: legRows });
+          lx0 += iw0;
+        }
+      }
+      var padT = isMulti ? (20 + legRows * 13) : (mLayout.nRows > 0 ? (22 + mLayout.nRows * 17 + 4) : PAD.T);
+      var plotH = Math.max(50, H - padT - padB);
+
+      var mn = Infinity, mx = -Infinity;
+      if (isMulti) {
+        multiSeries.forEach(function (s) {
+          var vs = s.values || [], es = s.err || [];
+          for (var ii = 0; ii < vs.length; ii++) {
+            if (vs[ii] != null && isFinite(vs[ii])) {
+              var ev = es[ii] || 0;
+              if (vs[ii] - ev < mn) mn = vs[ii] - ev;
+              if (vs[ii] + ev > mx) mx = vs[ii] + ev;
+            }
+          }
+        });
+      } else {
+        var ys0 = trace.values || [];
+        for (var i = 0; i < ys0.length; i++) {
+          if (ys0[i] != null && isFinite(ys0[i])) {
+            if (ys0[i] < mn) mn = ys0[i];
+            if (ys0[i] > mx) mx = ys0[i];
+          }
+        }
+      }
+      if (!isFinite(mn) || !isFinite(mx)) { mn = 0; mx = 1; }
+      if (mx <= mn) { mn = Math.max(0, mn - 1); mx = mx + 1; }
+      var yPad = (mx - mn) * 0.14;
+      var yMin = Math.max(0, mn - yPad);
+      var yMax = mx + yPad;
+      var toY = function (v) { return padT + plotH - ((v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH; };
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+
+      if (!isMulti) {
+        var stages = trace.stages || [];
+        for (var si = 0; si < stages.length; si++) {
+          var st = stages[si];
+          var sx0 = toX(st.c_t0), sx1 = toX(st.c_t1);
+          ctx.fillStyle = STAGE_COLORS[st.stage] || STAGE_COLORS.UNS;
+          ctx.globalAlpha = 0.72;
+          ctx.fillRect(sx0, padT, Math.max(1, sx1 - sx0), 5);
+          ctx.globalAlpha = 0.06;
+          ctx.fillRect(sx0, padT, Math.max(1, sx1 - sx0), plotH);
+          ctx.globalAlpha = 1.0;
+        }
+      }
+
+      var yStep = niceStep(yMax - yMin, 4);
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var yv = Math.ceil(yMin / yStep) * yStep; yv <= yMax + 1e-6; yv += yStep) {
+        var gy = snapHalf(toY(yv));
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + plotW, gy);
+      }
+      ctx.stroke();
+
+      var lineCol = th[colorKey] || th.steel;
+      if (isMulti) {
+        for (var msi = 0; msi < multiSeries.length; msi++) {
+          var ms = multiSeries[msi];
+          var mXs = ms.times_min || [], mYs = ms.values || [], mEs = ms.err || [];
+          var mCol = PHYS_PAL[msi % PHYS_PAL.length];
+          if (mEs.length === mXs.length) {
+            ctx.fillStyle = hexToRgba(mCol, 0.16);
+            ctx.beginPath();
+            var rSt = false;
+            for (var r1 = 0; r1 < mXs.length; r1++) {
+              if (mYs[r1] == null || !isFinite(mYs[r1])) continue;
+              var pxr = toX(mXs[r1]), pyr = toY(mYs[r1] + (mEs[r1] || 0));
+              if (!rSt) { ctx.moveTo(pxr, pyr); rSt = true; } else ctx.lineTo(pxr, pyr);
+            }
+            for (var r2 = mXs.length - 1; r2 >= 0; r2--) {
+              if (mYs[r2] == null || !isFinite(mYs[r2])) continue;
+              ctx.lineTo(toX(mXs[r2]), toY(mYs[r2] - (mEs[r2] || 0)));
+            }
+            if (rSt) { ctx.closePath(); ctx.fill(); }
+          }
+          ctx.strokeStyle = mCol;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          var penM = false;
+          for (var p2 = 0; p2 < mXs.length; p2++) {
+            if (mYs[p2] == null || !isFinite(mYs[p2])) { penM = false; continue; }
+            var pxm = toX(mXs[p2]), pym = toY(mYs[p2]);
+            if (!penM) { ctx.moveTo(pxm, pym); penM = true; } else ctx.lineTo(pxm, pym);
+          }
+          ctx.stroke();
+        }
+      } else {
+        for (var mi = 0; mi < markerBadges.length; mi++) {
+          var mk = markerBadges[mi].mk;
+          var mxPos = toX(mk.time_min);
+          ctx.save();
+          ctx.strokeStyle = mk.is_exp ? th.sage : th.muted;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(mxPos, padT + 5);
+          ctx.lineTo(mxPos, padT + plotH);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        var xs = trace.times_min, ys = trace.values || [];
+        var fillCol = (colorKey === "sage") ? th.sageFill : ((colorKey === "art") ? th.awakeShade : th.steelFill);
+        ctx.fillStyle = fillCol;
+        ctx.beginPath();
+        var segStarted = false;
+        var lastX = null;
+        for (var k = 0; k < xs.length; k++) {
+          if (ys[k] == null || !isFinite(ys[k])) continue;
+          var px = toX(xs[k]), py = toY(ys[k]);
+          if (!segStarted) {
+            ctx.moveTo(px, padT + plotH);
+            ctx.lineTo(px, py);
+            segStarted = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+          lastX = px;
+        }
+        if (segStarted && lastX !== null) {
+          ctx.lineTo(lastX, padT + plotH);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        var pen = false;
+        for (var k2 = 0; k2 < xs.length; k2++) {
+          if (ys[k2] == null || !isFinite(ys[k2])) { pen = false; continue; }
+          var px2 = toX(xs[k2]), py2 = toY(ys[k2]);
+          if (!pen) { ctx.moveTo(px2, py2); pen = true; }
+          else ctx.lineTo(px2, py2);
+        }
+        ctx.stroke();
+
+        if (hoverIdx >= 0 && hoverIdx < xs.length && ys[hoverIdx] != null) {
+          var hx = toX(xs[hoverIdx]), hy = toY(ys[hoverIdx]);
+          ctx.fillStyle = lineCol;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+
+      if (isMulti && legEntries.length) {
+        ctx.font = "700 10px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (var lgi = 0; lgi < legEntries.length; lgi++) {
+          var le = legEntries[lgi];
+          var lgy = 9 + le.row * 13;
+          ctx.fillStyle = le.col;
+          ctx.fillRect(le.x, lgy - 1.5, 10, 3);
+          ctx.fillStyle = th.fg;
+          ctx.fillText(le.lbl, le.x + 14, lgy);
+        }
+      }
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+      if (!isMulti) physMarkerMgr.drawBadges(ctx, th, markerBadges, padT, 6, false, markers);
+
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (var yv2 = Math.ceil(yMin / yStep) * yStep; yv2 <= yMax + 1e-6; yv2 += yStep) {
+        ctx.fillText(Number(yv2.toFixed(1)).toString(), padL - 6, toY(yv2));
+      }
+
+      var stepM = dur <= 15 ? 2 : niceStep(dur, 6);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var tm = -Math.floor(dur / stepM) * stepM; tm <= 0.001; tm += stepM) {
+        ctx.fillText(Number(tm.toFixed(1)).toString(), toX(tm), padT + plotH + 5);
+      }
+
+      ctx.save();
+      ctx.fillStyle = isMulti ? th.fg : lineCol;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.translate(13, padT + plotH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(isMulti ? multiUnit : (trace.unit || ""), 0, 0);
+      ctx.restore();
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      var isMulti = Boolean(multiSeries && multiSeries.length);
+      var xs = isMulti ? (multiSeries[0].times_min || []) : ((trace && trace.times_min) || []);
+      if (!xs.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left;
+      var cy = e.clientY - rect.top;
+      if (!isMulti && physMarkerMgr.handleMouseMove(cx, cy)) {
+        hoverIdx = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var plotW = Math.max(60, rect.width - PAD.L - PAD.R);
+      if (cx < PAD.L || cx > PAD.L + plotW) {
+        hoverIdx = -1;
+        hideTip(tooltipEl);
+        scheduleDraw();
+        return;
+      }
+      var dur = isMulti ? Math.max(0.25, Number(multiDur) || 10) : Math.max(0.25, Number(trace.total_dur_min) || 10);
+      var mTarget = -dur + ((cx - PAD.L) / plotW) * dur;
+      var best = 0, bestD = Infinity;
+      for (var i = 0; i < xs.length; i++) {
+        var d = Math.abs(xs[i] - mTarget);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      hoverIdx = best;
+      var html = "<strong>" + xs[best].toFixed(2) + " min</strong>";
+      if (isMulti) {
+        multiSeries.forEach(function (ms) {
+          var v = ms.values ? ms.values[best] : null;
+          var ev = ms.err ? ms.err[best] : null;
+          html += "<br/>" + (ms.label || "Cond") + ": <strong>" + (v != null ? Number(v).toFixed(2) : "—") +
+            (ev != null && isFinite(ev) ? (" ± " + Number(ev).toFixed(2)) : "") + " " + multiUnit + "</strong>";
+        });
+      } else {
+        var val = trace.values ? trace.values[best] : null;
+        html += "<br/>" + (trace.label || "Value") + ": <strong>" + (val != null ? Number(val).toFixed(2) + " " + (trace.unit || "") : "—") + "</strong>";
+      }
+      showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
+      scheduleDraw();
+    });
+
+    canvas.addEventListener("mouseleave", function () {
+      hoverIdx = -1;
+      hideTip(tooltipEl);
+      physMarkerMgr.handleMouseLeave();
+      scheduleDraw();
+    });
+
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newTrace) {
+        multiSeries = null;
+        if (newTrace && newTrace.ctxKey) {
+          physMarkerMgr.syncContext(newTrace.ctxKey);
+        }
+        trace = newTrace || null;
+        hoverIdx = -1;
+        scheduleDraw();
+      },
+      setMultiData: function (seriesList, optsMulti) {
+        trace = null;
+        multiSeries = (seriesList && seriesList.length) ? seriesList : null;
+        multiUnit = (optsMulti && optsMulti.unit) || "";
+        multiDur = (optsMulti && optsMulti.total_dur_min) || 10;
+        hoverIdx = -1;
+        scheduleDraw();
+      },
+      redraw: scheduleDraw,
+      resetMarkers: function () { physMarkerMgr.reset(); },
+      hasMarkerEdits: function () { return physMarkerMgr.hasEdits(); },
+      getFilteredMarkers: function (rawMarkers) {
+        return physMarkerMgr.getFilteredMarkers(rawMarkers || (trace && trace.markers) || []);
+      },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createMultiSpectrogramChart(canvas, tooltipEl) {
+    var theme = "light";
+    var data = null;
+    var panelBoxes = [];
+    var offCanvas = document.createElement("canvas");
+    var rafId = null;
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      panelBoxes = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      var panels = (data && data.panels) || [];
+      if (!panels.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No spectrogram data available", W / 2, H / 2);
+        return;
+      }
+
+      var nP = panels.length;
+      var rowH = H / nP;
+      var padL = 56, padR = 78;
+
+      for (var pi = 0; pi < nP; pi++) {
+        var p = panels[pi];
+        var nF = Number(p.n_freq || 0), nT = Number(p.n_time || 0);
+        if (nF <= 0 || nT <= 0 || !p.matrix_u8_b64) continue;
+        var bytes = decodeBase64Bytes(p.matrix_u8_b64);
+        var lut = getColormapLut(p.cmap || "RdBu_r");
+        offCanvas.width = nT;
+        offCanvas.height = nF;
+        var octx = offCanvas.getContext("2d");
+        var img = octx.createImageData(nT, nF);
+        var out = img.data;
+        for (var dstR = 0; dstR < nF; dstR++) {
+          var srcR = nF - 1 - dstR;
+          var sOff = srcR * nT, dOff = dstR * nT * 4;
+          for (var c = 0; c < nT; c++) {
+            var v = bytes[sOff + c] * 3, px = dOff + c * 4;
+            out[px] = lut[v]; out[px + 1] = lut[v + 1]; out[px + 2] = lut[v + 2]; out[px + 3] = 255;
+          }
+        }
+        octx.putImageData(img, 0, 0);
+
+        var yTop = pi * rowH;
+        var padT = 24, padB = (pi === nP - 1) ? 34 : 18;
+        var plotW = Math.max(60, W - padL - padR);
+        var plotH = Math.max(46, rowH - padT - padB);
+        var pY = yTop + padT;
+
+        ctx.fillStyle = th.fg;
+        ctx.font = "700 11px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(p.label || ("Condition " + (pi + 1)), padL, yTop + 5);
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(offCanvas, padL, pY, plotW, plotH);
+        ctx.restore();
+
+        ctx.strokeStyle = th.frame;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(snapHalf(padL), snapHalf(pY), Math.round(plotW), Math.round(plotH));
+
+        var fMin = Number(p.f_min != null ? p.f_min : 0.5);
+        var fMax = Number(p.f_max != null ? p.f_max : 25);
+        var tMin = Number(p.t_min != null ? p.t_min : -10);
+        var tMax = Number(p.t_max != null ? p.t_max : 0);
+
+        // Y ticks
+        ctx.fillStyle = th.muted;
+        ctx.font = "500 9.8px sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        var fStep = niceStep(fMax - fMin, 4);
+        for (var fv = Math.ceil(fMin / fStep) * fStep; fv <= fMax + 1e-6; fv += fStep) {
+          var fy = pY + plotH - ((fv - fMin) / Math.max(1e-6, fMax - fMin)) * plotH;
+          ctx.fillText(Number(fv.toFixed(1)).toString(), padL - 6, fy);
+        }
+
+        // X ticks on bottom panel
+        if (pi === nP - 1) {
+          var xLeft = (tMin < 0 && Math.abs(tMin - Math.round(tMin)) < 0.18) ? Math.round(tMin) : tMin;
+          var tStep = niceStep(tMax - xLeft, 5);
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          for (var tv = xLeft; tv <= tMax + 1e-6; tv += tStep) {
+            var tx = padL + ((tv - tMin) / Math.max(1e-6, tMax - tMin)) * plotW;
+            if (tx >= padL - 6 && tx <= padL + plotW + 6) {
+              ctx.fillText(Number(tv.toFixed(1)).toString(), tx, pY + plotH + 4);
+            }
+          }
+          ctx.fillStyle = th.fg;
+          ctx.font = "600 10.5px sans-serif";
+          ctx.fillText("Time Relative to Awakening (min)", padL + plotW * 0.5, yTop + rowH - 13);
+        }
+
+        // Colorbar
+        var cbX = padL + plotW + 14, cbW = 10;
+        for (var py = 0; py < plotH; py++) {
+          var frac = 1.0 - py / Math.max(1, plotH - 1);
+          var ci = Math.max(0, Math.min(255, Math.round(frac * 255))) * 3;
+          ctx.fillStyle = "rgb(" + lut[ci] + "," + lut[ci + 1] + "," + lut[ci + 2] + ")";
+          ctx.fillRect(cbX, pY + py, cbW, 1.5);
+        }
+        ctx.strokeStyle = th.frame;
+        ctx.strokeRect(snapHalf(cbX), snapHalf(pY), cbW, Math.round(plotH));
+        ctx.fillStyle = th.muted;
+        ctx.font = "500 9.5px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        var vmin = Number(p.vmin || 0), vmax = Number(p.vmax || 1);
+        ctx.fillText((p.is_diff && vmax > 0 ? "+" : "") + vmax.toFixed(1), cbX + cbW + 4, pY + 4);
+        ctx.fillText(((vmin + vmax) * 0.5).toFixed(1), cbX + cbW + 4, pY + plotH * 0.5);
+        ctx.fillText(vmin.toFixed(1), cbX + cbW + 4, pY + plotH - 4);
+
+        panelBoxes.push({
+          panel: p, bytes: bytes, nF: nF, nT: nT,
+          x0: padL, y0: pY, w: plotW, h: plotH,
+          tMin: tMin, tMax: tMax, fMin: fMin, fMax: fMax, vmin: vmin, vmax: vmax
+        });
+      }
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!panelBoxes.length) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      var hit = null;
+      for (var i = 0; i < panelBoxes.length; i++) {
+        var b = panelBoxes[i];
+        if (cx >= b.x0 && cx <= b.x0 + b.w && cy >= b.y0 && cy <= b.y0 + b.h) { hit = b; break; }
+      }
+      if (!hit) { hideTip(tooltipEl); return; }
+      var tx = Math.max(0, Math.min(hit.nT - 1, Math.floor(((cx - hit.x0) / hit.w) * hit.nT)));
+      var fy = Math.max(0, Math.min(hit.nF - 1, Math.floor((1.0 - (cy - hit.y0) / hit.h) * hit.nF)));
+      var u8v = hit.bytes[fy * hit.nT + tx];
+      var dbv = hit.vmin + (u8v / 255.0) * (hit.vmax - hit.vmin);
+      var tVal = hit.tMin + ((cx - hit.x0) / hit.w) * (hit.tMax - hit.tMin);
+      var fVal = hit.fMin + (1.0 - (cy - hit.y0) / hit.h) * (hit.fMax - hit.fMin);
+      showTip(tooltipEl, rect.width, rect.height, cx, cy,
+        "<strong>" + (hit.panel.label || "Spectrogram") + "</strong><br/>" +
+        tVal.toFixed(2) + " min · " + fVal.toFixed(1) + " Hz: <strong>" +
+        (hit.panel.is_diff && dbv > 0 ? "+" : "") + dbv.toFixed(2) + " dB</strong>");
+    });
+
+    canvas.addEventListener("mouseleave", function () { hideTip(tooltipEl); });
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newData) { data = newData || null; scheduleDraw(); },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
+  function createBiomarkerComparisonChart(canvas, tooltipEl) {
+    var theme = "light";
+    var data = null;
+    var showPaired = true;
+    var dotHits = [];
+    var barHits = [];
+    var rafId = null;
+
+    var PAL = {
+      light: ["#0072B2", "#D55E00", "#009E73", "#334155", "#CC79A7", "#E69F00"],
+      night: ["#6ea4de", "#f08c4b", "#68b08c", "#a3b0c2", "#d88cb6", "#f5b841"],
+      dark: ["#6a8eb3", "#d47942", "#558f6e", "#848b96", "#b8769b", "#d9a038"]
+    };
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function draw() {
+      if (!canvas) return;
+      var sz = setupCanvasSize(canvas);
+      if (!sz) return;
+      var ctx = sz.ctx, W = sz.W, H = sz.H;
+      var th = getThemePalette(theme);
+      dotHits = [];
+      barHits = [];
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, W, H);
+
+      var conds = (data && data.conditions) || [];
+      if (!conds.length) {
+        ctx.fillStyle = th.muted;
+        ctx.font = "600 12.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("No biomarker group data available", W / 2, H / 2);
+        return;
+      }
+
+      var padL = 64, padR = 20, padT = 22, padB = 46;
+      var plotW = Math.max(80, W - padL - padR);
+      var plotH = Math.max(60, H - padT - padB);
+      var pal = PAL[theme] || PAL.light;
+
+      var yMin = Infinity, yMax = -Infinity;
+      conds.forEach(function (c) {
+        var m = Number(c.mean), er = Number(c.err || 0);
+        if (isFinite(m)) {
+          if (m - er < yMin) yMin = m - er;
+          if (m + er > yMax) yMax = m + er;
+        }
+        (c.points || []).forEach(function (pt) {
+          var v = Number(pt.value);
+          if (isFinite(v)) {
+            if (v < yMin) yMin = v;
+            if (v > yMax) yMax = v;
+          }
+        });
+      });
+      if (!data.zero_line && yMin > 0) yMin = 0;
+      if (!isFinite(yMin) || !isFinite(yMax)) { yMin = 0; yMax = 1; }
+      if (yMax <= yMin) yMax = yMin + 1;
+      var pad = (yMax - yMin) * 0.12;
+      if (data.zero_line || yMin < 0) yMin -= pad;
+      else yMin = Math.max(0, yMin - pad * 0.25);
+      yMax += pad;
+
+      var toY = function (v) { return padT + plotH - ((v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH; };
+      var yStep = niceStep(yMax - yMin, 5);
+      ctx.strokeStyle = th.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var yv = Math.ceil(yMin / yStep) * yStep; yv <= yMax + 1e-6; yv += yStep) {
+        var gy = snapHalf(toY(yv));
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + plotW, gy);
+      }
+      ctx.stroke();
+
+      if (data.zero_line && yMin < 0 && yMax > 0) {
+        var zy = snapHalf(toY(0));
+        ctx.strokeStyle = th.muted;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, zy);
+        ctx.lineTo(padL + plotW, zy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      var nC = conds.length;
+      var slotW = plotW / nC;
+      var barW = Math.min(76, slotW * 0.48);
+      var baseLineY = toY(Math.max(yMin, Math.min(yMax, 0)));
+
+      // Compute dot positions per participant
+      var dotCoords = {};
+      for (var ci = 0; ci < nC; ci++) {
+        var c = conds[ci];
+        var cxCenter = padL + (ci + 0.5) * slotW;
+        var pts = c.points || [];
+        for (var pi = 0; pi < pts.length; pi++) {
+          var pt = pts[pi];
+          var j = pts.length > 1 ? (((pi - (pts.length - 1) / 2.0) / pts.length) * barW * 0.48) : 0;
+          var px = cxCenter + j;
+          var py = toY(Number(pt.value));
+          var key = String(pt.participant || pi);
+          if (!dotCoords[key]) dotCoords[key] = [];
+          dotCoords[key].push({ ci: ci, x: px, y: py, pt: pt, cond: c.label });
+        }
+      }
+
+      // Draw condition bars & error bars
+      for (var ci2 = 0; ci2 < nC; ci2++) {
+        var c2 = conds[ci2];
+        var cx2 = padL + (ci2 + 0.5) * slotW;
+        var col = pal[ci2 % pal.length];
+        var my = toY(Number(c2.mean));
+        var topY = Math.min(my, baseLineY);
+        var botY = Math.max(my, baseLineY);
+        ctx.fillStyle = hexToRgba(col, 0.24);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(cx2 - barW * 0.5, topY, barW, Math.max(2, botY - topY));
+        ctx.strokeRect(snapHalf(cx2 - barW * 0.5), snapHalf(topY), Math.round(barW), Math.max(2, Math.round(botY - topY)));
+
+        barHits.push({ x0: cx2 - barW * 0.5, x1: cx2 + barW * 0.5, y0: padT, y1: padT + plotH, cond: c2 });
+
+        var err = Number(c2.err || 0);
+        if (err > 0) {
+          var ey1 = toY(Number(c2.mean) + err);
+          var ey2 = toY(Number(c2.mean) - err);
+          ctx.strokeStyle = th.fg;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(cx2, ey1);
+          ctx.lineTo(cx2, ey2);
+          ctx.moveTo(cx2 - 6, ey1);
+          ctx.lineTo(cx2 + 6, ey1);
+          ctx.moveTo(cx2 - 6, ey2);
+          ctx.lineTo(cx2 + 6, ey2);
+          ctx.stroke();
+        }
+      }
+
+      // Subtle paired connecting lines
+      if (showPaired && data.paired_links && data.paired_links.length) {
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+        ctx.lineWidth = 1.1;
+        data.paired_links.forEach(function (lk) {
+          var list = dotCoords[String(lk.participant)] || [];
+          if (list.length >= 2) {
+            ctx.beginPath();
+            for (var k = 0; k < list.length; k++) {
+              if (k === 0) ctx.moveTo(list[k].x, list[k].y);
+              else ctx.lineTo(list[k].x, list[k].y);
+            }
+            ctx.stroke();
+          }
+        });
+      }
+
+      // Individual participant dots
+      for (var ci3 = 0; ci3 < nC; ci3++) {
+        var col3 = pal[ci3 % pal.length];
+        var pts3 = conds[ci3].points || [];
+        var cx3 = padL + (ci3 + 0.5) * slotW;
+        for (var pi3 = 0; pi3 < pts3.length; pi3++) {
+          var pt3 = pts3[pi3];
+          var j3 = pts3.length > 1 ? (((pi3 - (pts3.length - 1) / 2.0) / pts3.length) * barW * 0.48) : 0;
+          var dx = cx3 + j3, dy = toY(Number(pt3.value));
+          ctx.fillStyle = col3;
+          ctx.beginPath();
+          ctx.arc(dx, dy, 4.0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = th.bg;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          dotHits.push({ x: dx, y: dy, pt: pt3, cond: conds[ci3] });
+        }
+      }
+
+      ctx.strokeStyle = th.frame;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapHalf(padL), snapHalf(padT), Math.round(plotW), Math.round(plotH));
+
+      // Y ticks & label
+      ctx.fillStyle = th.muted;
+      ctx.font = "500 10px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      var dec = yStep < 0.05 ? 3 : (yStep < 0.5 ? 2 : 1);
+      for (var yv2 = Math.ceil(yMin / yStep) * yStep; yv2 <= yMax + 1e-6; yv2 += yStep) {
+        ctx.fillText(Number(yv2.toFixed(dec)).toString(), padL - 6, toY(yv2));
+      }
+      ctx.save();
+      ctx.fillStyle = th.fg;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.translate(14, padT + plotH * 0.5);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(data.y_label || "", 0, 0);
+      ctx.restore();
+
+      // X labels
+      ctx.fillStyle = th.fg;
+      ctx.font = "700 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (var xi = 0; xi < nC; xi++) {
+        var c4 = conds[xi];
+        var xc = padL + (xi + 0.5) * slotW;
+        ctx.fillText(c4.label, xc, padT + plotH + 6);
+        ctx.fillStyle = th.muted;
+        ctx.font = "500 9.5px sans-serif";
+        var nTxt = data.within_subject ? ("n=" + c4.n_awakenings + " aw") : ("n=" + c4.n_participants + " subj, " + c4.n_awakenings + " aw");
+        ctx.fillText(nTxt, xc, padT + plotH + 21);
+        ctx.fillStyle = th.fg;
+        ctx.font = "700 10.5px sans-serif";
+      }
+    }
+
+    canvas.addEventListener("mousemove", function (e) {
+      if (!data) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      for (var i = 0; i < dotHits.length; i++) {
+        var d = dotHits[i];
+        if (Math.hypot(cx - d.x, cy - d.y) <= 7) {
+          showTip(tooltipEl, rect.width, rect.height, cx, cy,
+            "<strong>" + d.pt.participant + "</strong> (" + d.cond.label + ")<br/>" +
+            (data.biomarker_label || "Value") + ": <strong>" + Number(d.pt.value).toFixed(3) + "</strong>" +
+            (!data.within_subject ? ("<br/>Awakenings averaged: " + d.pt.n_awakenings) : ""));
+          return;
+        }
+      }
+      for (var j = 0; j < barHits.length; j++) {
+        var b = barHits[j];
+        if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) {
+          showTip(tooltipEl, rect.width, rect.height, cx, cy,
+            "<strong>" + b.cond.label + "</strong><br/>Mean: <strong>" + Number(b.cond.mean).toFixed(3) + "</strong> (" +
+            (data.err_label || "±SEM") + " " + Number(b.cond.err || 0).toFixed(3) + ")<br/>" +
+            (data.within_subject ? (b.cond.n_awakenings + " awakenings") : (b.cond.n_participants + " participants · " + b.cond.n_awakenings + " awakenings")));
+          return;
+        }
+      }
+      hideTip(tooltipEl);
+    });
+
+    canvas.addEventListener("mouseleave", function () { hideTip(tooltipEl); });
+    bindResize(canvas, scheduleDraw);
+    registerExportHooks(canvas, {
+      getTheme: function () { return theme; },
+      setThemeRaw: function (t) { theme = t; },
+      draw: draw
+    });
+
+    return {
+      setData: function (newData, pairedFlag) {
+        data = newData || null;
+        if (pairedFlag !== undefined) showPaired = Boolean(pairedFlag);
+        scheduleDraw();
+      },
+      setShowPaired: function (flag) { showPaired = Boolean(flag); scheduleDraw(); },
+      setTheme: function (t) { theme = t; scheduleDraw(); }
+    };
+  }
+
   window.OneraPlots = {
     createHypnogramPlot: createHypnogramPlot,
     createPsdChart: createPsdChart,
@@ -3881,11 +5987,18 @@
     createTopomapStrip: createTopomapStrip,
     createTopoTimeline: createTopoTimeline,
     createSpectrogramChart: createSpectrogramChart,
+    createMultiSpectrogramChart: createMultiSpectrogramChart,
     createEpochStripChart: createEpochStripChart,
     createEpochWaveformChart: createEpochWaveformChart,
     createTrajectoryChart: createTrajectoryChart,
     createMicroTimelineChart: createMicroTimelineChart,
     createDivergingBarChart: createDivergingBarChart,
+    createRemRasterChart: createRemRasterChart,
+    createPolarPhaseChart: createPolarPhaseChart,
+    createGroupedBarChart: createGroupedBarChart,
+    createWpliMatrixChart: createWpliMatrixChart,
+    createPhysTraceChart: createPhysTraceChart,
+    createBiomarkerComparisonChart: createBiomarkerComparisonChart,
     exportPng: exportPng
   };
 })();

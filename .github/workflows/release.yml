@@ -36,7 +36,6 @@ jobs:
             --exclude='.onera_sessions/' \
             --exclude='.onera_prefs.json' \
             --exclude='.onera_backups/' \
-            --exclude='demo_data/' \
             --exclude='GEMINI.md' \
             --exclude='*.log' \
             --exclude='.DS_Store' \
@@ -77,13 +76,11 @@ jobs:
             onera_hub/static/app.js \
             onera_scorer/backend.py \
             onera_preawakening/backend.py \
-            onera_demo/backend.py \
             onera_prefs.py \
             Windows/Onera.bat \
             macOS/Onera.command \
             assets/onera_icon.ico \
             scripts/update_onera.py \
-            scripts/generate_demo_data.py \
             pyproject.toml \
             uv.lock \
             .python-version \

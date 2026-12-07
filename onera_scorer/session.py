@@ -21,6 +21,7 @@ from scipy import signal as scipy_signal
 from onera_prefs import get_pref, set_prefs
 
 # Import eeg_io before mne so MNE_USE_NUMBA=false is applied first.
+from .hypnogram_export import build_hypnogram_image_filename, render_hypnogram_image
 from .eeg_io import (
     EMG_BINS_PER_EP,
     MAX_SMOOTH_PTS_PER_EP,
@@ -1017,9 +1018,9 @@ class SessionManager:
                             st_lbl = "Disagreement"
                             reasons_c.append(f"{s1_label}: {s1_st} vs {s2_label}: {s2_st}")
                             if consensus_with_yasa and np.isfinite(y_conf):
-                                if y_conf < thresh:
+                                if auto_resolve_yasa and y_conf < thresh:
                                     reasons_c.append(f"YASA: {y_st} ({y_conf:.1f}% < {thresh:.0f}%)")
-                                elif y_st not in (s1_st, s2_st):
+                                elif auto_resolve_yasa and y_st not in (s1_st, s2_st):
                                     reasons_c.append(f"YASA disagrees: {y_st} ({y_conf:.1f}%)")
                                 else:
                                     reasons_c.append(f"YASA: {y_st} ({y_conf:.1f}%)")
@@ -1469,6 +1470,9 @@ class SessionManager:
             cols["MA_Diff"] = (
                 base_df["MA_Diff"].tolist() if "MA_Diff" in base_df.columns else [False] * n_ep
             )
+            cols["YASA_Resolved"] = (
+                base_df["YASA_Resolved"].tolist() if "YASA_Resolved" in base_df.columns else [False] * n_ep
+            )
         bundle["_base_cols_cache"] = {"_df_id": id(base_df), "cols": cols}
         return cols
 
@@ -1485,13 +1489,14 @@ class SessionManager:
         flagged = list(bundle.get("flagged_indices") or [])  # type: ignore[arg-type]
         stage_diffs = cols["Stage_Diff"]
         ma_diffs = cols["MA_Diff"]
+        yasa_resolved = cols["YASA_Resolved"]
         flag_ma_diffs = bool(cmeta.get("flag_ma_diffs", False))
         rev_set = ma_rev or set()
 
         unresolved_indices: list[int] = []
         n_unresolved_stage = 0
         for idx in flagged:
-            st_unres = bool(stage_diffs[idx]) and (idx not in edits)
+            st_unres = bool(stage_diffs[idx]) and not bool(yasa_resolved[idx]) and (idx not in edits)
             ma_unres = bool(flag_ma_diffs and ma_diffs[idx]) and (idx not in rev_set) and (idx not in edits)
             if st_unres or ma_unres:
                 unresolved_indices.append(idx)
@@ -1547,6 +1552,19 @@ class SessionManager:
 
             plot_events: list[dict[str, object]] = bundle.get("plot_events", [])  # type: ignore[assignment]
             m_ev, l_ev = build_hypnogram_events(plot_events, n_ep)
+            marker_counts_map: dict[str, int] = {}
+            marker_is_lights: dict[str, bool] = {}
+            for ev in plot_events:
+                lbl = str(ev.get("desc") or "").strip()
+                if not lbl:
+                    continue
+                marker_counts_map[lbl] = marker_counts_map.get(lbl, 0) + 1
+                if ev.get("is_lights"):
+                    marker_is_lights[lbl] = True
+            event_markers = [
+                {"label": lbl, "count": cnt, "is_lights": bool(marker_is_lights.get(lbl, False))}
+                for lbl, cnt in marker_counts_map.items()
+            ]
             ep_events_raw: dict[int, list[tuple[float, str]]] = bundle.get("epoch_events", {})  # type: ignore[assignment]
             epoch_events = {str(k): [[float(s), str(d)] for s, d in v] for k, v in ep_events_raw.items()}
 
@@ -1639,6 +1657,7 @@ class SessionManager:
                 "jump_indices": jump_indices,
                 "wake_overrides": wake_overrides,
                 "hypno_events": {"mEv": m_ev, "lEv": l_ev},
+                "event_markers": event_markers,
                 "epoch_events": epoch_events,
                 "has_s4": "S4" in final_stages,
                 "epochs": {
@@ -2234,7 +2253,8 @@ class SessionManager:
             cons_counts,
         ) = self._prepare_export(req)
         target_dir.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(export_text, encoding="utf-8")
+        with open(target_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(export_text)
         set_prefs("scorer", {"output_dir": str(target_dir)})
 
         sidecar_path_str = ""
@@ -2249,7 +2269,7 @@ class SessionManager:
             sidecar_dir = target_dir / ".onera_sessions"
             sidecar_dir.mkdir(parents=True, exist_ok=True)
             sidecar_path = sidecar_dir / f"{target_path.stem}.onera.json"
-            sidecar_path.write_text(json.dumps(sidecar_payload, indent=2), encoding="utf-8")
+            sidecar_path.write_text(json.dumps(sidecar_payload, indent=2), encoding="utf-8", newline="")
             sidecar_path_str = f".onera_sessions/{sidecar_path.name}"
         except Exception:
             pass
@@ -2282,3 +2302,57 @@ class SessionManager:
     def download_export(self, req: dict[str, object]) -> tuple[bytes, str]:
         export_text, _, _, _, _, _, fname, _, _, _, _, _ = self._prepare_export(req)
         return export_text.encode("utf-8"), fname
+
+    def export_hypnogram_image(self, req: dict[str, object]) -> tuple[bytes, str, str]:
+        """Render the current finalized full-night hypnogram to PNG or SVG."""
+        with self._lock:
+            bundle, _, edits, mas = self._active_context_locked()
+            scored_df = build_scored_epochs_df(bundle, edits, mas)
+            stages = [str(s) for s in scored_df["Final_Stage"].tolist()]
+            ma_flags = [bool(v) for v in scored_df["Has_MA"].tolist()] if "Has_MA" in scored_df.columns else []
+            stem = str(bundle.get("committed_stem") or "recording")
+            recording_label = str(bundle.get("committed_recording_label") or stem)
+            meas_date = bundle.get("committed_meas_date")
+            plot_events = list(bundle.get("plot_events") or [])  # type: ignore[arg-type]
+
+        start_time_sec = (
+            float(meas_date.hour * 3600 + meas_date.minute * 60 + meas_date.second)  # type: ignore[union-attr]
+            + float(meas_date.microsecond) * 1e-6  # type: ignore[union-attr]
+            if meas_date is not None
+            else None
+        )
+        style = "apa" if str(req.get("style") or "theme").strip().lower() == "apa" else "theme"
+        theme = str(req.get("theme") or "light").strip().lower()
+        fmt = "svg" if (style == "apa" and str(req.get("fmt") or "png").strip().lower() == "svg") else "png"
+        show_events = bool(req.get("show_events", False))
+        raw_selected_markers = req.get("selected_markers")
+        selected_markers = (
+            [str(m) for m in raw_selected_markers]
+            if isinstance(raw_selected_markers, list)
+            else None
+        )
+        show_ma = bool(req.get("show_ma", False))
+        highlight_rem = bool(req.get("highlight_rem", True))
+        include_title = bool(req.get("include_title", False))
+        use_rk = bool(req.get("use_rk", False))
+        title = str(req.get("title") or "").strip() or f"Hypnogram — {recording_label}"
+
+        raw_bytes, media_type = render_hypnogram_image(
+            stages,
+            style=style,
+            theme=theme,
+            fmt=fmt,
+            epoch_sec=30.0,
+            start_time_sec=start_time_sec,
+            events=plot_events,
+            show_events=show_events,
+            selected_markers=selected_markers,
+            ma_flags=ma_flags,
+            show_ma=show_ma,
+            highlight_rem=highlight_rem,
+            include_title=include_title,
+            use_rk=use_rk,
+            title=title,
+        )
+        fname = build_hypnogram_image_filename(stem, style=style, theme=theme, fmt=fmt)
+        return raw_bytes, media_type, fname

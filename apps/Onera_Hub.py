@@ -178,9 +178,9 @@ def main(argv: list[str] | None = None) -> int:
         hub_win = webview.create_window(
             title="Onera — Sleep EEG Suite",
             url=url,
-            width=940,
-            height=660,
-            min_size=(760, 560),
+            width=840,
+            height=560,
+            min_size=(680, 520),
             resizable=True,
         )
         hub_manager.set_hub_window(hub_win)

@@ -5,11 +5,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Onera local sessions, preferences, generated demo data & local AI notes
+# Onera local sessions, preferences & local AI notes
 .onera_sessions/
 .onera_prefs.json
 .onera_backups/
-demo_data/
 GEMINI.md
 
 # OS & editor files

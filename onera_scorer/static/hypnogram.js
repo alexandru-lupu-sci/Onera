@@ -20,8 +20,8 @@
     var isArt = new Uint8Array(0);
     var kindByEp = {};
 
-    var padL = 58, padR = 10, padT = 8, padB = 20;
-    var yMin = -0.45, yMax = 4.35;
+    var padL = 58, padR = 10, padT = 8, padB = 20, maRailH = 9;
+    var yMin = -0.45, yMax = 4.50;
     var hoverKind = null, hoverIdx = -1;
     var boxRect = null;
     var isDragging = false, dragKind = null, dragStartPx = null, dragStartX0 = 0, dragStartX1 = 0, dragMoved = false;
@@ -104,7 +104,15 @@
       if (cachedW <= 0 || cachedH <= 0) refreshMetrics();
       var W = cachedW || 800;
       var H = cachedH || 280;
-      return { W: W, H: H, plotW: Math.max(40, W - padL - padR), plotH: Math.max(40, H - padT - padB) };
+      var plotH = Math.max(40, H - padT - padB);
+      return {
+        W: W,
+        H: H,
+        plotW: Math.max(40, W - padL - padR),
+        plotH: plotH,
+        stageTop: padT + maRailH,
+        stageH: Math.max(30, plotH - maRailH)
+      };
     }
 
     function lowerBound(arr, target) {
@@ -150,8 +158,8 @@
 
     function xToPx(x, m) { return padL + ((x - st.x0) / (st.x1 - st.x0)) * m.plotW; }
     function pxToX(px, m) { return st.x0 + ((px - padL) / m.plotW) * (st.x1 - st.x0); }
-    function yToPx(y, m) { return padT + m.plotH - ((y - yMin) / (yMax - yMin)) * m.plotH; }
-    function pxToY(py, m) { return yMin + ((padT + m.plotH - py) / m.plotH) * (yMax - yMin); }
+    function yToPx(y, m) { return m.stageTop + m.stageH - ((y - yMin) / (yMax - yMin)) * m.stageH; }
+    function pxToY(py, m) { return yMin + ((m.stageTop + m.stageH - py) / m.stageH) * (yMax - yMin); }
 
     function pad2(n) { return n < 10 ? "0" + n : String(n); }
     function fmtClock(totalSec, withSec) {
@@ -174,7 +182,7 @@
           _mode: "dark",
           bg: "#000000", grid: "#16181d", frame: "#1f2228",
           text: "#9da4b0", tickStroke: "#2b303a",
-          stageLine: "#6a8eb3", s2Ghost: "rgba(132,139,150,0.65)", art: "#ad6168", artStroke: "#000000",
+          stageLine: "#6a8eb3", s2Ghost: "rgba(132,139,150,0.65)", art: "#ad6168", artStroke: "#000000", ma: "#38b2a6",
           conf: "rgba(156,164,176,0.28)",
           wake: "rgba(148, 163, 184, 0.06)", wakeStripe: "rgba(148, 163, 184, 0.09)", wakeEdge: "rgba(148, 163, 184, 0.18)",
           evOtherLine: "rgba(106,142,179,0.26)", evLightsLine: "rgba(85,143,110,0.30)",
@@ -187,16 +195,16 @@
       } else if (mode === "night") {
         cachedTheme = {
           _mode: "night",
-          bg: "#12151a", grid: "rgba(148, 168, 196, 0.10)", frame: "#303846",
+          bg: "#0f1520", grid: "rgba(140, 174, 218, 0.11)", frame: "#2e3c54",
           text: "#a3b0c2", tickStroke: "rgba(148, 168, 196, 0.30)",
-          stageLine: "#9db9d9", s2Ghost: "rgba(163, 176, 194, 0.72)", art: "#e06370", artStroke: "#12151a",
+          stageLine: "#9db9d9", s2Ghost: "rgba(163, 176, 194, 0.72)", art: "#e06370", artStroke: "#0f1520", ma: "#38b2a6",
           conf: "rgba(163, 176, 194, 0.30)",
           wake: "rgba(148, 168, 196, 0.07)", wakeStripe: "rgba(148, 168, 196, 0.11)", wakeEdge: "rgba(148, 168, 196, 0.22)",
           evOtherLine: "rgba(110, 164, 222, 0.32)", evLightsLine: "rgba(104, 176, 140, 0.36)",
           evOther: "#6ea4de", evLights: "#68b08c",
-          selDot: "#e2e8f0", selRing: "#e2e8f0", selSep: "#12151a", selHalo: "rgba(226, 232, 240, 0.16)", hoverHalo: "rgba(226, 232, 240, 0.42)",
+          selDot: "#e2e8f0", selRing: "#e2e8f0", selSep: "#0f1520", selHalo: "rgba(226, 232, 240, 0.16)", hoverHalo: "rgba(226, 232, 240, 0.42)",
           boxFill: "rgba(110, 164, 222, 0.16)", boxStroke: "#6ea4de",
-          lblHalo: "rgba(18, 21, 26, 0.92)", lblArt: "#e06370", lblEdit: "#6ea4de", lblFlag: "#e06370",
+          lblHalo: "rgba(15, 21, 32, 0.92)", lblArt: "#e06370", lblEdit: "#6ea4de", lblFlag: "#e06370",
           dots: { art: "#e06370", sel: "#e2e8f0", edit: "#6ea4de", flag: "#e06370", imp: "#6ea4de", wake: "#94a3b8", uns: "#758398", norm: "#9db9d9" }
         };
       } else {
@@ -204,7 +212,7 @@
           _mode: "light",
           bg: "#ffffff", grid: "rgba(94,103,117,0.16)", frame: "rgba(94,103,117,0.32)",
           text: "#2c3440", tickStroke: "rgba(94,103,117,0.38)",
-          stageLine: "#36516d", s2Ghost: "rgba(94,103,117,0.65)", art: "#dc3c48", artStroke: "#ffffff",
+          stageLine: "#36516d", s2Ghost: "rgba(94,103,117,0.65)", art: "#dc3c48", artStroke: "#ffffff", ma: "#0f766e",
           conf: "rgba(94,103,117,0.34)",
           wake: "rgba(100, 116, 139, 0.08)", wakeStripe: "rgba(100, 116, 139, 0.11)", wakeEdge: "rgba(100, 116, 139, 0.22)",
           evOtherLine: "rgba(43, 120, 197, 0.28)", evLightsLine: "rgba(61, 153, 100, 0.34)",
@@ -285,12 +293,12 @@
       ctx.fillStyle = th.bg;
       ctx.fillRect(0, 0, m.W, m.H);
 
-      var plotW = m.plotW, plotH = m.plotH;
+      var plotW = m.plotW, plotH = m.plotH, stageTop = m.stageTop, stageH = m.stageH;
       var xSpan = st.x1 - st.x0;
       var xScale = plotW / xSpan;
-      var yScale = plotH / (yMax - yMin);
+      var yScale = stageH / (yMax - yMin);
       var toX = function (xv) { return padL + (xv - st.x0) * xScale; };
-      var toY = function (yv) { return padT + plotH - (yv - yMin) * yScale; };
+      var toY = function (yv) { return stageTop + stageH - (yv - yMin) * yScale; };
 
       ctx.save();
       ctx.beginPath();
@@ -306,19 +314,19 @@
           if (wx1 < st.x0 || wx0 > st.x1) continue;
           var px0 = toX(wx0), px1 = toX(wx1), pw = Math.max(1, px1 - px0);
           ctx.fillStyle = th.wake;
-          ctx.fillRect(px0, padT, pw, plotH);
+          ctx.fillRect(px0, stageTop, pw, stageH);
           if (hatchPat) {
             ctx.fillStyle = hatchPat;
-            ctx.fillRect(px0, padT, pw, plotH);
+            ctx.fillRect(px0, stageTop, pw, stageH);
           }
           if (th.wakeEdge && pw >= 3) {
             ctx.strokeStyle = th.wakeEdge;
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(snapHalf(px0), padT);
-            ctx.lineTo(snapHalf(px0), padT + plotH);
-            ctx.moveTo(snapHalf(px0 + pw), padT);
-            ctx.lineTo(snapHalf(px0 + pw), padT + plotH);
+            ctx.moveTo(snapHalf(px0), stageTop);
+            ctx.lineTo(snapHalf(px0), stageTop + stageH);
+            ctx.moveTo(snapHalf(px0 + pw), stageTop);
+            ctx.lineTo(snapHalf(px0 + pw), stageTop + stageH);
             ctx.stroke();
           }
         }
@@ -334,6 +342,25 @@
       }
       ctx.stroke();
 
+      // Dedicated top +MA tick rail so full-night arousal clustering is visible at a glance
+      var maIdx = payload.maIdx || [];
+      if (maIdx.length) {
+        ctx.strokeStyle = th.ma;
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = "butt";
+        ctx.beginPath();
+        var maStart = lowerBound(maIdx, Math.floor(st.x0) - 2);
+        for (var mai = maStart; mai < maIdx.length; mai++) {
+          var maOrig = maIdx[mai], maEp1 = maOrig + 1;
+          if (maEp1 > st.x1 + 1) break;
+          if (maEp1 < st.x0 - 1) continue;
+          var mtx = snapHalf(toX(maEp1));
+          ctx.moveTo(mtx, padT + 1);
+          ctx.lineTo(mtx, padT + 8);
+        }
+        ctx.stroke();
+      }
+
       if (st.showEvents && payload.lEv.length) {
         ctx.lineWidth = 1.0;
         ctx.beginPath();
@@ -342,8 +369,8 @@
           var evL = payload.lEv[li], ex = evL[0];
           if (ex < st.x0 || ex > st.x1 || evL[1]) continue;
           var epx = toX(ex);
-          ctx.moveTo(epx, padT);
-          ctx.lineTo(epx, padT + plotH);
+          ctx.moveTo(epx, stageTop);
+          ctx.lineTo(epx, stageTop + stageH);
           hasOther = true;
         }
         if (hasOther) { ctx.strokeStyle = th.evOtherLine; ctx.stroke(); }
@@ -353,8 +380,8 @@
           var evL2 = payload.lEv[lj], ex2 = evL2[0];
           if (ex2 < st.x0 || ex2 > st.x1 || !evL2[1]) continue;
           var epx2 = toX(ex2);
-          ctx.moveTo(epx2, padT);
-          ctx.lineTo(epx2, padT + plotH);
+          ctx.moveTo(epx2, stageTop);
+          ctx.lineTo(epx2, stageTop + stageH);
           hasLights = true;
         }
         if (hasLights) { ctx.strokeStyle = th.evLightsLine; ctx.stroke(); }
@@ -473,6 +500,7 @@
           continue;
         }
         var vk = visKind[vi] || "norm";
+        if (vk === "ma_only" && !st.selSet.has(origIdx)) continue;
         var col = th.dots[vk] || th.dots.norm;
         var rad = st.selSet.has(origIdx) ? 5.0 : visR[vi];
         var grp = colGroups[col];
@@ -575,6 +603,31 @@
         ctx.stroke();
       }
 
+      // Stage-line +MA carets (upward triangles offset cleanly above dots & selection ring)
+      if (maIdx.length) {
+        var maCaretStart = lowerBound(maIdx, Math.floor(st.x0) - 2);
+        ctx.strokeStyle = th.artStroke;
+        ctx.fillStyle = th.ma;
+        ctx.lineWidth = 1.8;
+        ctx.lineJoin = "round";
+        for (var mci = maCaretStart; mci < maIdx.length; mci++) {
+          var mcOrig = maIdx[mci], mcEp1 = mcOrig + 1;
+          if (mcEp1 > st.x1 + 1) break;
+          if (mcEp1 < st.x0 - 1) continue;
+          var mx = toX(mcEp1), my = toY(sY[mcOrig]);
+          var isSelMa = st.selSet.has(mcOrig);
+          var baseY = my - (isSelMa ? 10.2 : 7.5);
+          if (baseY < stageTop + 5.5) baseY = stageTop + 5.5;
+          ctx.beginPath();
+          ctx.moveTo(mx, baseY - 5.0);
+          ctx.lineTo(mx + 3.5, baseY);
+          ctx.lineTo(mx - 3.5, baseY);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.fill();
+        }
+      }
+
       // Dynamically decluttered Epoch # labels in Auto mode (cached haloed sprites)
       if (!payload.isManual && st.showLabels && payload.lblIdx.length) {
         var lIdx = payload.lblIdx, lEd = payload.lblEd;
@@ -602,7 +655,7 @@
 
       // Top-border Event Marker diamonds
       if (st.showEvents && payload.mEv.length) {
-        var evTopY = Math.max(padT + 6, toY(4.25));
+        var evTopY = Math.max(stageTop + 4, toY(4.35));
         for (var mi = 0; mi < payload.mEv.length; mi++) {
           var mev = payload.mEv[mi], mxv = mev[0];
           if (mxv < st.x0 - 1 || mxv > st.x1 + 1) continue;
@@ -724,7 +777,7 @@
         return { kind: null, idx: -1 };
       }
       if (st.showEvents && payload.mEv.length) {
-        var evTopY = Math.max(padT + 6, yToPx(4.25, m));
+        var evTopY = Math.max(m.stageTop + 4, yToPx(4.35, m));
         if (Math.abs(cy - evTopY) <= 12) {
           var bestEv = -1, bestEvD = 12;
           for (var mi = 0; mi < payload.mEv.length; mi++) {
@@ -984,6 +1037,7 @@
       payload.s2StageY = derived.s2StageY || null;
       payload.s2DiffMask = derived.s2DiffMask || null;
       payload.artIdx = derived.artIdx;
+      payload.maIdx = derived.maIdx || [];
       payload.visIdx = derived.visIdx;
       payload.visKind = derived.visKind;
       payload.visR = derived.visR;
@@ -1002,11 +1056,11 @@
       if (payload.isManual) {
         payload.yTicks = [-0.65, 0, 1, 2, 3, 4];
         payload.yLabels = ["Unscored", derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", "W"];
-        yMin = -0.95; yMax = 4.35;
+        yMin = -0.95; yMax = 4.50;
       } else {
         payload.yTicks = [0, 1, 2, 3, 4];
         payload.yLabels = [derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", "W (100%)"];
-        yMin = -0.45; yMax = 4.35;
+        yMin = -0.45; yMax = 4.50;
       }
     }
 

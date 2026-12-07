@@ -42,10 +42,13 @@
     var wrapEl = document.getElementById("onera_wave_wrap");
     var b1 = document.getElementById("onera_cols_1");
     var b2 = document.getElementById("onera_cols_2");
+    var guide75Btn = document.getElementById("onera_guide75_btn");
+    var rulerBtn = document.getElementById("onera_ruler_btn");
     var w30 = document.getElementById("onera_win_30");
     var w60 = document.getElementById("onera_win_60");
     var w90 = document.getElementById("onera_win_90");
     var ampSel = document.getElementById("onera_amp_scale");
+    var ampAutoOpt = ampSel ? ampSel.querySelector('option[value="0"]') : null;
     var addSel = document.getElementById("onera_add_ch_select");
     var titleEl = document.getElementById("onera_wave_title");
 
@@ -111,7 +114,10 @@
       panStartViewSec: 0,
       panPlotW: 600,
       panLastEp: 0,
-      removeIdx: -1
+      removeIdx: -1,
+      show75Guide: false,
+      rulerMode: false,
+      ruler: null
     };
 
     var snapAnimId = null, drawRafId = null, wheelSnapTimer = null, trackBoxes = [];
@@ -387,7 +393,7 @@
           _mode: "dark",
           bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
           border: "#1f2228", dragBorder: "#6a8eb3",
-          zero: "#16181d", delta: "#1f2228",
+          zero: "#16181d", delta: "rgba(56, 178, 166, 0.44)",
           grid5s: "#16181d", epBound: "rgba(180,192,208,0.42)",
           epBoundOverlay: "rgba(180,192,208,0.26)",
           hlBg: "rgba(106,142,179,0.04)", dragBg: "rgba(106,142,179,0.14)",
@@ -397,15 +403,23 @@
           grip: "#5c626d", gripHot: "#d4d8de", dropBar: "#6a8eb3",
           evLights: "rgba(85,143,110,0.88)", evLightsBg: "#000000",
           evOther: "rgba(106,142,179,0.90)", evOtherBg: "#000000",
+          rulerFill: "rgba(106, 142, 179, 0.16)",
+          rulerLine: "rgba(130, 168, 206, 0.90)",
+          rulerVLine: "rgba(130, 168, 206, 0.65)",
+          rulerBadgeBg: "rgba(0, 0, 0, 0.96)",
+          rulerBadgeBorder: "#2b4259",
+          rulerBadgeFg: "#d4d8de",
+          rulerBadgeSub: "#89b4de",
+          rulerBadgeShadow: "rgba(0, 0, 0, 0.65)",
           traces: { eeg: "#79a0c8", eog: "#64b0a4", emg: "#c47d85", ecg: "#789eb8", resp: "#63ab8c", misc: "#8c94a0" }
         };
       } else if (mode === "night") {
         cachedWaveTheme = {
           _mode: "night",
-          bg: "#12151a", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
-          border: "#303846", dragBorder: "#6ea4de",
-          zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(148, 168, 196, 0.30)",
-          grid5s: "rgba(148, 168, 196, 0.10)", epBound: "rgba(163, 176, 194, 0.36)",
+          bg: "#0f1520", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
+          border: "#2e3c54", dragBorder: "#6ea4de",
+          zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(56, 178, 166, 0.48)",
+          grid5s: "rgba(140, 174, 218, 0.11)", epBound: "rgba(163, 176, 194, 0.36)",
           epBoundOverlay: null,
           hlBg: "rgba(110, 164, 222, 0.06)", dragBg: "rgba(110, 164, 222, 0.16)",
           epHi: "#6ea4de", epMuted: "rgba(117, 131, 152, 0.85)",
@@ -414,6 +428,14 @@
           grip: "#758398", gripHot: "#e8edf5", dropBar: "#6ea4de",
           evLights: "rgba(104, 176, 140, 0.92)", evLightsBg: "rgba(27, 51, 41, 0.88)",
           evOther: "rgba(110, 164, 222, 0.92)", evOtherBg: "rgba(30, 49, 72, 0.88)",
+          rulerFill: "rgba(110, 164, 222, 0.16)",
+          rulerLine: "rgba(125, 179, 235, 0.92)",
+          rulerVLine: "rgba(125, 179, 235, 0.66)",
+          rulerBadgeBg: "rgba(21, 28, 41, 0.95)",
+          rulerBadgeBorder: "#3c628d",
+          rulerBadgeFg: "#e8edf5",
+          rulerBadgeSub: "#9ec7f0",
+          rulerBadgeShadow: "rgba(0, 0, 0, 0.42)",
           traces: { eeg: "#93b4db", eog: "#78c2ad", emg: "#d9828c", ecg: "#94a3b8", resp: "#78c2ad", misc: "#94a3b8" }
         };
       } else {
@@ -421,7 +443,7 @@
           _mode: "light",
           bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
           border: "#c5ccd6", dragBorder: "#4a6f94",
-          zero: "rgba(140,148,160,0.40)", delta: "rgba(94,103,117,0.48)",
+          zero: "rgba(140,148,160,0.40)", delta: "rgba(15, 118, 110, 0.50)",
           grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(44,52,64,0.38)",
           epBoundOverlay: null,
           hlBg: "rgba(74,111,148,0.045)", dragBg: "rgba(74,111,148,0.10)",
@@ -431,6 +453,14 @@
           grip: "#9aa0aa", gripHot: "#2c3440", dropBar: "#4a6f94",
           evLights: "rgba(61, 153, 100, 0.90)", evLightsBg: "rgba(220, 240, 228, 0.92)",
           evOther: "rgba(43, 120, 197, 0.90)", evOtherBg: "rgba(220, 235, 250, 0.92)",
+          rulerFill: "rgba(43, 120, 197, 0.13)",
+          rulerLine: "rgba(35, 100, 168, 0.88)",
+          rulerVLine: "rgba(35, 100, 168, 0.62)",
+          rulerBadgeBg: "rgba(255, 255, 255, 0.96)",
+          rulerBadgeBorder: "#8db7e3",
+          rulerBadgeFg: "#1b4673",
+          rulerBadgeSub: "#475569",
+          rulerBadgeShadow: "rgba(15, 23, 42, 0.14)",
           traces: { eeg: "#335075", eog: "#2b7a62", emg: "#a8424b", ecg: "#4b5563", resp: "#2b7a62", misc: "#4b5563" }
         };
       }
@@ -470,8 +500,88 @@
         chs: st.chs.slice(),
         cols: st.cols,
         winSec: st.winSec,
-        ampScale: st.ampScale
+        ampScale: st.ampScale,
+        show75Guide: Boolean(st.show75Guide)
       };
+    }
+
+    function getChannelAutoYlim(chObj, activeEp, k0, k1) {
+      if (!chObj) return 100;
+      var ent = epochCache.get(epochCacheKey(chObj.name, activeEp));
+      if (ent && isFinite(ent.ylim) && ent.ylim > 0) return Number(ent.ylim);
+      for (var ep = k0; ep <= k1; ep++) {
+        if (ep === activeEp) continue;
+        ent = epochCache.get(epochCacheKey(chObj.name, ep));
+        if (ent && isFinite(ent.ylim) && ent.ylim > 0) return Number(ent.ylim);
+      }
+      return (isFinite(chObj.ylim) && chObj.ylim > 0) ? Number(chObj.ylim) : 100;
+    }
+
+    function getActiveAutoEegYlim() {
+      if (!sessionMeta || !st.chs || !st.chs.length) return null;
+      var nEp = sessionMeta.nEp || 1;
+      var activeEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
+      var vs = winAnim ? winAnim.curVs : st.viewStartSec;
+      var ws = winAnim ? winAnim.curWin : st.winSec;
+      var ve = vs + ws;
+      var k0 = Math.max(0, Math.floor(vs / 30.0));
+      var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
+      var eegVals = [], eogVals = [];
+      for (var i = 0; i < st.chs.length; i++) {
+        var c = st.chs[i];
+        if (!c) continue;
+        if (c.type === "eeg") eegVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
+        else if (c.type === "eog") eogVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
+      }
+      var vals = eegVals.length ? eegVals : eogVals;
+      if (!vals.length) return null;
+      vals.sort(function (a, b) { return a - b; });
+      var mid = Math.floor(vals.length / 2);
+      return (vals.length % 2 === 1) ? vals[mid] : 0.5 * (vals[mid - 1] + vals[mid]);
+    }
+
+    function formatAutoAmpLabel(yl) {
+      if (yl === null || !isFinite(yl) || yl <= 0) return "Amp: Auto";
+      return "Auto (\u00b1" + Math.max(1, Math.round(yl)) + " \u00b5V)";
+    }
+
+    function getFixedAmpPresets() {
+      var vals = [];
+      if (ampSel && ampSel.options && ampSel.options.length) {
+        for (var i = 0; i < ampSel.options.length; i++) {
+          var n = parseInt(ampSel.options[i].value, 10);
+          if (!isNaN(n) && n > 0 && vals.indexOf(n) < 0) vals.push(n);
+        }
+      }
+      if (!vals.length) return [35, 50, 75, 100, 150, 200];
+      vals.sort(function (a, b) { return a - b; });
+      return vals;
+    }
+
+    function resolveAmpStepTarget(curScale, delta, presets, autoRefYlim) {
+      var dir = delta < 0 ? -1 : 1;
+      var tol = 0.10;
+      if (curScale > 0) {
+        var curIdx = presets.indexOf(curScale);
+        if (curIdx >= 0) {
+          return presets[Math.max(0, Math.min(presets.length - 1, curIdx + dir))];
+        }
+      }
+      var anchor = (curScale > 0)
+        ? curScale
+        : ((autoRefYlim !== null && isFinite(autoRefYlim) && autoRefYlim > 0) ? autoRefYlim : 100);
+      if (dir > 0) {
+        var thresholdUp = anchor * (1 + tol);
+        for (var i = 0; i < presets.length; i++) {
+          if (presets[i] > thresholdUp) return presets[i];
+        }
+        return presets[presets.length - 1];
+      }
+      var thresholdDown = anchor * (1 - tol);
+      for (var j = presets.length - 1; j >= 0; j--) {
+        if (presets[j] < thresholdDown) return presets[j];
+      }
+      return presets[0];
     }
 
     function syncHeaderUI() {
@@ -484,10 +594,22 @@
       }
       if (b1) b1.classList.toggle("is-active", st.cols === 1);
       if (b2) b2.classList.toggle("is-active", st.cols === 2);
+      if (guide75Btn) {
+        guide75Btn.classList.toggle("is-active", Boolean(st.show75Guide));
+        guide75Btn.setAttribute("aria-pressed", st.show75Guide ? "true" : "false");
+      }
+      if (rulerBtn) {
+        rulerBtn.classList.toggle("is-active", Boolean(st.rulerMode));
+        rulerBtn.setAttribute("aria-pressed", st.rulerMode ? "true" : "false");
+      }
       if (w30) w30.classList.toggle("is-active", st.winSec === 30);
       if (w60) w60.classList.toggle("is-active", st.winSec === 60);
       if (w90) w90.classList.toggle("is-active", st.winSec === 90);
       if (ampSel) {
+        if (ampAutoOpt) {
+          var nextAutoLabel = formatAutoAmpLabel(getActiveAutoEegYlim());
+          if (ampAutoOpt.textContent !== nextAutoLabel) ampAutoOpt.textContent = nextAutoLabel;
+        }
         var ampVal = String(st.ampScale || 0);
         if (ampSel.value !== ampVal) ampSel.value = ampVal;
       }
@@ -1069,6 +1191,246 @@
       ctx.restore();
     }
 
+    function getEffectiveYlim(chObj) {
+      var isAmpScaled = (chObj.type === "eeg" || chObj.type === "eog");
+      return (isAmpScaled && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
+    }
+
+    function computeRulerPtp(chObj, tMin, tMax) {
+      if (!sessionMeta || !chObj || tMax <= tMin) return { valid: false, min: 0, max: 0, ptp: 0 };
+      var nEp = sessionMeta.nEp || 1;
+      var ep0 = Math.max(0, Math.floor(tMin / 30.0));
+      var ep1 = Math.min(nEp - 1, Math.floor(Math.max(tMin, tMax - 1e-6) / 30.0));
+      var mn = Infinity, mx = -Infinity, found = false;
+
+      for (var ep = ep0; ep <= ep1; ep++) {
+        var ent = epochCache.get(epochCacheKey(chObj.name, ep));
+        if (!ent || !ent.i16 || ent.i16.length < 2) continue;
+        var arr = ent.i16;
+        var epStart = ep * 30.0;
+        var loc0 = Math.max(0.0, tMin - epStart);
+        var loc1 = Math.min(30.0, tMax - epStart);
+        if (loc1 <= loc0) continue;
+        var scale = Number(ent.encodeMax || chObj.encodeMax || chObj.ylim || 100) / 32767.0;
+
+        if (ent.isMinMax) {
+          var nPairs = Math.floor(arr.length / 2);
+          if (nPairs <= 0) continue;
+          var p0 = Math.max(0, Math.min(nPairs - 1, Math.floor((loc0 / 30.0) * nPairs)));
+          var p1 = Math.max(p0, Math.min(nPairs - 1, Math.ceil((loc1 / 30.0) * nPairs) - 1));
+          for (var pIdx = p0; pIdx <= p1; pIdx++) {
+            var loV = arr[pIdx * 2] * scale;
+            var hiV = arr[pIdx * 2 + 1] * scale;
+            if (loV < mn) mn = loV;
+            if (hiV > mx) mx = hiV;
+            found = true;
+          }
+        } else {
+          var denom = Math.max(1, arr.length - 1);
+          var i0 = Math.max(0, Math.min(arr.length - 1, Math.floor((loc0 / 30.0) * denom)));
+          var i1 = Math.max(i0, Math.min(arr.length - 1, Math.ceil((loc1 / 30.0) * denom)));
+          for (var i = i0; i <= i1; i++) {
+            var val = arr[i] * scale;
+            if (val < mn) mn = val;
+            if (val > mx) mx = val;
+            found = true;
+          }
+        }
+      }
+
+      if (!found || !isFinite(mn) || !isFinite(mx)) return { valid: false, min: 0, max: 0, ptp: 0 };
+      return { valid: true, min: mn, max: mx, ptp: Math.max(0, mx - mn) };
+    }
+
+    function fmtRulerAmp(val, isMicroVolt) {
+      var a = Math.abs(val);
+      if (isMicroVolt) {
+        return (a >= 100 ? a.toFixed(0) : a.toFixed(1)) + " \u00b5V";
+      }
+      if (a >= 100) return a.toFixed(0);
+      if (a >= 10) return a.toFixed(1);
+      if (a >= 1) return a.toFixed(2);
+      if (a === 0) return "0";
+      return a.toPrecision(2);
+    }
+
+    function fillRoundRect(c, x, y, w, h, r) {
+      var rad = Math.min(r, w * 0.5, h * 0.5);
+      c.beginPath();
+      c.moveTo(x + rad, y);
+      c.lineTo(x + w - rad, y);
+      c.quadraticCurveTo(x + w, y, x + w, y + rad);
+      c.lineTo(x + w, y + h - rad);
+      c.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      c.lineTo(x + rad, y + h);
+      c.quadraticCurveTo(x, y + h, x, y + h - rad);
+      c.lineTo(x, y + rad);
+      c.quadraticCurveTo(x, y, x + rad, y);
+      c.closePath();
+    }
+
+    function drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol) {
+      var r = st.ruler;
+      if (!r || winAnim || colAnim || jumpAnim || !trackBoxes.length) return;
+      var chIdx = -1;
+      for (var ci = 0; ci < st.chs.length; ci++) {
+        if (st.chs[ci].name === r.chName) { chIdx = ci; break; }
+      }
+      if (chIdx < 0 || chIdx >= trackBoxes.length) return;
+      var tb = trackBoxes[chIdx];
+      var chObj = st.chs[chIdx];
+      var ve = vs + ws;
+      var tMin = Math.min(r.t0, r.t1);
+      var tMax = Math.max(r.t0, r.t1);
+      if (tMax < vs || tMin > ve) return;
+
+      var visT0 = Math.max(vs, tMin);
+      var visT1 = Math.min(ve, tMax);
+      var x0 = tb.plot.x + ((visT0 - vs) / ws) * tb.plot.w;
+      var x1 = tb.plot.x + ((visT1 - vs) / ws) * tb.plot.w;
+      var spanW = Math.max(0, x1 - x0);
+
+      var dt = Math.max(0, tMax - tMin);
+      var hasVert = r.dragPxY >= 6;
+      var yl = getEffectiveYlim(chObj);
+      var yMid = tb.yTop + tb.chH * 0.5;
+      var halfH = tb.chH * 0.5;
+      var y0 = Math.max(tb.yTop + 1, Math.min(tb.yBot - 1, yMid - (r.v0 / Math.max(1e-12, yl)) * halfH));
+      var y1 = Math.max(tb.yTop + 1, Math.min(tb.yBot - 1, yMid - (r.v1 / Math.max(1e-12, yl)) * halfH));
+
+      ctx.save();
+
+      if (spanW > 0.5) {
+        ctx.fillStyle = wt.rulerFill;
+        ctx.fillRect(x0, tb.yTop + 0.5, spanW, Math.max(1, tb.chH - 1));
+      }
+
+      ctx.strokeStyle = wt.rulerLine;
+      ctx.lineWidth = 1.3;
+      if (tMin >= vs - 1e-4 && tMin <= ve + 1e-4) {
+        var hx0 = snapHalf(x0);
+        ctx.beginPath(); ctx.moveTo(hx0, tb.yTop); ctx.lineTo(hx0, tb.yBot); ctx.stroke();
+      }
+      if (tMax >= vs - 1e-4 && tMax <= ve + 1e-4 && spanW >= 1.5) {
+        var hx1 = snapHalf(x1);
+        ctx.beginPath(); ctx.moveTo(hx1, tb.yTop); ctx.lineTo(hx1, tb.yBot); ctx.stroke();
+      }
+
+      if (hasVert) {
+        var hSpanMin = Math.max(18, spanW);
+        var hCx = (x0 + x1) * 0.5;
+        var hLeft = Math.max(tb.plot.x + 1, Math.min(tb.plot.x + tb.plot.w - hSpanMin - 1, hCx - hSpanMin * 0.5));
+        var hRight = hLeft + hSpanMin;
+        if (spanW >= 18) {
+          hLeft = x0;
+          hRight = x1;
+        }
+        ctx.save();
+        ctx.strokeStyle = wt.rulerVLine;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 3]);
+        var sy0 = snapHalf(y0), sy1 = snapHalf(y1);
+        ctx.beginPath();
+        ctx.moveTo(hLeft, sy0); ctx.lineTo(hRight, sy0);
+        ctx.moveTo(hLeft, sy1); ctx.lineTo(hRight, sy1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (dt < 0.01) {
+          var vx = snapHalf(hCx);
+          ctx.beginPath(); ctx.moveTo(vx, sy0); ctx.lineTo(vx, sy1); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      var isMicroVolt = (chObj.type === "eeg" || chObj.type === "eog" || chObj.type === "emg" || chObj.type === "ecg");
+      var dtStr = dt.toFixed(2) + " s";
+      if (dt > 0.005 && dt < 2.0) {
+        var freq = 1.0 / dt;
+        dtStr += " \u00b7 " + (freq >= 100 ? freq.toFixed(0) : freq.toFixed(1)) + " Hz";
+      }
+      var segs = [dtStr];
+      if (dt >= 0.005) {
+        var ptpRes = computeRulerPtp(chObj, tMin, tMax);
+        if (ptpRes.valid) {
+          segs.push("PTP " + fmtRulerAmp(ptpRes.ptp, isMicroVolt));
+        }
+      }
+      if (hasVert) {
+        segs.push("\u0394V " + fmtRulerAmp(Math.abs(r.v1 - r.v0), isMicroVolt));
+      }
+
+      ctx.font = "700 10px sans-serif";
+      var sepTxt = " \u00b7 ";
+      var sepW = ctx.measureText(sepTxt).width;
+      var textW = 0;
+      var segWidths = [];
+      for (var si = 0; si < segs.length; si++) {
+        var sw = ctx.measureText(segs[si]).width;
+        segWidths.push(sw);
+        textW += sw + (si > 0 ? sepW : 0);
+      }
+      var padX = 6;
+      var badgeW = Math.ceil(textW + padX * 2);
+      var badgeH = 16;
+
+      var minBx = (badgeW <= tb.plot.w - 4) ? (tb.plot.x + 2) : 2;
+      var maxBx = (badgeW <= tb.plot.w - 4) ? (tb.plot.x + tb.plot.w - badgeW - 2) : Math.max(2, W - badgeW - 2);
+      var prefBx = (x0 + x1) * 0.5 - badgeW * 0.5;
+      var bx = Math.max(minBx, Math.min(maxBx, prefBx));
+
+      // Anchor badge outside the measured row above its top border (in the header strip for row 0).
+      var by = tb.rowIdx === 0 ? Math.max(1, tb.yTop - badgeH - 2) : Math.max(1, tb.yTop - badgeH - 3);
+      by = Math.max(1, Math.min(H - badgeH - 1, by));
+
+      if (tb.rowIdx === 0 && epLabelBoxesByCol && epLabelBoxesByCol[tb.colIdx]) {
+        var chips = epLabelBoxesByCol[tb.colIdx];
+        for (var eci = 0; eci < chips.length; eci++) {
+          var chip = chips[eci];
+          if (bx < chip.x1 + 4 && bx + badgeW > chip.x0 - 4) {
+            var rightCand = chip.x1 + 6;
+            var leftCand = chip.x0 - badgeW - 6;
+            if (rightCand <= maxBx) {
+              bx = rightCand;
+            } else if (leftCand >= minBx) {
+              bx = leftCand;
+            }
+          }
+        }
+      }
+      bx = Math.max(2, Math.min(Math.max(2, W - badgeW - 2), bx));
+
+      ctx.save();
+      ctx.shadowColor = wt.rulerBadgeShadow;
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 1;
+      fillRoundRect(ctx, bx, by, badgeW, badgeH, 4);
+      ctx.fillStyle = wt.rulerBadgeBg;
+      ctx.fill();
+      ctx.restore();
+
+      fillRoundRect(ctx, bx, by, badgeW, badgeH, 4);
+      ctx.strokeStyle = wt.rulerBadgeBorder;
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      var curX = bx + padX;
+      var midY = by + badgeH * 0.5 + 0.5;
+      for (var sj = 0; sj < segs.length; sj++) {
+        if (sj > 0) {
+          ctx.fillStyle = wt.rulerBadgeSub;
+          ctx.fillText(sepTxt, curX, midY);
+          curX += sepW;
+        }
+        ctx.fillStyle = wt.rulerBadgeFg;
+        ctx.fillText(segs[sj], curX, midY);
+        curX += segWidths[sj];
+      }
+
+      ctx.restore();
+    }
+
     function drawCanvas() {
       if (!cv || !ctx || !sessionMeta) return false;
       var curChs = st.chs, nCh = curChs ? curChs.length : 0;
@@ -1076,7 +1438,7 @@
       var wt = getWaveTheme();
       var cols = (nCh > 1 && st.cols === 2) ? 2 : 1;
       var nRows = cols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
-      var padT = hasAnyEvents ? 26 : 13, padB = 18;
+      var padT = hasAnyEvents ? 28 : 19, padB = 18;
       var isFS, gapY, W, H, dpr, tw, th;
       if (winAnim && winAnim.W > 0 && winAnim.H > 0) {
         isFS = Boolean(winAnim.isFS);
@@ -1204,10 +1566,10 @@
         var yMidSnap = snapHalf(yMid);
         ctx.strokeStyle = wt.zero; ctx.lineWidth = 0.8;
         ctx.beginPath(); ctx.moveTo(xPlot, yMidSnap); ctx.lineTo(xPlot + plotW, yMidSnap); ctx.stroke();
-        if (c.type === "eeg" && yl > 37.5) {
+        if (st.show75Guide && c.type === "eeg" && yl > 37.5) {
           var dy37 = (37.5 / yl) * (chH / 2);
           var yD1 = snapHalf(yMid - dy37), yD2 = snapHalf(yMid + dy37);
-          ctx.strokeStyle = wt.delta; ctx.lineWidth = 0.85; ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = wt.delta; ctx.lineWidth = 0.95; ctx.setLineDash([4, 4]);
           ctx.beginPath(); ctx.moveTo(xPlot, yD1); ctx.lineTo(xPlot + plotW, yD1);
           ctx.moveTo(xPlot, yD2); ctx.lineTo(xPlot + plotW, yD2); ctx.stroke(); ctx.setLineDash([]);
         }
@@ -1378,7 +1740,9 @@
         if (evA.absSec >= vs && evA.absSec <= ve) visEvs.push(evA);
       }
 
+      var epLabelBoxesByCol = [];
       for (var colI = 0; colI < cols; colI++) {
+        epLabelBoxesByCol[colI] = [];
         var rowsInCol = cols === 2 ? (colI === 0 ? Math.ceil(nCh / 2) : Math.floor(nCh / 2)) : nRows;
         if (rowsInCol <= 0) continue;
         var yColBot = padT + rowsInCol * chH + (rowsInCol - 1) * gapY;
@@ -1404,7 +1768,7 @@
         }
 
         ctx.font = "700 9px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "top";
-        var epY = hasAnyEvents ? 14 : 1;
+        var epY = hasAnyEvents ? 15 : 4;
         var lastEpRx = -1e9;
         for (var ek2 = k0; ek2 <= k1; ek2++) {
           var exStart = Math.max(vs, ek2 * 30.0), exEnd = Math.min(ve, (ek2 + 1) * 30.0);
@@ -1415,6 +1779,7 @@
           if (pxBadge >= lastEpRx + 6 && pxBadge + twEp + 4 <= pxEpEnd && pxBadge + twEp + 4 < cPlot + plotW) {
             ctx.fillStyle = (ek2 === st.hlEp) ? wt.epHi : wt.epMuted;
             ctx.fillText(epStr, pxBadge, epY);
+            epLabelBoxesByCol[colI].push({ x0: pxBadge, x1: pxBadge + twEp });
             lastEpRx = pxBadge + twEp;
           }
         }
@@ -1458,6 +1823,7 @@
           }
         }
       }
+      drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol);
       if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
       return true;
     }
@@ -1502,11 +1868,12 @@
       return best;
     }
 
-    function updateHover(px, py) {
+    function updateHover(px, py, altKey) {
       var h = hitTestPoint(px, py);
       var nr = (h.zone === "remove") ? h.idx : -1, ng = (h.zone === "grip") ? h.idx : -1;
       if (cv) {
-        cv.style.cursor = (h.zone === "remove") ? "pointer" : ((h.zone === "grip") ? "grab" : ((h.zone === "plot") ? "ew-resize" : "default"));
+        var isRulerCur = (h.zone === "plot") && (st.rulerMode || Boolean(altKey));
+        cv.style.cursor = (h.zone === "remove") ? "pointer" : ((h.zone === "grip") ? "grab" : (isRulerCur ? "crosshair" : ((h.zone === "plot") ? "ew-resize" : "default")));
       }
       if (nr !== st.hoverRemove || ng !== st.hoverGrip) {
         st.hoverRemove = nr; st.hoverGrip = ng;
@@ -1515,6 +1882,7 @@
     }
 
     function commitPan(finalView) {
+      st.ruler = null;
       var cep = computeCenterEp(finalView);
       st.viewStartSec = finalView;
       st.hlEp = cep;
@@ -1580,6 +1948,7 @@
         if (!isHoriz && !isShiftWheel) return;
         e.preventDefault();
         stopSnapAnim();
+        st.ruler = null;
         var plotW = (trackBoxes[0] && trackBoxes[0].plot.w) || Math.max(120, (cv.clientWidth || 600) - 64);
         var rawDelta = isHoriz ? dx : dy;
         if (e.deltaMode === 1) rawDelta *= 16;
@@ -1603,16 +1972,52 @@
         if (!sessionMeta || e.button !== 0) return;
         var wasSnapping = stopSnapAnim();
         var p = getRelXY(e), h = hitTestPoint(p.x, p.y);
-        if (!h.zone) { if (wasSnapping) scheduleDraw(); return; }
+        if (!h.zone) {
+          if (st.ruler) { st.ruler = null; scheduleDraw(); }
+          else if (wasSnapping) scheduleDraw();
+          return;
+        }
         e.preventDefault();
         cancelPrebake();
         try { cv.setPointerCapture(e.pointerId); } catch (err) {}
-        if (h.zone === "remove") { st.dragMode = "remove"; st.removeIdx = h.idx; return; }
+        if (h.zone === "remove") { st.ruler = null; st.dragMode = "remove"; st.removeIdx = h.idx; return; }
         if (h.zone === "grip") {
+          st.ruler = null;
           st.dragMode = "reorder"; st.dragChIdx = h.idx; st.dropSlot = h.idx;
           cv.style.cursor = "grabbing"; scheduleDraw(); return;
         }
         if (h.zone === "plot") {
+          if (st.rulerMode || e.altKey) {
+            var tbR = trackBoxes[h.idx];
+            var chR = st.chs[h.idx];
+            if (tbR && chR) {
+              var totSec = sessionMeta.totalSec || 30;
+              var pxClamped = Math.max(tbR.plot.x, Math.min(tbR.plot.x + tbR.plot.w, p.x));
+              var pyClamped = Math.max(tbR.yTop, Math.min(tbR.yBot, p.y));
+              var tInit = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
+              var ylInit = getEffectiveYlim(chR);
+              var yMidInit = tbR.yTop + tbR.chH * 0.5;
+              var vInit = ((yMidInit - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylInit;
+              st.dragMode = "ruler";
+              st.ruler = {
+                chIdx: h.idx,
+                chName: chR.name,
+                t0: tInit,
+                t1: tInit,
+                v0: vInit,
+                v1: vInit,
+                startPxX: pxClamped,
+                startPxY: pyClamped,
+                dragPxX: 0,
+                dragPxY: 0,
+                active: true
+              };
+              cv.style.cursor = "crosshair";
+              scheduleDraw();
+              return;
+            }
+          }
+          if (st.ruler) { st.ruler = null; scheduleDraw(); }
           st.dragMode = "pan"; st.panStartClientX = e.clientX; st.panStartViewSec = st.viewStartSec;
           st.panPlotW = Math.max(40, h.plotW || 600); st.panLastEp = st.hlEp;
           lastPanDir = 0;
@@ -1623,7 +2028,24 @@
       cv.addEventListener("pointermove", function (e) {
         if (!sessionMeta) return;
         var p = getRelXY(e);
-        if (!st.dragMode) { updateHover(p.x, p.y); return; }
+        if (!st.dragMode) { updateHover(p.x, p.y, e.altKey); return; }
+        if (st.dragMode === "ruler" && st.ruler) {
+          var tbR = trackBoxes[st.ruler.chIdx];
+          var chR = st.chs[st.ruler.chIdx];
+          if (tbR && chR) {
+            var totSec = sessionMeta.totalSec || 30;
+            var pxClamped = Math.max(tbR.plot.x, Math.min(tbR.plot.x + tbR.plot.w, p.x));
+            var pyClamped = Math.max(tbR.yTop, Math.min(tbR.yBot, p.y));
+            st.ruler.t1 = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
+            var ylCur = getEffectiveYlim(chR);
+            var yMidCur = tbR.yTop + tbR.chH * 0.5;
+            st.ruler.v1 = ((yMidCur - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylCur;
+            st.ruler.dragPxX = Math.max(st.ruler.dragPxX, Math.abs(pxClamped - st.ruler.startPxX));
+            st.ruler.dragPxY = Math.max(st.ruler.dragPxY, Math.abs(pyClamped - st.ruler.startPxY));
+            scheduleDraw();
+          }
+          return;
+        }
         if (st.dragMode === "reorder") {
           var slot = computeDropSlot(p.x, p.y);
           if (slot !== st.dropSlot) { st.dropSlot = slot; scheduleDraw(); }
@@ -1652,6 +2074,18 @@
         var mode = st.dragMode; st.dragMode = null;
         var p = getRelXY(e);
 
+        if (mode === "ruler") {
+          if (st.ruler) {
+            st.ruler.active = false;
+            if (st.ruler.dragPxX < 3 && st.ruler.dragPxY < 3) {
+              st.ruler = null;
+            }
+          }
+          updateHover(p.x, p.y, e.altKey);
+          scheduleDraw();
+          return;
+        }
+
         if (mode === "remove") {
           var h = hitTestPoint(p.x, p.y);
           if (h.zone === "remove" && h.idx === st.removeIdx && st.chs.length > 1) {
@@ -1660,7 +2094,7 @@
             scheduleDraw();
             if (opts && opts.onChannelsChanged) opts.onChannelsChanged(st.chs.map(function (x) { return x.name; }));
           }
-          st.removeIdx = -1; updateHover(p.x, p.y); return;
+          st.removeIdx = -1; updateHover(p.x, p.y, e.altKey); return;
         }
 
         if (mode === "reorder") {
@@ -1677,12 +2111,12 @@
               if (opts && opts.onChannelsChanged) opts.onChannelsChanged(st.chs.map(function (x) { return x.name; }));
             } else { scheduleDraw(); }
           } else { scheduleDraw(); }
-          updateHover(p.x, p.y); return;
+          updateHover(p.x, p.y, e.altKey); return;
         }
 
         if (mode === "pan") {
           var curVs = st.viewStartSec, moved = Math.abs(curVs - st.panStartViewSec);
-          updateHover(p.x, p.y);
+          updateHover(p.x, p.y, e.altKey);
           if (moved <= 0.02) { scheduleDraw(); return; }
           snapOrCommitPan(curVs);
         }
@@ -1695,10 +2129,17 @@
           st.hoverRemove = -1; st.hoverGrip = -1; scheduleDraw();
         }
       });
+      document.addEventListener("pointerdown", function (e) {
+        if (!st.ruler || st.ruler.active) return;
+        if (e.target === cv || (rulerBtn && rulerBtn.contains(e.target))) return;
+        st.ruler = null;
+        scheduleDraw();
+      });
     }
 
     function switchCols(newCols) {
       if (!sessionMeta || st.cols === newCols) return;
+      st.ruler = null;
       var curChs = st.chs, nCh = curChs ? curChs.length : 0;
       if (nCh <= 1 || !cv || !ctx || !trackBoxes.length || !lastLayout) {
         st.cols = newCols;
@@ -1734,7 +2175,7 @@
       var isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
       var nRowsTo = newCols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
       var trackHTo = newCols === 2 ? (nRowsTo <= 4 ? 92 : Math.max(68, Math.floor(420 / nRowsTo))) : (nRowsTo <= 6 ? 70 : Math.max(56, Math.floor(420 / nRowsTo)));
-      var padT = hasAnyEvents ? 26 : 13, padB = 18, gapY = isFS ? 2 : 3;
+      var padT = hasAnyEvents ? 28 : 19, padB = 18, gapY = isFS ? 2 : 3;
       var targetHTo = Math.max(220, nRowsTo * trackHTo + Math.max(0, nRowsTo - 1) * gapY + padT + padB);
       var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
       var toH = (isFS && availFS > 60) ? availFS : targetHTo;
@@ -1844,10 +2285,10 @@
           var yMidSnapD = snapHalf(yMidD);
           tctx.strokeStyle = wt.zero; tctx.lineWidth = 0.8;
           tctx.beginPath(); tctx.moveTo(xPlotD, yMidSnapD); tctx.lineTo(xPlotD + plotWD, yMidSnapD); tctx.stroke();
-          if (chD.type === "eeg" && ylD > 37.5) {
+          if (st.show75Guide && chD.type === "eeg" && ylD > 37.5) {
             var dy37D = (37.5 / ylD) * (tbD.chH / 2);
             var yD1 = snapHalf(yMidD - dy37D), yD2 = snapHalf(yMidD + dy37D);
-            tctx.strokeStyle = wt.delta; tctx.lineWidth = 0.85; tctx.setLineDash([4, 4]);
+            tctx.strokeStyle = wt.delta; tctx.lineWidth = 0.95; tctx.setLineDash([4, 4]);
             tctx.beginPath(); tctx.moveTo(xPlotD, yD1); tctx.lineTo(xPlotD + plotWD, yD1);
             tctx.moveTo(xPlotD, yD2); tctx.lineTo(xPlotD + plotWD, yD2); tctx.stroke(); tctx.setLineDash([]);
           }
@@ -1972,9 +2413,26 @@
 
     if (b1) b1.onclick = function () { switchCols(1); };
     if (b2) b2.onclick = function () { switchCols(2); };
+    if (guide75Btn) {
+      guide75Btn.onclick = function () {
+        st.show75Guide = !st.show75Guide;
+        saveSessionView();
+        syncHeaderUI();
+        scheduleDraw();
+      };
+    }
+    if (rulerBtn) {
+      rulerBtn.onclick = function () {
+        st.rulerMode = !st.rulerMode;
+        if (!st.rulerMode) st.ruler = null;
+        syncHeaderUI();
+        scheduleDraw();
+      };
+    }
 
     function switchWin(nw) {
       if (!sessionMeta || st.winSec === nw) return;
+      st.ruler = null;
       stopSnapAnim();
       cancelAmpRebake();
       var oldWin = st.winSec, oldVs = st.viewStartSec, ep = st.hlEp;
@@ -2134,6 +2592,7 @@
           st.cols = saved.cols === 2 ? 2 : 1;
           st.winSec = (saved.winSec === 60 || saved.winSec === 90) ? saved.winSec : 30;
           st.ampScale = Number(saved.ampScale || 0);
+          if (saved.show75Guide !== undefined) st.show75Guide = Boolean(saved.show75Guide);
         } else {
           var chList = [];
           var dChs = sessionData.display_chs || [];
@@ -2148,7 +2607,7 @@
         }
         st.hlEp = Math.max(0, Math.min(sessionMeta.nEp - 1, activeEp || 0));
         st.viewStartSec = alignedViewSec(st.hlEp, st.winSec);
-        st.dragMode = null; st.hoverRemove = -1; st.hoverGrip = -1;
+        st.dragMode = null; st.hoverRemove = -1; st.hoverGrip = -1; st.ruler = null;
         saveSessionView();
         refreshCanvasMetrics();
         drawCanvas();
@@ -2164,6 +2623,9 @@
         st.hlEp = ep;
         var targetVs = alignedViewSec(ep, st.winSec);
         var distSec = Math.abs(targetVs - fromVs);
+        if (ep !== prevEp || distSec >= 0.05) {
+          st.ruler = null;
+        }
         var wantAnim = Boolean(jumpOpts && jumpOpts.animate);
         var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
         var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + st.winSec - 1e-4) / 30.0));
@@ -2290,19 +2752,9 @@
       },
 
       stepAmpScale: function (delta) {
-        if (!sessionMeta) return;
-        var vals = [];
-        if (ampSel && ampSel.options && ampSel.options.length) {
-          for (var i = 0; i < ampSel.options.length; i++) {
-            var n = parseInt(ampSel.options[i].value, 10);
-            if (!isNaN(n)) vals.push(n);
-          }
-        }
-        if (!vals.length) vals = [0, 35, 50, 75, 100, 150, 200];
-        var curIdx = vals.indexOf(Number(st.ampScale || 0));
-        if (curIdx < 0) curIdx = 0;
-        var nextIdx = Math.max(0, Math.min(vals.length - 1, curIdx + (delta < 0 ? -1 : 1)));
-        var nv = vals[nextIdx];
+        if (!sessionMeta || !delta) return;
+        var presets = getFixedAmpPresets();
+        var nv = resolveAmpStepTarget(Number(st.ampScale || 0), delta, presets, getActiveAutoEegYlim());
         if (nv !== st.ampScale) {
           triggerAmpScaleChange(nv);
         }
@@ -2317,6 +2769,17 @@
       resizeAndDraw: function () {
         refreshCanvasMetrics();
         scheduleDraw();
+      },
+
+      hasRuler: function () {
+        return Boolean(st.ruler);
+      },
+
+      clearRuler: function () {
+        if (st.ruler) {
+          st.ruler = null;
+          scheduleDraw();
+        }
       }
     };
   }

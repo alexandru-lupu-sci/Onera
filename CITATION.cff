@@ -10,14 +10,13 @@ authors:
 abstract: >-
   Onera is an interactive desktop and browser suite for sleep EEG and
   polysomnography (PSG) scoring and pre-awakening analysis, launched from a
-  unified Onera Hub. It combines three complementary tools: Onera SleepScorer
+  unified Onera Hub. It combines two complementary tools: Onera SleepScorer
   for automated multi-electrode YASA sleep staging, manual scoring, two-scorer
   consensus comparison, interactive hypnogram and waveform review, and
   multi-format export (.Markers, .txt, BIDS events, MNE annotations, CSV, and
-  .vmrk); Onera Pre-Awakening for whole-night sleep architecture metrics and
+  .vmrk); and Onera Pre-Awakening for whole-night sleep architecture metrics and
   pre-awakening EEG filtering, artifact rejection, Welch PSD bandpower, scalp
-  topographies, STFT spectrograms, and master CSV/XLSX export; and EEG Data
-  Generator for synthetic BrainVision PSG/EEG dataset creation.
+  topographies, STFT spectrograms, and master CSV/XLSX export.
 keywords:
   - sleep
   - EEG

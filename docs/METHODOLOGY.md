@@ -1,6 +1,6 @@
 # Onera — Technical & Methodological Reference
 
-This document provides the complete signal-processing, scoring consensus, event-handling, artifact-rejection, spectral-analysis, UI interaction, and file-format specifications implemented in **Onera** (`Onera_SleepScorer.py`, `Onera_PreAwakening.py`, and `generate_demo_data.py`, all launched from `Onera_Hub.py`). For a high-level overview and setup instructions, see [`README.md`](../README.md).
+This document provides the complete signal-processing, scoring consensus, event-handling, artifact-rejection, spectral-analysis, UI interaction, and file-format specifications implemented in **Onera** (`Onera_SleepScorer.py` and `Onera_PreAwakening.py`, both launched from `Onera_Hub.py`). For a high-level overview and setup instructions, see [`README.md`](../README.md).
 
 ---
 
@@ -21,7 +21,6 @@ This document provides the complete signal-processing, scoring consensus, event-
   - [2.4 Welch Spectral Power (PSD) & Frequency Band Presets](#24-welch-spectral-power-psd--frequency-band-presets)
   - [2.5 Scalp Topographies & Split-Screen Event Comparison](#25-scalp-topographies--split-screen-event-comparison)
   - [2.6 Power-Domain STFT Spectrograms & Master Export](#26-power-domain-stft-spectrograms--master-export)
-- [Part 3 — EEG Data Generator (`generate_demo_data.py`)](#part-3--eeg-data-generator-generate_demo_datapy)
 
 ---
 
@@ -244,22 +243,3 @@ When $\ge 3$ EEG channels possess valid 3D `standard_1020` coordinates (read dir
 
 - **Power-Domain Time-Frequency Spectrogram:** Computes `scipy.signal.spectrogram(..., window='hamming', scaling='density')` (default `4 s` window, configurable `1–30 s`, **`87.5%` temporal overlap**) across selected EEG channels in $\mu\text{V}$ (parallelized across threads via `ThreadPoolExecutor` when multiple channels are selected), averages across channels in the **linear power domain** ($\mu\text{V}^2/\text{Hz}$) to prevent phase cancellation across electrodes, converts to decibels via $10\log_{10}(\max(S_{xx}, 10^{-12}))$, and clips visual contrast at the **5th–95th percentiles**, marking rejected artifact epochs along the top border and pre-filtered event triggers vertically.
 - **Master Batch `.csv` Export:** Iterates across all detected awakenings using shared `extract_epoch_metrics`, `evaluate_artifact_masks`, and `compute_welch_psd_mt` (zero `mne.Epochs` copies) and merges macro-stage metadata (keyed by `Recording` and `Awakening`) with per-channel clean Welch bandpower tables into a single `.csv` download.
-
----
-
-## Part 3 — EEG Data Generator (`generate_demo_data.py`)
-
-`generate_demo_data.py` synthesizes self-contained 12-channel BrainVision polysomnography fixtures (`F3`, `F4`, `C3`, `C4`, `P3`, `P4`, `O1`, `O2`, `EOG1`, `EMG1`, `M1`, `M2` at `200 Hz` default) using only `numpy`, `scipy`, and the Python standard library so anyone can test both Onera pipelines locally without committing binary EEG files to Git.
-
-- **Stage-Specific Spectral & Waveform Synthesis (`synthesize_psg`):** Combines an FFT-derived $1/f^{1.4}$ pink background with 4th-order zero-phase Butterworth band-limited carriers across slow delta ($0.5\text{–}2\text{ Hz}$), fast delta ($2\text{–}4\text{ Hz}$), theta ($4\text{–}7.5\text{ Hz}$), alpha ($8.5\text{–}11.5\text{ Hz}$), sigma ($12\text{–}14.8\text{ Hz}$), beta ($16\text{–}28\text{ Hz}$), high-frequency EMG ($20\text{–}75\text{ Hz}$), and EOG ocular components:
-  - **Wake (`W`):** Posterior alpha + beta oscillations, periodic Gaussian eye blinks (`120 µV` on `EOG1`), and elevated tonic chin `EMG1`.
-  - **N1:** Mixed theta/low-delta EEG with attenuated alpha and slow rolling eye movements (`0.25–0.7 Hz`).
-  - **N2:** Moderate delta/theta with Gaussian-enveloped $12\text{–}14.8\text{ Hz}$ sleep spindles and biphasic K-complexes.
-  - **N3:** Frontal-dominant high-amplitude slow-wave delta activity.
-  - **REM:** Low-voltage theta EEG, phasic conjugate rapid eye movements (`1.2 Hz`), and muscle atonia (`EMG1`).
-- **10–20 Spatial Gradients & Signal Realism:**
-  - Scales slow/fast delta higher frontally (`1.25×` at `F3`/`F4`), sigma spindles centrally (`1.15×` at `C3`/`C4`), and alpha occipitally (`1.38×`/`1.35×` at `O1`/`O2`) so 2D scalp topomaps display realistic anterior–posterior topography.
-  - Injects `50 Hz` line noise (`12 µV` EEG) and slow common-mode drift (`0.35 Hz` / `0.12 Hz`) shared across EEG and mastoids (`M1`, `M2`), regional post-stimulus theta/alpha modulation for Split-Screen Pre- vs. Post-Stimulus contrast, and three isolated pre-awakening artifacts (high-amplitude `F3/F4` excursion, `C3` electrode pop step, and `EMG1` jaw-clench burst).
-- **BrainVision `INT_16` Export & CLI (`--out`, `--sfreq`, `--recordings`, `--seed`):** Writes multiplexed little-endian `<i2` `.eeg` files (`0.1 µV` resolution) alongside UTF-8 `.vhdr`/`.vmrk` files and BrainVision Analyzer `.Markers` CSVs:
-  1. `Demo01_Baseline_Night.*`: 60-minute (`120` epochs) flat recording with `LightsOff`, 3 awakenings (`Start_DreamReport`/`Stop_DreamReport` following N3, N2, and REM periods), music triggers, and `+MA` micro-arousals.
-  2. `sub-02/ses-01/sub-02_ses-01_task-sleep_eeg.*` + `_Scored.Markers`: 30-minute (`60` epochs) nested BIDS recording whose `.Markers` timeline is cropped at `LightsOff` (`+120 s`), testing nested folder discovery, suffix pairing, and cropped-marker offset synchronization.

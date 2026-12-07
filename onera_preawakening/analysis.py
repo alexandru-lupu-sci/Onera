@@ -1498,11 +1498,11 @@ def classify_sleep_channels(ch_names: list[str], ref_chs: list[str] | None = Non
         ch_up = ch.upper()
         if ch in ref_set or ch_up in {"M1", "M2", "A1", "A2"}:
             ch_types[ch] = "misc"
-        elif any(k in ch_up for k in ("EOG", "LOC", "ROC", "HEOG", "VEOG")):
-            ch_types[ch] = "eog"
-        elif any(k in ch_up for k in ("EMG", "CHIN", "SUBMENT")):
+        elif any(k in ch_up for k in ("EMG", "CHIN", "SUBMENT", "MENTALIS")):
             ch_types[ch] = "emg"
-        elif any(k in ch_up for k in ("ECG", "EKG", "HEART")):
+        elif any(k in ch_up for k in ("EOG", "LOC", "ROC", "HEOG", "VEOG")) or re.match(r"^E[12](?:$|[-_\s])", ch_up):
+            ch_types[ch] = "eog"
+        elif any(k in ch_up for k in ("ECG", "EKG", "HEART", "PULSE")):
             ch_types[ch] = "ecg"
         elif any(k in ch_up for k in ("RESP", "FLOW", "THOR", "ABDO", "SNORE", "SPO2", "PLETH", "POS", "SCR", "EDA", "GSR")):
             ch_types[ch] = "misc"
@@ -1973,12 +1973,28 @@ def compute_stft_spectrogram(
     })
 
 
+def classify_eeg_region(ch_name: str) -> str:
+    """Map standard 10-20 EEG channel names to broad scalp regions."""
+    c = str(ch_name or "").strip().upper()
+    if re.match(r"^(FP|AF|F)\d*Z?$", c):
+        return "Frontal"
+    if re.match(r"^(FC|C|CP)\d*Z?$", c):
+        return "Central"
+    if re.match(r"^(FT|T|TP)\d*$", c):
+        return "Temporal"
+    if re.match(r"^(P|PO)\d*Z?$", c):
+        return "Parietal"
+    if re.match(r"^O\d*Z?$", c):
+        return "Occipital"
+    return "Other"
+
+
 def parse_participant_and_night(recording_key: str, label: str = "") -> tuple[str, str]:
     """Derive (Participant, Night / Condition) cleanly from BIDS paths or filename tokens."""
     combined = f"{recording_key}/{label}".replace("\\", "/")
-    sub_m = re.search(r"\bsub-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
-    ses_m = re.search(r"\bses-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
-    task_m = re.search(r"\btask-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    sub_m = re.search(r"(?:^|[/\\_\-\s])sub-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    ses_m = re.search(r"(?:^|[/\\_\-\s])ses-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
+    task_m = re.search(r"(?:^|[/\\_\-\s])task-([A-Za-z0-9]+)", combined, flags=re.IGNORECASE)
     if sub_m:
         participant = f"sub-{sub_m.group(1)}"
         parts: list[str] = []
@@ -2011,7 +2027,11 @@ def _xl_col_name(idx: int) -> str:
     return name
 
 
-def _build_worksheet_xml(df: pd.DataFrame, highlight_flagged: bool = False) -> str:
+def _build_worksheet_xml(
+    df: pd.DataFrame,
+    highlight_flagged: bool = False,
+    tab_selected: bool = True,
+) -> str:
     """Serialize a DataFrame into an OOXML worksheet XML string."""
     cols = [str(c) for c in df.columns]
     n_rows = len(df)
@@ -2082,7 +2102,8 @@ def _build_worksheet_xml(df: pd.DataFrame, highlight_flagged: bool = False) -> s
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f'<dimension ref="{dim_ref}"/>'
-        '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+        '<sheetViews><sheetView '
+        f'{"tabSelected=\"1\" " if tab_selected else ""}workbookViewId="0">'
         '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
         '</sheetView></sheetViews>'
         '<sheetFormatPr defaultRowHeight="15"/>'
@@ -2134,7 +2155,10 @@ def build_multisheet_xlsx_bytes(
         wb_rels_xml.append(
             f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{part_rel}"/>'
         )
-        sheet_xml_files.append((f"xl/{part_rel}", _build_worksheet_xml(s_df, highlight_flagged=highlight_flagged)))
+        sheet_xml_files.append((
+            f"xl/{part_rel}",
+            _build_worksheet_xml(s_df, highlight_flagged=highlight_flagged, tab_selected=(idx == 1)),
+        ))
 
     styles_rid = len(clean_sheets) + 1
     wb_rels_xml.append(
@@ -2193,6 +2217,7 @@ def build_multisheet_xlsx_bytes(
         '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
         '<xf numFmtId="0" fontId="2" fillId="3" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>'
         '</cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
         '</styleSheet>'
     )
 
@@ -3305,17 +3330,18 @@ def compute_micro_architecture(
     sp_fmax: float = 15.0,
     rec_label: str = "",
     segment_idx: int | None = None,
-) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Detect spindles and slow oscillations via YASA inside clean pre-awakening epochs."""
+    ma_summary: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame]:
+    """Detect spindles, slow oscillations, SO-spindle phase coupling, and +MA density inside clean epochs."""
     if selected_segment is None or clean_ep_mask is None or len(clean_ep_mask) == 0:
         return {
             "status": "empty",
             "message": "No clean epochs available for spindle & slow-oscillation detection.",
-        }, pd.DataFrame()
+        }, pd.DataFrame(), pd.DataFrame()
 
     eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
     if len(eeg_picks) == 0:
-        return {"status": "empty", "message": "No EEG channels available."}, pd.DataFrame()
+        return {"status": "empty", "message": "No EEG channels available."}, pd.DataFrame(), pd.DataFrame()
 
     sf = float(selected_segment.info["sfreq"])
     n_times = int(selected_segment.n_times)
@@ -3336,7 +3362,7 @@ def compute_micro_architecture(
         return {
             "status": "empty",
             "message": "Clean EEG duration is too short (< 3 s) for spindle/SO detection.",
-        }, pd.DataFrame()
+        }, pd.DataFrame(), pd.DataFrame()
 
     eeg_names = [selected_segment.ch_names[p] for p in eeg_picks]
     data_uv = selected_segment.get_data(picks=eeg_picks) * 1e6
@@ -3430,6 +3456,20 @@ def compute_micro_architecture(
             })
 
     micro_df = pd.DataFrame(rows)
+    from .extended_analysis import compute_so_spindle_coupling, extract_window_ma_summary
+
+    eff_ma = ma_summary if ma_summary is not None else extract_window_ma_summary(win_stages, win_markers, total_dur_min)
+    coupling_payload, coupling_df = compute_so_spindle_coupling(
+        data_uv=data_uv,
+        sf=sf,
+        ch_names=eeg_names,
+        sp_df=sp_df,
+        sw_df=sw_df,
+        ma_summary=eff_ma,
+        rec_label=rec_label,
+        segment_idx=segment_idx,
+    )
+
     def _safe_mean(series_name: str, ndigits: int = 2) -> float | None:
         if micro_df.empty or series_name not in micro_df.columns:
             return None
@@ -3458,12 +3498,13 @@ def compute_micro_architecture(
         "summary": summary,
         "spindle_events": spindle_events,
         "sw_events": sw_events,
+        "coupling": coupling_payload,
         "stages": win_stages,
         "markers": win_markers,
         "rejected_intervals": [[round(float(a), 5), round(float(b), 5)] for a, b in rejected_intervals],
         "table": df_to_records(micro_df),
     })
-    return payload, micro_df
+    return payload, micro_df, coupling_df
 
 
 _CANONICAL_LR_PAIRS: list[tuple[str, str]] = [
@@ -3631,20 +3672,37 @@ def compute_asymmetry_gradients(
         ap_items.append(ap_dict)
         rows.append(row_ap)
 
+    from .extended_analysis import compute_posterior_hot_zone
+
+    hot_zone = compute_posterior_hot_zone(clean_psd_bundle, use_median=use_median)
+    if hot_zone.get("status") == "ok":
+        rows.append({
+            "Recording": rec_label or "",
+            "Awakening": awake_num,
+            "Category": "Posterior Hot Zone",
+            "Region_or_Pair": "Posterior Hot Zone (1–4 vs 20–45 Hz)",
+            "Channels": "+".join(hot_zone.get("channels") or []),
+            "Posterior_SWA_1_4_uV2": hot_zone.get("post_swa_uv2"),
+            "Posterior_HF_20_45_uV2": hot_zone.get("post_hf_uv2"),
+            "Posterior_HotZone_Index": hot_zone.get("hot_zone_index"),
+        })
+
     asym_df = pd.DataFrame(rows)
     if not asym_df.empty:
         for bn in band_labels:
             if f"{bn}_Ratio" not in asym_df.columns:
                 asym_df[f"{bn}_Ratio"] = None
 
+    has_ok = bool(pair_items or ap_items or hot_zone.get("status") == "ok")
     payload = sanitize_json_value({
-        "status": "ok" if (pair_items or ap_items) else "empty",
-        "message": "" if (pair_items or ap_items) else "No homologous left/right pairs or frontal/posterior channels found.",
+        "status": "ok" if has_ok else "empty",
+        "message": "" if has_ok else "No homologous left/right pairs or frontal/posterior channels found.",
         "awakening_num": awake_num,
         "recording_label": rec_label or "",
         "bands": band_labels,
         "pairs": pair_items,
         "ap_gradients": ap_items,
+        "hot_zone": hot_zone,
         "table": df_to_records(asym_df),
     })
     return payload, asym_df

@@ -29,7 +29,16 @@ warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
 SUPPORTED_EEG_EXTS = (".vhdr", ".edf", ".bdf", ".fif", ".set", ".gdf")
 SCORING_FILE_EXTS = (".markers", ".vmrk", ".tsv", ".csv", ".txt")
 STAGE_ORDER = ["W", "N1", "N2", "N3", "REM"]
-AASM_STAGE_MAP = {"S4": "N3", "UNS": "?"}
+AASM_STAGE_MAP = {
+    "W": "W",
+    "N1": "N1",
+    "N2": "N2",
+    "N3": "N3",
+    "S4": "N3",
+    "REM": "REM",
+    "ART": "ART",
+    "UNS": "?",
+}
 RK_STAGE_MAP = {
     "W": "W",
     "N1": "S1",
@@ -79,6 +88,7 @@ _STAGE_ALIASES = {
     "MT": "ART",
     "MOVEMENT": "ART",
     "MOVEMENT TIME": "ART",
+    "8": "ART",
     "?": "UNS",
     "UNS": "UNS",
     "UNSCORED": "UNS",
@@ -86,6 +96,45 @@ _STAGE_ALIASES = {
     "NAN": "UNS",
     "": "UNS",
 }
+
+
+def map_stage_for_export(raw_stage: object, use_rk: bool) -> str:
+    """Normalize a stage label and map it strictly into AASM or R&K export notation."""
+    s = re.sub(r"\s*\+\s*MA\s*$", "", str(raw_stage or "").strip(), flags=re.IGNORECASE).strip()
+    canon = _STAGE_ALIASES.get(s.upper(), "UNS")
+    if use_rk:
+        return RK_STAGE_MAP.get(canon, "?")
+    return AASM_STAGE_MAP.get(canon, "?")
+
+
+def map_stage_to_int(raw_stage: object, use_rk: bool) -> int:
+    """Map a stage label to its numeric export integer code under AASM or R&K notation."""
+    s = re.sub(r"\s*\+\s*MA\s*$", "", str(raw_stage or "").strip(), flags=re.IGNORECASE).strip()
+    canon = _STAGE_ALIASES.get(s.upper(), "UNS")
+    if canon == "W":
+        return 0
+    if canon == "N1":
+        return 1
+    if canon == "N2":
+        return 2
+    if canon == "N3":
+        return 3
+    if canon == "S4":
+        return 4 if use_rk else 3
+    if canon == "REM":
+        return 5
+    if canon == "ART":
+        return 8 if use_rk else 0
+    return 0
+
+
+def _sanitize_export_status(status: object, use_rk: bool) -> str:
+    """Clean tabular status text and prevent S4/MT token leakage under AASM notation."""
+    cleaned = str(status or "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    if not use_rk and cleaned:
+        cleaned = re.sub(r"\bS4\b", "N3", cleaned)
+        cleaned = re.sub(r"\bMT\b", "ART", cleaned)
+    return cleaned
 
 
 def get_recording_stem(filepath: str | Path) -> str:
@@ -1691,8 +1740,8 @@ def build_scored_epochs_df(
             hover_texts[idx] = hv
 
     df["Final_Stage"] = final_stages
-    df["Final_Stage_AASM"] = [AASM_STAGE_MAP.get(s, s) for s in final_stages]
-    df["Final_Stage_RK"] = [RK_STAGE_MAP.get(s, s) for s in final_stages]
+    df["Final_Stage_AASM"] = [map_stage_for_export(s, use_rk=False) for s in final_stages]
+    df["Final_Stage_RK"] = [map_stage_for_export(s, use_rk=True) for s in final_stages]
     df["Is_Manual_Edit"] = is_manual
     df["Has_MA"] = [(i in session_ma) for i in range(n_ep)]
     df["Status"] = status_labels
@@ -1828,24 +1877,9 @@ def build_export_content(
     vmrk_df: pd.DataFrame = scored_bundle["committed_vmrk"]  # type: ignore[assignment]
     interval_ms = 1000.0 / fs_out
     has_ma_list = scored_df["Has_MA"].tolist() if "Has_MA" in scored_df.columns else [False] * len(scored_df)
-    stage_col = "Final_Stage_RK" if use_rk else "Final_Stage_AASM"
-    txt_code_map = {
-        "W": 0,
-        "WAKE": 0,
-        "N1": 1,
-        "S1": 1,
-        "N2": 2,
-        "S2": 2,
-        "N3": 3,
-        "S3": 3,
-        "S4": 4 if use_rk else 3,
-        "REM": 5,
-        "R": 5,
-        "ART": 0,
-        "MT": 0,
-        "UNS": 0,
-        "?": 0,
-    }
+    raw_finals = scored_df["Final_Stage"].tolist()
+    export_stages = [map_stage_for_export(s, use_rk) for s in raw_finals]
+    export_ints = [map_stage_to_int(s, use_rk) for s in raw_finals]
 
     def _iter_orig_events() -> list[tuple[str, str, int, int, str]]:
         if not include_events or vmrk_df.empty:
@@ -1872,8 +1906,8 @@ def build_export_content(
 
     if fmt_key == "txt":
         all_lines = [
-            f"{txt_code_map.get(str(st).strip().upper(), 0)}\t{1 if bool(ma) else 0}"
-            for st, ma in zip(scored_df["Final_Stage"].tolist(), has_ma_list)
+            f"{st_int}\t{1 if bool(ma) else 0}"
+            for st_int, ma in zip(export_ints, has_ma_list)
         ]
         export_text = "\n".join(all_lines) + "\n"
         n_rows = len(all_lines)
@@ -1881,15 +1915,15 @@ def build_export_content(
         bids_rows: list[tuple[float, int, str]] = []
         for _, vdesc, vpos, vlen, _ in _iter_orig_events():
             ons = max(0.0, (float(vpos) - 1.0) / fs_out)
-            dur = max(0.0, float(vlen) / fs_out)
-            clean_d = vdesc.replace("\t", " ").replace("\n", " ")
+            dur = 0.0 if vlen <= 1 else max(0.0, float(vlen) / fs_out)
+            clean_d = vdesc.replace("\t", " ").replace("\r", " ").replace("\n", " ")
             bids_rows.append((ons, 0, f"{ons:.3f}\t{dur:.3f}\t{clean_d}\tn/a\tn/a\tEvent"))
         confs = scored_df["Confidence_Pct"].tolist()
         stats = scored_df["Status"].tolist()
         for s_pos, s_len, s_lbl, s_ma, cf, st_lbl in zip(
             scored_df["Position_Sample"].tolist(),
             scored_df["Length_Samples"].tolist(),
-            scored_df[stage_col].tolist(),
+            export_stages,
             has_ma_list,
             confs,
             stats,
@@ -1897,9 +1931,9 @@ def build_export_content(
             ons = max(0.0, (float(s_pos) - 1.0) / fs_out)
             dur = float(s_len) / fs_out
             cf_str = f"{float(cf):.1f}" if pd.notna(cf) and np.isfinite(float(cf)) else "n/a"
-            st_clean = str(st_lbl).replace("\t", " ").replace("\n", " ").strip()
+            st_clean = _sanitize_export_status(st_lbl, use_rk)
             ma_int = 1 if bool(s_ma) else 0
-            bids_rows.append((ons, 1, f"{ons:.3f}\t{dur:.3f}\t{str(s_lbl).strip()}\t{ma_int}\t{cf_str}\t{st_clean}"))
+            bids_rows.append((ons, 1, f"{ons:.3f}\t{dur:.3f}\t{s_lbl}\t{ma_int}\t{cf_str}\t{st_clean}"))
         bids_rows.sort(key=lambda x: (x[0], x[1]))
         all_lines = ["onset\tduration\ttrial_type\tmicro_arousal\tconfidence\tstatus"] + [r[2] for r in bids_rows]
         export_text = "\n".join(all_lines) + "\n"
@@ -1913,12 +1947,12 @@ def build_export_content(
         for s_pos, s_len, s_lbl, s_ma in zip(
             scored_df["Position_Sample"].tolist(),
             scored_df["Length_Samples"].tolist(),
-            scored_df[stage_col].tolist(),
+            export_stages,
             has_ma_list,
         ):
             ons = max(0.0, (float(s_pos) - 1.0) / fs_out)
             dur = float(s_len) / fs_out
-            lbl_out = f"{str(s_lbl).strip()}+MA" if bool(s_ma) else str(s_lbl).strip()
+            lbl_out = f"{s_lbl}+MA" if bool(s_ma) else s_lbl
             ann_tuples.append((ons, 1, dur, lbl_out))
         ann_tuples.sort(key=lambda x: (x[0], x[1]))
         orig_time = scored_bundle.get("committed_meas_date")
@@ -1930,7 +1964,7 @@ def build_export_content(
             description=[t[3] for t in ann_tuples],
             orig_time=orig_time,  # type: ignore[arg-type]
         )
-        export_text = ann_obj.to_data_frame().to_csv(index=False)
+        export_text = ann_obj.to_data_frame().to_csv(index=False, lineterminator="\n")
         all_lines = export_text.splitlines()
         n_rows = len(ann_tuples)
     elif fmt_key == "rich_csv":
@@ -1938,14 +1972,14 @@ def build_export_content(
             "Epoch": scored_df["Epoch_Num"].tolist(),
             "Time_Start": scored_df["Time_Start"].tolist(),
             "Time_End": scored_df["Time_End"].tolist(),
-            "Stage": [str(s).strip() for s in scored_df[stage_col].tolist()],
-            "Stage_Int": [txt_code_map.get(str(s).strip().upper(), 0) for s in scored_df["Final_Stage"].tolist()],
+            "Stage": export_stages,
+            "Stage_Int": export_ints,
             "Has_MA": [bool(m) for m in has_ma_list],
             "Confidence_Pct": scored_df["Confidence_Pct"].tolist(),
             "Agreement_Pct": scored_df["Agreement_Pct"].tolist(),
-            "Status": scored_df["Status"].tolist(),
+            "Status": [_sanitize_export_status(s, use_rk) for s in scored_df["Status"].tolist()],
         })
-        export_text = rich_df.to_csv(index=False)
+        export_text = rich_df.to_csv(index=False, lineterminator="\n")
         all_lines = export_text.splitlines()
         n_rows = len(rich_df)
     elif fmt_key == "vmrk":
@@ -1987,11 +2021,11 @@ def build_export_content(
         for s_pos, s_len, s_lbl, s_ma in zip(
             scored_df["Position_Sample"].tolist(),
             scored_df["Length_Samples"].tolist(),
-            scored_df[stage_col].tolist(),
+            export_stages,
             has_ma_list,
         ):
             ip = int(s_pos)
-            lbl_out = (f"{str(s_lbl).strip()}+MA" if bool(s_ma) else str(s_lbl).strip()).replace(",", r"\1")
+            lbl_out = (f"{s_lbl}+MA" if bool(s_ma) else s_lbl).replace(",", r"\1")
             records.append((ip, 2, f"Sleep Stage,{lbl_out},{ip},{int(s_len)},0"))
         records.sort(key=lambda x: (x[0], x[1]))
         fs_disp = int(round(fs_out)) if abs(fs_out - round(fs_out)) < 1e-6 else fs_out
@@ -1999,7 +2033,7 @@ def build_export_content(
         if data_ref.lower().endswith(".vhdr"):
             data_ref = f"{data_ref[:-5]}.eeg"
         header_lines = [
-            "Brain Vision Data Exchange Marker File, Version 1.0",
+            "Brain Vision Data Exchange Marker File Version 1.0",
             f"; Sampling rate: {fs_disp} Hz, SamplingInterval: {interval_ms:g} ms",
             "",
             "[Common Infos]",
@@ -2039,11 +2073,11 @@ def build_export_content(
         for s_pos, s_len, s_lbl, s_ma in zip(
             scored_df["Position_Sample"].tolist(),
             scored_df["Length_Samples"].tolist(),
-            scored_df[stage_col].tolist(),
+            export_stages,
             has_ma_list,
         ):
             ip = int(s_pos)
-            lbl_out = f"{str(s_lbl).strip()}+MA" if bool(s_ma) else str(s_lbl).strip()
+            lbl_out = f"{s_lbl}+MA" if bool(s_ma) else s_lbl
             records.append((ip, 2, f"Sleep Stage, {lbl_out}, {ip}, {int(s_len)}, All"))
 
         records.sort(key=lambda x: (x[0], x[1]))

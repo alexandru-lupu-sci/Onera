@@ -1,5 +1,5 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions','demo_data' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"

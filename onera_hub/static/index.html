@@ -24,7 +24,6 @@
           </div>
           <div class="app-subtitle">Sleep EEG Analysis Suite</div>
           <div class="app-byline">
-            Alexandru Lupu ·
             <a href="https://github.com/alexandru-lupu-sci/Onera" data-external="1" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
           </div>
         </div>
@@ -35,7 +34,7 @@
       </div>
     </header>
 
-    <!-- Three App Cards -->
+    <!-- App Cards Grid -->
     <main class="hub-apps-grid" id="apps_grid" aria-label="Onera Applications">
       <!-- SleepScorer -->
       <article class="onera-card app-card" data-app-id="scorer">
@@ -106,39 +105,6 @@
           <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="preawakening">Stop</button>
         </div>
       </article>
-
-      <!-- EEG Data Generator -->
-      <article class="onera-card app-card" data-app-id="demo">
-        <div class="app-card-head">
-          <div class="app-card-icon is-slate" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 8c2-3 4-3 6 0s4 3 6 0 4-3 6 0" />
-              <path d="M3 16c2-3 4-3 6 0s4 3 6 0 4-3 6 0" opacity="0.65" />
-            </svg>
-          </div>
-          <div class="app-card-meta">
-            <h2 class="app-card-title">EEG Data Generator</h2>
-            <span class="status-pill hidden" data-status-pill="demo">
-              <span class="status-dot" aria-hidden="true"></span>
-              <span data-status-text="demo"></span>
-            </span>
-          </div>
-        </div>
-        <div class="app-card-body">
-          <p class="app-card-lead">Generate synthetic sleep EEG datasets for testing and demos.</p>
-          <ul class="app-card-bullets">
-            <li>Interactive hypnogram &amp; event editor</li>
-            <li>Live multi-channel EEG &amp; PSD preview</li>
-            <li>Exports BrainVision (<code>.vhdr</code>) &amp; <code>.Markers</code></li>
-          </ul>
-        </div>
-        <div class="app-card-error hidden" data-error-box="demo"></div>
-        <div class="app-card-actions">
-          <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="demo">Open in App</button>
-          <button type="button" class="btn btn-launch-browser" data-launch-browser="demo">Open in Browser</button>
-          <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="demo">Stop</button>
-        </div>
-      </article>
     </main>
 
     <!-- Version & Updates Bar -->
@@ -199,23 +165,21 @@
       <div class="onera-modal-body">
         <div class="how-item">
           <div class="how-item-title">What Onera Hub does</div>
-          <p>Launches all three Onera sleep EEG tools from one place and keeps everything up to date locally on your computer.</p>
+          <p>It's the app that lets you launch the programs you need from this project.</p>
         </div>
         <div class="how-item">
           <div class="how-item-title">How to use it</div>
           <ol class="how-modes-list">
-            <li>Click <strong>Open in App</strong> (for a dedicated window) or <strong>Open in Browser</strong> on <strong>SleepScorer</strong>, <strong>Pre-Awakening</strong>, or <strong>EEG Data Generator</strong>.</li>
-            <li>Wait ~15–25 seconds on your very first launch while the analysis tools load; after that, switching windows is instant.</li>
-            <li>Run multiple tools at the same time—closing an app window stops only that tool.</li>
+            <li>Click <strong>Open in App</strong> for a dedicated window or <strong>Open in Browser</strong> to open the app in the browser, depending on what you prefer.</li>
             <li>When a new version is available, click <strong>Update Now</strong>—or open <strong>Switch Version</strong> to move to any release or revert offline—while keeping your recordings and saved work intact.</li>
           </ol>
         </div>
         <div class="how-tip">
-          <strong>Quick tip:</strong> Click <strong>Create Desktop Shortcut</strong> in the footer to place a single <em>Onera</em> shortcut on your Desktop.
+          <strong>Quick tip:</strong> Click <strong>Create Desktop Shortcut</strong> to create an <em>Onera</em> shortcut on your Desktop.
         </div>
       </div>
       <div class="how-support-footer">
-        Onera is free and open-source (BSD-3-Clause). Enjoying it? <a href="https://ko-fi.com/alexandrulupusci" data-external="1" target="_blank" rel="noopener">Support development on Ko-fi</a>.
+        Onera is free, open-source (BSD-3-Clause) and 100% local and private.
       </div>
     </div>
   </div>

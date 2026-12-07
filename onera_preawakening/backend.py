@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .apa_figures import render_apa_figure
 from .session import PreAwakeningManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -130,8 +131,19 @@ def _get_cached_update_check() -> dict[str, Any]:
         return dict(_update_cache)
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """Serve static assets with strict no-cache headers for WebView2 reliability."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
+
+
 app = FastAPI(title="Onera PreAwakening", version=APP_VERSION)
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = PreAwakeningManager()
 
@@ -254,6 +266,15 @@ class PreprocessRequest(BaseModel):
     notch_freq: float | None = 50.0
 
 
+class PreprocessConfigSyncRequest(BaseModel):
+    ref_channels: list[str] = []
+    bad_channels: list[str] = []
+    interp_channels: list[str] = []
+    l_freq: float | None = 0.3
+    h_freq: float | None = 45.0
+    notch_freq: float | None = 50.0
+
+
 class AwakeningSelectRequest(BaseModel):
     segment_idx: int = 0
     epoch_len: float = 4.0
@@ -292,6 +313,25 @@ class MicroRequest(BaseModel):
     sp_fmax: float = 15.0
 
 
+class RemComputeRequest(BaseModel):
+    eog_ch1: str = "AUTO"
+    eog_ch2: str = "AUTO"
+    min_amp_uv: float = 50.0
+    dur_min: float = 0.3
+    dur_max: float = 1.2
+    rem_only: bool = True
+
+
+class ComplexityRequest(BaseModel):
+    bin_sec: float = 60.0
+
+
+class PhysiologyRequest(BaseModel):
+    ecg_ch: str = "AUTO"
+    emg_ch: str = "AUTO"
+    resp_ch: str = "AUTO"
+
+
 class BatchStartRequest(BaseModel):
     groups: list[str] | None = None
 
@@ -318,6 +358,7 @@ class ExportCsvRequest(BaseModel):
     save_dir: str = "."
     filename: str = ""
     groups: list[str] | None = None
+    wide_scope: str = "summary"
 
 
 class StudyRunRequest(BaseModel):
@@ -331,6 +372,29 @@ class StudyDrilldownRequest(BaseModel):
     segment_idx: int | None = None
 
 
+class StudyCommitRequest(BaseModel):
+    ref_channels: list[str] | None = None
+    bad_channels: list[str] | None = None
+    interp_channels: list[str] | None = None
+    l_freq: float | None = None
+    h_freq: float | None = None
+    notch_freq: float | None = None
+    epoch_len: float | None = None
+    flat_uv: float | None = None
+    ptp_uv: float | None = None
+    step_uv_ms: float | None = None
+    emg_uv: float | None = None
+    rem_eog_ch1: str | None = None
+    rem_eog_ch2: str | None = None
+    rem_min_amp_uv: float | None = None
+    rem_dur_min: float | None = None
+    rem_dur_max: float | None = None
+    rem_only: bool | None = None
+    phys_ecg_ch: str | None = None
+    phys_emg_ch: str | None = None
+    phys_resp_ch: str | None = None
+
+
 class StudyResetRequest(BaseModel):
     recording_key: str | None = None
 
@@ -340,13 +404,51 @@ class StudyExportRequest(BaseModel):
     sheets: list[str] | None = None
     save_dir: str = "."
     filename: str = ""
+    wide_scope: str = "summary"
+
+
+class FigureExportRequest(BaseModel):
+    kind: str
+    fmt: str = "png"
+    include_title: bool = False
+    title: str = ""
+    filename: str = ""
+    data: dict[str, Any] = {}
+
+
+class WithinSubjectModuleRequest(BaseModel):
+    module: str
+    scope: str = "mean"
+    group_by: str = "event"
+    cond_a: str | None = None
+    cond_b: str | None = None
+    params: dict[str, Any] = {}
+
+
+class StudyGroupFigureRequest(BaseModel):
+    figure: str = "psd"
+    group_by: str = "event"
+    stage_filter: str = "all"
+    exclude_flagged: bool = True
+    error_bar: str = "sem"
+    cond_a: str | None = None
+    cond_b: str | None = None
+    params: dict[str, Any] = {}
+
+
+class StudyGroupStatsExportRequest(StudyGroupFigureRequest):
+    fmt: str = "csv"
 
 
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(
         STATIC_DIR / "index.html",
-        headers={"Cache-Control": "no-cache"},
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 
@@ -467,6 +569,14 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
     )
 
 
+@app.post("/api/preprocess/config")
+def sync_preprocess_config(req: PreprocessConfigSyncRequest) -> dict[str, Any]:
+    try:
+        return manager.sync_preprocess_config(req.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/preprocess/start")
 def start_preprocess(req: PreprocessRequest) -> dict[str, str]:
     try:
@@ -563,6 +673,49 @@ def compute_asymmetry() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/rem/compute")
+def compute_rem(req: RemComputeRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_rem(
+            eog_ch1=req.eog_ch1,
+            eog_ch2=req.eog_ch2,
+            min_amp_uv=req.min_amp_uv,
+            dur_min=req.dur_min,
+            dur_max=req.dur_max,
+            rem_only=req.rem_only,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/complexity/compute")
+def compute_complexity(req: ComplexityRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_complexity(bin_sec=req.bin_sec)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/connectivity/compute")
+def compute_connectivity() -> dict[str, Any]:
+    try:
+        return manager.compute_connectivity()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/physiology/compute")
+def compute_physiology(req: PhysiologyRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_physiology(
+            ecg_ch=req.ecg_ch,
+            emg_ch=req.emg_ch,
+            resp_ch=req.resp_ch,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/topomap/whole")
 def get_whole_topomap(theme: str = Query("light")) -> dict[str, Any]:
     try:
@@ -626,6 +779,7 @@ def export_download(req: ExportCsvRequest) -> Response:
             save_dir=None,
             filename=req.filename or None,
             groups=req.groups,
+            wide_scope=req.wide_scope,
         )
         assert isinstance(res, tuple)
         raw_bytes, fname, media_type = res
@@ -648,9 +802,33 @@ def export_save(req: ExportCsvRequest) -> dict[str, Any]:
             save_dir=req.save_dir,
             filename=req.filename or None,
             groups=req.groups,
+            wide_scope=req.wide_scope,
         )
         assert isinstance(res, dict)
         return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/figure/export")
+def export_apa_figure(req: FigureExportRequest) -> Response:
+    try:
+        raw_bytes, media_type = render_apa_figure(
+            kind=req.kind,
+            data=req.data,
+            fmt=req.fmt,
+            include_title=req.include_title,
+            title=req.title,
+        )
+        ext = ".svg" if media_type == "image/svg+xml" else ".png"
+        base = Path(str(req.filename or f"onera_{req.kind}{ext}").strip() or f"onera_{req.kind}{ext}").name
+        stem = Path(base).stem or f"onera_{req.kind}"
+        safe_name = f"{stem}{ext}".replace('"', "")
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -705,9 +883,10 @@ def enter_study_drilldown(req: StudyDrilldownRequest) -> dict[str, Any]:
 
 
 @app.post("/api/study/drilldown/commit")
-def commit_study_drilldown() -> dict[str, Any]:
+def commit_study_drilldown(req: StudyCommitRequest | None = Body(default=None)) -> dict[str, Any]:
     try:
-        return manager.commit_study_drilldown()
+        ui_state = req.model_dump(exclude_none=True) if req is not None else None
+        return manager.commit_study_drilldown(ui_state=ui_state)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -729,6 +908,7 @@ def study_export_download(req: StudyExportRequest) -> Response:
             sheets=req.sheets,
             save_dir=None,
             filename=req.filename or None,
+            wide_scope=req.wide_scope,
         )
         assert isinstance(res, tuple)
         raw_bytes, fname, media_type = res
@@ -750,8 +930,65 @@ def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
             sheets=req.sheets,
             save_dir=req.save_dir,
             filename=req.filename or None,
+            wide_scope=req.wide_scope,
         )
         assert isinstance(res, dict)
         return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/within-subject/module")
+def compute_within_subject_module_route(req: WithinSubjectModuleRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_within_subject_module(
+            module=req.module,
+            scope=req.scope,
+            group_by=req.group_by,
+            cond_a=req.cond_a,
+            cond_b=req.cond_b,
+            params=req.params,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/group-figures/compute")
+def compute_study_group_figure_route(req: StudyGroupFigureRequest) -> dict[str, Any]:
+    try:
+        return manager.compute_study_group_figure(
+            figure=req.figure,
+            group_by=req.group_by,
+            stage_filter=req.stage_filter,
+            exclude_flagged=req.exclude_flagged,
+            error_bar=req.error_bar,
+            cond_a=req.cond_a,
+            cond_b=req.cond_b,
+            params=req.params,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/group-figures/export-stats")
+def export_study_group_stats_route(req: StudyGroupStatsExportRequest) -> Response:
+    try:
+        raw_bytes, fname, media_type = manager.export_study_group_stats(
+            figure=req.figure,
+            group_by=req.group_by,
+            stage_filter=req.stage_filter,
+            exclude_flagged=req.exclude_flagged,
+            error_bar=req.error_bar,
+            cond_a=req.cond_a,
+            cond_b=req.cond_b,
+            params=req.params,
+            fmt=req.fmt,
+        )
+        safe_name = str(fname).replace('"', "")
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
