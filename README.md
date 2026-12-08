@@ -51,7 +51,7 @@ For signal-processing definitions, scoring details and other methodological deta
 1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check `Unblock`box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
 
 2. **Installation according to your computer's OS:**
-   - **Windows:** Open the `Windows` folder and double click `Onera.bat`. Wait for the environment to install. (This is also how you will launch Onera when you want to use it).
+   - **Windows:** Open the `Windows` folder and double click `Onera.bat`. Wait for the environment to install. (This step can also be used to launch the app once it has been installed).
    - **macOS:** Open the `macOS` folder, **Right-click** `Onera.command` -> **Open** (first launch only, to clear macOS Gatekeeper), then confirm **Open**.
  
     On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local folder inside `Onera`. The process might take some time, please don't close anything - **Onera Hub** - the launcher - will automatically open.
