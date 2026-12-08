@@ -116,9 +116,11 @@ html {
 
 .app-title {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-synthesis-weight: none;
   line-height: 1.15;
   color: var(--onera-fg);
 }
@@ -200,8 +202,11 @@ html {
 }
 
 .about-card-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -295,9 +300,11 @@ html {
 
 .section-header h2 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 16.5px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -529,10 +536,12 @@ html {
 }
 
 .pipeline-zone-tag {
+  font-family: var(--onera-font-heading);
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  font-synthesis-weight: none;
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--onera-sky-bg);
@@ -575,9 +584,11 @@ html {
 
 .pipeline-step-title-row h2 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 14.5px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: -0.016em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -588,8 +599,10 @@ html {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-family: var(--onera-font-heading);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
+  font-synthesis-weight: none;
   background: var(--onera-sky-bg);
   border: 1px solid var(--onera-sky-border);
   color: var(--onera-sky-fg);
@@ -933,8 +946,11 @@ html {
 }
 
 .table-action-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.6px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -1508,8 +1524,11 @@ html {
 }
 
 .kpi-val {
+  font-family: var(--onera-font-heading);
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   font-variant-numeric: tabular-nums;
   color: var(--onera-fg);
 }
@@ -1630,8 +1649,11 @@ html {
 }
 
 .plot-card-title {
+  font-family: var(--onera-font-heading);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -1796,8 +1818,11 @@ html {
 }
 
 .sub-heading {
+  font-family: var(--onera-font-heading);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.016em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
   margin: 2px 0 0 0;
 }
@@ -1816,7 +1841,10 @@ html {
 }
 
 .how-item-title {
-  font-weight: 700;
+  font-family: var(--onera-font-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   font-size: 12.6px;
   color: var(--onera-fg);
   margin-bottom: 3px;
@@ -1902,8 +1930,11 @@ html {
 }
 
 .update-version-val {
+  font-family: var(--onera-font-heading);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -2273,8 +2304,11 @@ html {
 
 .subpanel-head h3 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.016em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -2349,8 +2383,11 @@ html {
 
 .phys-mod-head h3 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 13.5px;
   font-weight: 600;
+  letter-spacing: -0.016em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 

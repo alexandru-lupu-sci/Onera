@@ -74,6 +74,9 @@ jobs:
             onera_common/eeg_shared.py \
             onera_common/static/base.css \
             onera_common/static/ui_common.js \
+            onera_common/static/fonts/InstrumentSans-Medium.woff2 \
+            onera_common/static/fonts/InstrumentSans-SemiBold.woff2 \
+            onera_common/static/fonts/OFL.txt \
             onera_hub/__init__.py \
             onera_hub/backend.py \
             onera_hub/manager.py \
@@ -94,7 +97,9 @@ jobs:
             README.md \
             docs/METHODOLOGY.md \
             LICENSE \
-            CITATION.cff
+            CITATION.cff \
+            sample_data/Demo_Sleep_2h.edf \
+            sample_data/Demo_Sleep_2h_scored.Markers
           do
             test -f "${STAGE_DIR}/${req}" || { echo "Missing required release file: ${req}" >&2; exit 1; }
           done

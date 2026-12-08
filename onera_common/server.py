@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import mimetypes
 import signal
 import socket
 import threading
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from .paths import ICON_PATH
 
 SHARED_STATIC_DIR = Path(__file__).resolve().parent / "static"
+mimetypes.add_type("font/woff2", ".woff2")
 
 
 def pick_free_port(host: str = "127.0.0.1") -> int:

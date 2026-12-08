@@ -122,9 +122,11 @@
 
 .app-title {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-synthesis-weight: none;
   line-height: 1.15;
   color: var(--onera-fg);
 }
@@ -193,8 +195,11 @@
 }
 
 .about-card-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -269,9 +274,11 @@
 
 .section-header h2 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 16.5px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -635,8 +642,11 @@
 }
 
 .group-title {
+  font-family: var(--onera-font-heading);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
   border-bottom: 1.5px solid var(--onera-divider);
   padding-bottom: 4px;
@@ -644,10 +654,12 @@
 }
 
 .section-sub {
+  font-family: var(--onera-font-heading);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.055em;
+  font-synthesis-weight: none;
   color: var(--onera-muted);
 }
 
@@ -866,10 +878,12 @@
 }
 
 .consensus-toggle-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--onera-muted);
-  letter-spacing: 0.01em;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   transition: color 120ms ease;
 }
 
@@ -1123,8 +1137,11 @@
 }
 
 .update-version-val {
+  font-family: var(--onera-font-heading);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -1182,7 +1199,10 @@
 }
 
 .how-item-title {
-  font-weight: 700;
+  font-family: var(--onera-font-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   font-size: 12.6px;
   color: var(--onera-fg);
   margin-bottom: 3px;
@@ -1316,8 +1336,11 @@
 }
 
 .hypno-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -1409,8 +1432,11 @@
 }
 
 .wave-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
   text-align: center;
   flex: 1 1 auto;

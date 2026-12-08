@@ -123,9 +123,11 @@ body {
 
 .app-title {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 24px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-synthesis-weight: none;
   line-height: 1.1;
   color: var(--onera-fg);
 }
@@ -242,9 +244,11 @@ body {
 
 .app-card-title {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 15.2px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
   line-height: 1.2;
 }
@@ -421,8 +425,11 @@ body {
 }
 
 .update-label {
+  font-family: var(--onera-font-heading);
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 
@@ -596,7 +603,10 @@ body {
 }
 
 .how-item-title {
-  font-weight: 700;
+  font-family: var(--onera-font-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   font-size: 12.5px;
   color: var(--onera-fg);
   margin-bottom: 3px;
@@ -692,8 +702,11 @@ body {
 }
 
 .revert-banner-title {
+  font-family: var(--onera-font-heading);
   font-size: 12.6px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-sky-fg);
 }
 
@@ -720,8 +733,11 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  font-family: var(--onera-font-heading);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
   padding-top: 2px;
 }
@@ -779,8 +795,11 @@ body {
 }
 
 .release-tag {
+  font-family: var(--onera-font-heading);
   font-size: 12.8px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 

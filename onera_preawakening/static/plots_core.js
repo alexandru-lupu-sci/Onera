@@ -757,7 +757,7 @@
       var y = topY;
       if (title) {
         octx.fillStyle = th.fg;
-        octx.font = "800 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        octx.font = "600 15px 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
         octx.textAlign = "left";
         octx.textBaseline = "top";
         octx.fillText(title, padX, y);

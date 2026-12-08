@@ -1,7 +1,25 @@
 /* Shared Onera Design Tokens, Theme Variables, Base Resets & Common UI Primitives */
 
+/* Locally Bundled Heading Typography (Instrument Sans, SIL OFL, 100% Offline) */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("./fonts/InstrumentSans-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("./fonts/InstrumentSans-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* Light Theme (Default) */
 :root {
+  --onera-font-heading: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --onera-bg: #f6f7f9;
   --onera-surface: #ffffff;
   --onera-surface-2: #f1f3f6;
@@ -155,6 +173,7 @@ body {
   font-size: 13.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   /* Prevent horizontal trackpad swipe-back gestures inside pywebview and browsers. */
   overscroll-behavior-x: contain;
 }
@@ -466,8 +485,11 @@ body {
 
 .onera-modal-head h3 {
   margin: 0;
+  font-family: var(--onera-font-heading);
   font-size: 15.5px;
-  font-weight: 800;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  font-synthesis-weight: none;
   color: var(--onera-fg);
 }
 

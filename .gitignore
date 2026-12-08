@@ -32,3 +32,8 @@ desktop.ini
 *.fdt
 *.gdf
 *.Markers
+
+# Include bundled demo recording
+!sample_data/
+!sample_data/Demo_Sleep_2h.edf
+!sample_data/Demo_Sleep_2h_scored.Markers
