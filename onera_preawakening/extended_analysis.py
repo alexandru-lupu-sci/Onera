@@ -1,8 +1,21 @@
-"""Extended pre-awakening DSP engines: REM Density, SO-Spindle Coupling, Complexity, Hot Zone & wPLI, and Physiology."""
+"""Extended pre-awakening DSP engines: REM Density, SO–Spindle PAC, Complexity, Hot Zone, dwPLI², and Physiology.
+
+Conventions & units:
+- MNE ``Raw.get_data()`` is in Volts; EEG/EOG/ECG/EMG pipelines scale by ``1e6`` to uV
+  (power in ``uV**2`` / ``uV**2/Hz``, slopes in ``uV/s``), while respiration uses native
+  scale-invariant units. Note :func:`compute_so_spindle_coupling` takes ``data_uv`` in
+  **uV**, whereas :func:`compute_complexity_analysis` and :func:`compute_wpli_connectivity`
+  accept optional pre-epoched ``eeg_ep`` in **Volts**.
+- Pre-awakening timeline windows span negative relative minutes ``[-total_dur_min, 0.0]``
+  (``0.0`` = awakening); internal event timestamps are seconds from segment start.
+- Implements Vinck et al. (2011) Eq. 32 ``dwPLI²``, Ferri et al. (2010) REM Atonia
+  Index, and Zar (1999) / Berens (2009) Rayleigh p-values (no FDR corrections).
+"""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 import logging
 import math
 import re
@@ -13,20 +26,23 @@ import antropy
 import mne
 import numpy as np
 import pandas as pd
+from scipy import fft as scipy_fft
 from scipy import signal as scipy_signal
 import yasa
 
-from onera_scorer.eeg_io import read_raw_eeg
+from onera_common.eeg_shared import read_raw_eeg, safe_get_raw_data
 
-from .analysis import (
+from .core import (
     CLINICAL_BANDS,
     _detect_lr_pairs,
     classify_eeg_region,
     df_to_records,
-    get_raw_marker_offset_sec,
+    filter_valid_bands,
     get_worker_count,
     sanitize_json_value,
 )
+from .dsp_core import aggregate_psd_uv
+from .io_markers import get_raw_marker_offset_sec
 
 _EOG_VERT_RE = re.compile(r"(?:^|[\s_-])(?:VEOG|EOG[_-]?V|V[_-]?EOG|EOG[_-]?VER)(?:$|[\s_-])", re.IGNORECASE)
 _EOG_HORZ_RE = re.compile(r"(?:^|[\s_-])(?:HEOG|EOG[_-]?H|H[_-]?EOG|EOG[_-]?HOR)(?:$|[\s_-])", re.IGNORECASE)
@@ -37,18 +53,23 @@ _MA_MARKER_RE = re.compile(r"^(?:\+?\s*MA|MICRO[\s_-]?AROUSAL|AROUSAL)$", re.IGN
 
 
 def _clean_eog_token(ch_name: str) -> str:
+    """Upper-case ``ch_name`` after stripping leading ``EOG``/``EEG`` and trailing reference suffixes."""
     s = str(ch_name or "").strip()
     s = _EOG_STRIP_RE.sub("", s).strip().upper()
     return s
 
 
 def _is_vertical_eog(ch_name: str) -> bool:
+    """Return True if ``ch_name`` matches vertical EOG naming conventions."""
     u = str(ch_name or "").upper()
     return bool(_EOG_VERT_RE.search(u) or "VEOG" in u or "EOG_V" in u or "EOG-V" in u)
 
 
 def auto_detect_eog_channels(ch_names: list[str]) -> dict[str, Any]:
-    """Auto-detect binocular (LOC/ROC, EOG_L/EOG_R, E1/E2) or bipolar/single (EOG_H, EOG_V) channels."""
+    """Auto-detect EOG montage (L/R pairs -> HEOG+VEOG -> generic -> VEOG-only).
+
+    Returns ``{"eog_ch1": str, "eog_ch2": str, "montage": "binocular"|"bipolar_hv"|"single"|"none"}``.
+    """
     if not ch_names:
         return {"eog_ch1": "", "eog_ch2": "", "montage": "none"}
 
@@ -110,8 +131,30 @@ def auto_detect_eog_channels(ch_names: list[str]) -> dict[str, Any]:
     return {"eog_ch1": "", "eog_ch2": "", "montage": "none"}
 
 
+def resolve_eog_channels(
+    ch_names: list[str],
+    eog_ch1: str = "AUTO",
+    eog_ch2: str = "AUTO",
+) -> tuple[str, str, dict[str, Any]]:
+    """Resolve primary/secondary EOG leads from explicit selections or AUTO detection.
+
+    When ``eog_ch1`` is explicit and ``eog_ch2 == "AUTO"``, forces ``ch2=""`` to avoid
+    silently pairing a manual lead with an unrelated auto-detected channel.
+    Returns ``(ch1, ch2, auto_detect_dict)``.
+    """
+    auto_det = auto_detect_eog_channels(ch_names)
+    ch_set = set(ch_names)
+    ch1 = auto_det["eog_ch1"] if eog_ch1 == "AUTO" else (eog_ch1 if eog_ch1 in ch_set else "")
+    if eog_ch2 == "AUTO":
+        # Avoid pairing a user-chosen single channel with an unrelated auto-detected ch2.
+        ch2 = auto_det["eog_ch2"] if eog_ch1 == "AUTO" else ""
+    else:
+        ch2 = eog_ch2 if (eog_ch2 and eog_ch2 in ch_set and eog_ch2 != ch1) else ""
+    return ch1, ch2, auto_det
+
+
 def _bandpass_eog_uv(sig_uv: np.ndarray, sf: float) -> np.ndarray:
-    """Zero-phase 0.5-5.0 Hz Butterworth bandpass for clean EOG visualization & detection."""
+    """Zero-phase 4th-order Butterworth bandpass ``[0.5, min(5.0, nyq - 0.5)]`` Hz on ``sig_uv`` (uV; ``sf`` Hz), median-centering if ``< 30`` samples."""
     arr = np.asarray(sig_uv, dtype=np.float64)
     nyq = 0.5 * float(sf)
     hi = min(5.0, nyq - 0.5)
@@ -132,7 +175,12 @@ def _detect_rems_single_channel(
     dur_min: float,
     dur_max: float,
 ) -> tuple[list[dict[str, float]], np.ndarray]:
-    """Detect rapid eye movements on a single/bipolar EOG channel using 0.5-5 Hz zero-phase bandpass."""
+    """Detect rapid eye movements on one EOG channel (uV, Hz, ``dur_min``/``max`` in s).
+
+    Enforces artifact cap ``max(325, 4 * min_amp_uv)`` uV, ``0.25 s`` refractory distance,
+    and minimum rise slope; returns ``(events, filtered_uv)`` with ``start_s``, ``peak_s``,
+    ``end_s``, ``dur_s``, ``amp_uv``, and ``slope_uv_s``.
+    """
     filt = _bandpass_eog_uv(sig_uv, sf)
     if filt.size < 16 or not np.any(analysis_mask):
         return [], filt
@@ -158,6 +206,7 @@ def _detect_rems_single_channel(
         s0 = pk
         lim_l = max(0, pk - max_half_samps)
         while s0 > lim_l and (sgn * filt[s0 - 1]) > 0:
+            # Stop expansion at an inflection valley after 0.12 s so adjacent eye movements do not merge.
             if abs(filt[s0 - 1]) > abs(filt[s0]) * 1.15 and (pk - s0) >= int(0.12 * sf):
                 break
             s0 -= 1
@@ -201,7 +250,10 @@ def _detect_rems_from_arrays(
     dur_min: float,
     dur_max: float,
 ) -> tuple[list[dict[str, float]], np.ndarray, str]:
-    """Dispatch between YASA binocular detection and single/bipolar EOG_H+EOG_V detection."""
+    """Dispatch REM detection across Single-Channel, Bipolar H+V (``< 0.25 s`` dedup keeping larger amplitude), or Binocular (YASA).
+
+    Returns ``(events, display_trace_uv, montage_label)``.
+    """
     if arr2_uv is None or not ch2_name or ch2_name == ch1_name:
         events, filt = _detect_rems_single_channel(arr1_uv, sf, analysis_mask, min_amp_uv, dur_min, dur_max)
         return events, filt, "Single-Channel"
@@ -226,6 +278,7 @@ def _detect_rems_from_arrays(
     if not np.any(analysis_mask):
         return [], disp, "Binocular (YASA)"
 
+    # YASA rem_detect filters for stage code 4 (REM); silence transient warnings on quiet windows.
     mask_hypno = np.where(analysis_mask, 4, 0).astype(np.int32)
     max_amp = max(325.0, float(min_amp_uv) * 4.0)
     yasa_logger = logging.getLogger("yasa")
@@ -289,7 +342,11 @@ def compute_whole_night_rem_density(
     dur_min: float = 0.3,
     dur_max: float = 1.2,
 ) -> float | None:
-    """Compute whole-night REM density (/min across all scored REM bouts) without loading non-EOG channels."""
+    """Compute whole-night REM density (REMs/min) across scored REM bouts loading only EOG channels.
+
+    Merges REM epochs within ``<= 5 s`` (with +/-5 s IIR padding), decimates when
+    ``raw_sf > 180 Hz``, requires ``> 0.05 min`` clean REM duration, and returns ``float | None``.
+    """
     if raw_path is None or not Path(raw_path).is_file() or df_stages.empty or not eog_ch1:
         return None
     rem_rows = df_stages[df_stages["Stage_YASA"] == "REM"].sort_values("Position")
@@ -311,6 +368,7 @@ def compute_whole_night_rem_density(
         df_markers, raw_vmrk_path, eff_m_fs, raw_fs=raw_sf, marker_path=marker_path
     )
     last_rem_sec = ((float(rem_rows["Position"].max()) - 1.0) / eff_m_fs) + raw_offset_sec
+    # Reset offset when markers are already referenced to a trimmed raw recording.
     if last_rem_sec > raw_max_time + 1.0:
         raw_offset_sec = 0.0
 
@@ -349,19 +407,36 @@ def compute_whole_night_rem_density(
         if rel_s1 - rel_s0 < int(2.0 * raw_sf):
             continue
 
-        arr_uv = raw.get_data(picks=picks, start=s0_pad, stop=s1_pad) * 1e6
+        arr_uv = safe_get_raw_data(raw, picks=picks, start=s0_pad, stop=s1_pad) * 1e6
+        # Replace non-finite samples with channel median before IIR filtering and track valid sample mask
+        ch_meds = [
+            float(np.nanmedian(arr_uv[ri])) if np.any(np.isfinite(arr_uv[ri])) else 0.0
+            for ri in range(arr_uv.shape[0])
+        ]
+        arr_fin = np.isfinite(arr_uv)
+        if not np.all(arr_fin):
+            for ri in range(arr_uv.shape[0]):
+                arr_uv[ri] = np.where(arr_fin[ri], arr_uv[ri], ch_meds[ri])
+
         if decim > 1:
             arr_uv = scipy_signal.resample_poly(arr_uv, 1, decim, axis=-1)
             c0 = max(0, int(round(rel_s0 / decim)))
             c1 = min(arr_uv.shape[1], max(c0 + 1, int(round(rel_s1 / decim))))
             arr_uv = arr_uv[:, c0:c1]
+            if np.all(arr_fin[:, rel_s0:rel_s1]):
+                mask_all = np.ones(arr_uv.shape[1], dtype=bool)
+            else:
+                src_fin = np.all(arr_fin[:, rel_s0:rel_s1], axis=0)
+                idx_map = np.clip(np.round(np.arange(arr_uv.shape[1]) * decim).astype(int), 0, max(0, src_fin.size - 1))
+                mask_all = src_fin[idx_map] if src_fin.size else np.zeros(arr_uv.shape[1], dtype=bool)
         else:
             arr_uv = arr_uv[:, rel_s0:rel_s1]
+            mask_all = np.all(arr_fin[:, rel_s0:rel_s1], axis=0)
 
         n_s = arr_uv.shape[1]
-        if n_s < int(2.0 * eff_sf):
+        clean_s = int(np.sum(mask_all))
+        if n_s < int(2.0 * eff_sf) or clean_s < int(2.0 * eff_sf):
             continue
-        mask_all = np.ones(n_s, dtype=bool)
         evs, _, _ = _detect_rems_from_arrays(
             arr_uv[0],
             arr_uv[1] if ch2_eff else None,
@@ -374,7 +449,7 @@ def compute_whole_night_rem_density(
             dur_max,
         )
         total_rems += len(evs)
-        total_rem_min += n_s / eff_sf / 60.0
+        total_rem_min += clean_s / eff_sf / 60.0
 
     if total_rem_min <= 0.05:
         return None
@@ -382,7 +457,7 @@ def compute_whole_night_rem_density(
 
 
 def _downsample_minmax_trace(values: np.ndarray, total_dur_min: float, max_bins: int = 700) -> tuple[list[float], list[float]]:
-    """Compress waveform to <= 2*max_bins points using exact min-max envelope preservation."""
+    """Compress waveform ``values`` (uV) onto ``<= 2 * max_bins`` min/max envelope points in relative minutes ``[-total_dur_min, 0.0]``."""
     n = int(values.size)
     if n == 0:
         return [], []
@@ -406,11 +481,13 @@ def _downsample_minmax_trace(values: np.ndarray, total_dur_min: float, max_bins:
 
 
 def _format_hms(sec: float) -> str:
+    """Format non-negative seconds as ``HH:MM:SS``."""
     s = max(0, int(round(sec)))
     return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
 
 
 def _stage_at_rel_min(win_stages: list[dict[str, Any]], rel_min: float) -> str:
+    """Return canonical sleep stage containing ``rel_min <= 0`` (unclipped ``st_t0``/``st_t1``), else ``"UNS"``."""
     for st in win_stages:
         if float(st.get("st_t0", 0.0)) <= rel_min <= float(st.get("st_t1", 0.0)):
             return str(st.get("stage", "UNS"))
@@ -435,7 +512,14 @@ def compute_rem_density(
     rec_label: str = "",
     segment_idx: int | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame]:
-    """Detect rapid eye movements, phasic/tonic REM proportions, 3s mini-epoch density, and stimulus contrast."""
+    """Detect rapid eye movements, phasic/tonic REM %, 3 s mini-epoch density, and stimulus contrast.
+
+    Gates on ``>= 29.95 s`` REM when ``rem_only=True`` and ``>= 0.02 min`` analyzed duration
+    (returning ``status`` ``"ok"|"empty"|"no_eog"|"no_rem"``; note short clean rejection
+    emits ``montage="None"``). Computes pre/post contrast around the last interior
+    experimental marker when both sides have ``>= 0.1 min`` clean data. Returns
+    ``(json_payload, events_df, summary_df)``.
+    """
     awake_num = (segment_idx + 1) if segment_idx is not None else 1
     if selected_segment is None or selected_segment.n_times < 30:
         return {
@@ -444,13 +528,7 @@ def compute_rem_density(
         }, pd.DataFrame(), pd.DataFrame()
 
     all_chs = list(selected_segment.ch_names)
-    auto_det = auto_detect_eog_channels(all_chs)
-
-    ch1 = auto_det["eog_ch1"] if eog_ch1 == "AUTO" else (eog_ch1 if eog_ch1 in all_chs else "")
-    if eog_ch2 == "AUTO":
-        ch2 = auto_det["eog_ch2"] if eog_ch1 == "AUTO" else ""
-    else:
-        ch2 = eog_ch2 if (eog_ch2 and eog_ch2 in all_chs and eog_ch2 != ch1) else ""
+    ch1, ch2, auto_det = resolve_eog_channels(all_chs, eog_ch1=eog_ch1, eog_ch2=eog_ch2)
 
     if not ch1:
         return sanitize_json_value({
@@ -470,7 +548,7 @@ def compute_rem_density(
     total_dur_sec = n_times / sf
     total_dur_min = total_dur_sec / 60.0
 
-    # Sample-level clean mask
+    # Sample-level clean mask (leave unscreened partial-epoch tail excluded, matching spectral_features)
     if clean_ep_mask is not None and len(clean_ep_mask) > 0:
         clean_mask = np.zeros(n_times, dtype=bool)
         ep_samps = max(1, int(round(float(ep_dur) * sf)))
@@ -480,9 +558,6 @@ def compute_rem_density(
                 s1 = min(n_times, (ei + 1) * ep_samps)
                 if s1 > s0:
                     clean_mask[s0:s1] = True
-        tail_start = len(clean_ep_mask) * ep_samps
-        if tail_start < n_times and bool(clean_ep_mask[-1]):
-            clean_mask[tail_start:] = True
     else:
         clean_mask = np.ones(n_times, dtype=bool)
 
@@ -497,8 +572,10 @@ def compute_rem_density(
             if i1 > i0:
                 rem_mask[i0:i1] = True
 
+    is_bipolar_hv = bool(ch2) and (_is_vertical_eog(ch1) or _is_vertical_eog(ch2))
+    montage_init = "Bipolar H+V" if is_bipolar_hv else ("Binocular (YASA)" if ch2 else "Single-Channel")
     rem_dur_sec = float(np.sum(rem_mask)) / sf
-    rem_dur_min = rem_dur_sec / 60.0
+    # 29.95 s tolerates slight rounding jitter on a nominal 30 s REM epoch.
     if rem_only and rem_dur_sec < 29.95:
         summary_df = pd.DataFrame([{
             "Recording": rec_label or "",
@@ -524,7 +601,7 @@ def compute_rem_density(
             "available_channels": all_chs,
             "eog_ch1": ch1,
             "eog_ch2": ch2,
-            "montage": "Binocular (YASA)" if (ch2 and not _is_vertical_eog(ch2)) else ("Bipolar H+V" if ch2 else "Single-Channel"),
+            "montage": montage_init,
             "rem_only": True,
             "whole_night_rem_density": whole_night_density,
         }), pd.DataFrame(), summary_df
@@ -552,6 +629,7 @@ def compute_rem_density(
             "Tonic_REM_Pct": None,
             "Mean_Amp_uV": None,
             "Mean_Dur_s": None,
+            "Mean_Slope_uV_s": None,
             "Whole_Night_REM_Density_per_min": whole_night_density,
         }])
         return sanitize_json_value({
@@ -625,7 +703,7 @@ def compute_rem_density(
     mean_dur = round(float(np.mean([e["dur_s"] for e in events])), 3) if events else None
     mean_slope = round(float(np.mean([e["slope_uv_s"] for e in events])), 1) if events else None
 
-    # Pre- vs Post-Stimulus REM density comparison badge if an experimental marker falls inside the window
+    # Pre- vs post-stimulus REM density contrast when an experimental marker falls inside the window
     stim_contrast: dict[str, Any] | None = None
     exp_markers = [
         m for m in win_markers
@@ -735,7 +813,11 @@ def compute_rem_density(
         "trace": {
             "times_min": tr_times,
             "values_uv": tr_uv,
-            "label": f"{ch1} - {ch2}" if (ch2 and not _is_vertical_eog(ch2)) else ch1,
+            "label": (
+                ch2
+                if (is_bipolar_hv and _is_vertical_eog(ch1) and not _is_vertical_eog(ch2))
+                else (ch1 if (is_bipolar_hv or not ch2) else f"{ch1} - {ch2}")
+            ),
         },
         "events": ev_out,
         "phasic_spans_min": phasic_spans_min,
@@ -760,7 +842,7 @@ def extract_window_ma_summary(
 
     rec_has_ma = ma_count > 0
     if not rec_has_ma and df_stages is not None and not df_stages.empty and "Description" in df_stages.columns:
-        rec_has_ma = bool(df_stages["Description"].astype(str).str.contains(r"\+\s*MA", case=False, regex=True).any())
+        rec_has_ma = bool(df_stages["Description"].astype(str).str.contains(r"\+\s*MA\b", case=False, regex=True).any())
 
     dur = max(0.05, float(total_dur_min))
     return {
@@ -771,11 +853,23 @@ def extract_window_ma_summary(
 
 
 def _phase_zone_label(deg: float) -> str:
+    """Map preferred phase ``deg`` in ``[-180, 180]`` onto cortical up/down/transition state label."""
     if abs(deg) <= 45.0:
         return "Up-state (0°)"
     if abs(deg) >= 135.0:
         return "Down-state (±180°)"
     return "Down→Up (-90°)" if deg < 0 else "Up→Down (+90°)"
+
+
+def _rayleigh_p_value(n: int, r: float) -> float | None:
+    """Compute Zar (1999) / Berens (2009) Rayleigh p-value for ``n >= 2`` and MVL ``r`` in ``[0, 1]``."""
+    if n < 2 or not math.isfinite(float(r)):
+        return None
+    rn = max(0.0, min(float(n), float(n) * float(r)))
+    inner = max(0.0, 1.0 + 4.0 * n + 4.0 * (float(n) * float(n) - rn * rn))
+    exp_arg = math.sqrt(inner) - (1.0 + 2.0 * n)
+    p = max(0.0, min(1.0, math.exp(min(0.0, exp_arg))))
+    return float(f"{p:.4g}") if p < 1e-4 else round(p, 6)
 
 
 def compute_so_spindle_coupling(
@@ -787,8 +881,16 @@ def compute_so_spindle_coupling(
     ma_summary: dict[str, Any],
     rec_label: str = "",
     segment_idx: int | None = None,
+    sp_fmin: float = 12.0,
+    sp_fmax: float = 15.0,
 ) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Compute SO-Spindle Phase-Amplitude Coupling (Hilbert phase of 0.3-1.5 Hz SO at spindle peak) & +MA stats."""
+    """Compute SO–spindle phase-amplitude coupling (0.3–1.5 Hz SO phase at sigma envelope peak) and +MA stats.
+
+    Expects ``data_uv`` ``(n_ch, n_times)`` already in **uV**. Matches spindle peaks
+    within ``[Start - 0.25 s, End + 0.25 s]`` of SOs; reports MVL/Rayleigh p only when
+    ``c_cnt >= 2`` (``c_cnt == 1`` still populates ``Preferred_SO_Phase_deg``) and an
+    18-bin histogram in ``[-180, 180]`` deg. Returns ``(json_payload, coupling_df)``.
+    """
     awake_num = (segment_idx + 1) if segment_idx is not None else 1
     n_ch, n_times = data_uv.shape if data_uv.ndim == 2 else (0, 0)
     ma_cnt = int(ma_summary.get("ma_count", 0))
@@ -796,13 +898,59 @@ def compute_so_spindle_coupling(
     rec_has_ma = bool(ma_summary.get("recording_has_ma", False))
 
     so_phases: np.ndarray | None = None
+    sigma_env: np.ndarray | None = None
     if n_ch > 0 and n_times >= 30 and sf > 4.0 and not sp_df.empty and not sw_df.empty:
-        sos_so = scipy_signal.butter(4, [0.3, min(1.5, 0.5 * sf - 0.5)], btype="bandpass", fs=float(sf), output="sos")
-        try:
-            so_filt = scipy_signal.sosfiltfilt(sos_so, data_uv, axis=-1)
-            so_phases = np.angle(scipy_signal.hilbert(so_filt, axis=-1))
-        except Exception:
-            so_phases = None
+        sf_f = float(sf)
+        nyq = 0.5 * sf_f
+        hi_so = min(1.5, nyq - 0.5)
+        # Pad FFT to next smooth length so hilbert avoids slow prime-length transforms before slicing back to n_times.
+        nfast = int(scipy_fft.next_fast_len(n_times))
+        data64 = np.asarray(data_uv, dtype=np.float64)
+        if hi_so > 0.4:
+            so_filt = None
+            try:
+                so_filt = mne.filter.filter_data(
+                    data64,
+                    sf_f,
+                    0.3,
+                    hi_so,
+                    method="fir",
+                    l_trans_bandwidth=0.2,
+                    h_trans_bandwidth=0.2,
+                    verbose=False,
+                )
+            except Exception:
+                try:
+                    sos_so = scipy_signal.butter(4, [0.3, hi_so], btype="bandpass", fs=sf_f, output="sos")
+                    so_filt = scipy_signal.sosfiltfilt(sos_so, data64, axis=-1)
+                except Exception:
+                    so_filt = None
+            if so_filt is not None:
+                so_phases = np.angle(scipy_signal.hilbert(so_filt, N=nfast, axis=-1)[..., :n_times])
+
+        sp_lo = max(1.0, float(sp_fmin))
+        sp_hi = min(float(sp_fmax), nyq - 1.6)
+        if sp_hi > sp_lo + 0.5:
+            sp_filt = None
+            try:
+                sp_filt = mne.filter.filter_data(
+                    data64,
+                    sf_f,
+                    sp_lo,
+                    sp_hi,
+                    method="fir",
+                    l_trans_bandwidth=1.5,
+                    h_trans_bandwidth=1.5,
+                    verbose=False,
+                )
+            except Exception:
+                try:
+                    sos_sp = scipy_signal.butter(4, [sp_lo, min(float(sp_fmax), nyq - 0.5)], btype="bandpass", fs=sf_f, output="sos")
+                    sp_filt = scipy_signal.sosfiltfilt(sos_sp, data64, axis=-1)
+                except Exception:
+                    sp_filt = None
+            if sp_filt is not None:
+                sigma_env = np.abs(scipy_signal.hilbert(sp_filt, N=nfast, axis=-1)[..., :n_times])
 
     all_phases: list[float] = []
     rows: list[dict[str, Any]] = []
@@ -820,24 +968,40 @@ def compute_so_spindle_coupling(
 
         ch_phases: list[float] = []
         if sp_cnt > 0 and sw_cnt > 0 and so_phases is not None:
+            # Pad SO intervals by +/-0.25 s to capture spindles peaking on SO up-state flanks.
             sw_starts = ch_sw["Start"].to_numpy(dtype=np.float64) - 0.25
             sw_ends = ch_sw["End"].to_numpy(dtype=np.float64) + 0.25
             for _, sr in ch_sp.iterrows():
-                pk_s = float(sr["Peak"]) if ("Peak" in ch_sp.columns and pd.notna(sr["Peak"])) else 0.5 * (float(sr["Start"]) + float(sr["End"]))
-                if np.any((pk_s >= sw_starts) & (pk_s <= sw_ends)):
+                pk_idx: int | None = None
+                if sigma_env is not None and "Start" in ch_sp.columns and "End" in ch_sp.columns:
+                    i0 = max(0, min(n_times - 1, int(round(float(sr["Start"]) * sf))))
+                    i1 = max(i0 + 1, min(n_times, int(round(float(sr["End"]) * sf)) + 1))
+                    pk_idx = i0 + int(np.argmax(sigma_env[ci, i0:i1]))
+                    pk_s = pk_idx / float(sf)
+                else:
+                    pk_s = float(sr["Peak"]) if ("Peak" in ch_sp.columns and pd.notna(sr["Peak"])) else 0.5 * (float(sr["Start"]) + float(sr["End"]))
                     pk_idx = max(0, min(n_times - 1, int(round(pk_s * sf))))
+                if np.any((pk_s >= sw_starts) & (pk_s <= sw_ends)):
                     ch_phases.append(float(so_phases[ci, pk_idx]))
 
         c_cnt = len(ch_phases)
         total_coupled += c_cnt
         all_phases.extend(ch_phases)
-        if c_cnt > 0:
+        if c_cnt >= 2:
             z = np.mean(np.exp(1j * np.asarray(ch_phases, dtype=np.float64)))
-            mvl = round(float(np.abs(z)), 3)
-            pref_deg = round(float(np.degrees(np.angle(z))), 1)
+            r_val = float(np.abs(z))
+            mvl = round(r_val, 3)
+            ray_p = _rayleigh_p_value(c_cnt, r_val)
+            pref_deg = round(float(np.degrees(np.angle(z))), 1) if r_val > 1e-12 else None
+            zone = _phase_zone_label(pref_deg) if pref_deg is not None else "—"
+        elif c_cnt == 1:
+            mvl = None
+            ray_p = None
+            pref_deg = round(float(np.degrees(ch_phases[0])), 1)
             zone = _phase_zone_label(pref_deg)
         else:
             mvl = None
+            ray_p = None
             pref_deg = None
             zone = "—"
 
@@ -850,19 +1014,29 @@ def compute_so_spindle_coupling(
             "Coupled_Spindles": c_cnt,
             "Coupled_Pct": round(100.0 * c_cnt / sp_cnt, 1) if sp_cnt > 0 else None,
             "SO_Spindle_MVL": mvl,
+            "Rayleigh_p": ray_p,
             "Preferred_SO_Phase_deg": pref_deg,
             "Phase_Zone": zone,
             "MA_Count": ma_cnt,
             "MA_Density_per_min": ma_dens,
         })
 
-    if all_phases:
+    n_all = len(all_phases)
+    if n_all >= 2:
         z_all = np.mean(np.exp(1j * np.asarray(all_phases, dtype=np.float64)))
-        g_mvl = round(float(np.abs(z_all)), 3)
-        g_deg = round(float(np.degrees(np.angle(z_all))), 1)
+        r_all = float(np.abs(z_all))
+        g_mvl = round(r_all, 3)
+        g_ray_p = _rayleigh_p_value(n_all, r_all)
+        g_deg = round(float(np.degrees(np.angle(z_all))), 1) if r_all > 1e-12 else None
+        g_zone = _phase_zone_label(g_deg) if g_deg is not None else "—"
+    elif n_all == 1:
+        g_mvl = None
+        g_ray_p = None
+        g_deg = round(float(np.degrees(all_phases[0])), 1)
         g_zone = _phase_zone_label(g_deg)
     else:
         g_mvl = None
+        g_ray_p = None
         g_deg = None
         g_zone = "—"
 
@@ -882,6 +1056,7 @@ def compute_so_spindle_coupling(
             "coupled_spindles": total_coupled,
             "coupled_pct": round(100.0 * total_coupled / total_sp, 1) if total_sp > 0 else 0.0,
             "mvl": g_mvl,
+            "rayleigh_p": g_ray_p,
             "preferred_phase_deg": g_deg,
             "preferred_phase_zone": g_zone,
             "ma_count": ma_cnt,
@@ -892,6 +1067,7 @@ def compute_so_spindle_coupling(
             "bin_edges_deg": [round(float(x), 1) for x in edges_deg.tolist()],
             "bin_counts": bin_counts,
             "mvl": g_mvl,
+            "rayleigh_p": g_ray_p,
             "preferred_phase_deg": g_deg,
         },
         "table": df_to_records(coupling_df),
@@ -910,8 +1086,17 @@ def compute_complexity_analysis(
     h_freq: float = 45.0,
     rec_label: str = "",
     segment_idx: int | None = None,
+    *,
+    eeg_ep: np.ndarray | None = None,
+    eeg_picks: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Compute LZC, Permutation Entropy, Spectral Entropy, and Hjorth Parameters across clean epochs."""
+    """Compute LZC, Permutation Entropy, Spectral Entropy, and Hjorth parameters across clean epochs.
+
+    ``clean_psd_bundle["psd_uv"]`` is in ``uV**2/Hz``; optional ``eeg_ep`` is in **Volts**
+    (scaled ``* 1e6`` internally). Computes Spectral Entropy (0–1, ``0.5–min(45, h_freq, nyq) Hz``),
+    Hjorth Activity (``uV**2``), Mobility (Hz, ``/(2*pi)``), Complexity, and LZC/PE (``order=3, delay=1``)
+    after polyphase resampling to canonical 100 Hz. Returns ``(json_payload, comp_df)``.
+    """
     awake_num = (segment_idx + 1) if segment_idx is not None else 1
     if (
         selected_segment is None
@@ -925,7 +1110,8 @@ def compute_complexity_analysis(
             "message": "No clean epochs available for signal complexity analysis.",
         }, pd.DataFrame()
 
-    eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
+    if eeg_picks is None:
+        eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
     if len(eeg_picks) == 0:
         return {"status": "empty", "message": "No EEG channels available."}, pd.DataFrame()
 
@@ -937,31 +1123,45 @@ def compute_complexity_analysis(
         return {"status": "empty", "message": "Epoch configuration invalid for complexity."}, pd.DataFrame()
 
     eeg_names = [selected_segment.ch_names[p] for p in eeg_picks]
-    raw_uv = selected_segment.get_data(picks=eeg_picks, start=0, stop=n_used) * 1e6
-    eeg_ep = raw_uv.reshape(len(eeg_picks), n_ep_mask, ep_samps).transpose(1, 0, 2)
     valid_idx = np.flatnonzero(clean_ep_mask)
-    eeg_clean = np.ascontiguousarray(eeg_ep[valid_idx])  # (n_clean, n_ch, ep_samps)
+    if eeg_ep is not None and eeg_ep.shape[:2] == (n_ep_mask, len(eeg_picks)) and eeg_ep.shape[2] == ep_samps:
+        eeg_clean = np.ascontiguousarray(eeg_ep[valid_idx] * 1e6)
+    else:
+        raw_uv = selected_segment.get_data(picks=eeg_picks, start=0, stop=n_used) * 1e6
+        eeg_ep_arr = raw_uv.reshape(len(eeg_picks), n_ep_mask, ep_samps).transpose(1, 0, 2)
+        eeg_clean = np.ascontiguousarray(eeg_ep_arr[valid_idx])  # (n_clean, n_ch, ep_samps)
     n_clean, n_ch, _ = eeg_clean.shape
 
-    # Spectral Entropy (0.5-45 Hz) directly from precomputed clean Welch PSDs
+    # Spectral Entropy (0.5 Hz up to min(45 Hz, h_freq, Nyquist)) directly from precomputed clean Welch PSDs
     psd_uv = np.asarray(clean_psd_bundle["psd_uv"], dtype=np.float64)
     freqs = np.asarray(clean_psd_bundle["freqs"], dtype=np.float64)
-    f_mask = (freqs >= 0.5) & (freqs <= 45.0)
+    hi_cap = min(45.0, float(h_freq)) if (h_freq is not None and float(h_freq) > 0.5) else 45.0
+    hi_cap = min(hi_cap, 0.5 * sf)
+    f_mask = (freqs >= 0.5) & (freqs <= hi_cap)
     psd_sub = psd_uv[:, :, f_mask] if np.any(f_mask) else psd_uv
     psd_sum = np.maximum(np.sum(psd_sub, axis=-1, keepdims=True), 1e-24)
     p_norm = np.maximum(psd_sub / psd_sum, 1e-18)
     n_fbins = max(2, psd_sub.shape[-1])
     spec_en_ep = -np.sum(p_norm * np.log2(p_norm), axis=-1) / math.log2(n_fbins)  # (n_clean, n_ch)
 
-    # Hjorth Parameters vectorized on clean epochs
+    # Hjorth Parameters vectorized on clean epochs (pass sf then divide by 2*pi so Mobility is true Hz)
     hj_act_ep = np.var(eeg_clean, axis=-1)
-    hj_mob_ep, hj_comp_ep = antropy.hjorth_params(eeg_clean, axis=-1)
+    hj_mob_ep, hj_comp_ep = antropy.hjorth_params(eeg_clean, sf=float(sf), axis=-1)
+    hj_mob_ep = hj_mob_ep / (2.0 * math.pi)
 
-    # Downsample to ~100-150 Hz (> 2.2 * h_freq) for fast, unbiased LZC and Permutation Entropy
-    eff_hi = min(45.0, float(h_freq) if (h_freq and h_freq > 0) else 45.0)
-    target_sf = max(100.0, 2.3 * eff_hi)
-    decim = max(1, int(sf // target_sf))
-    eeg_dec = eeg_clean[:, :, ::decim] if decim > 1 else eeg_clean
+    # Anti-aliased polyphase resampling to a single canonical 100 Hz target rate for comparable LZC & PE
+    target_sf = 100.0
+    if sf > target_sf + 1e-3:
+        if abs(sf - round(sf)) < 1e-3:
+            frac = Fraction(100, int(round(sf)))
+        else:
+            frac = Fraction(target_sf / sf).limit_denominator(1000)
+        eeg_dec = scipy_signal.resample_poly(eeg_clean, frac.numerator, frac.denominator, axis=-1, padtype="line")
+    else:
+        eeg_dec = eeg_clean
+
+    if eeg_dec.shape[-1] < 4:
+        return {"status": "empty", "message": "Epoch too short after decimation for complexity."}, pd.DataFrame()
 
     lzc_ep = np.empty((n_clean, n_ch), dtype=np.float64)
     perm_ep = np.empty((n_clean, n_ch), dtype=np.float64)
@@ -1049,9 +1249,11 @@ def compute_complexity_analysis(
         if t1 - t0 < 1e-5:
             continue
         bin_centers.append(round(0.5 * (t0 + t1), 4))
-        m = (ep_center_min >= t0) & (ep_center_min <= t1)
-        if not np.any(m):
-            m = (ep_t0_min < t1) & (ep_t1_min > t0)
+        is_last = bi == (len(bin_edges) - 2)
+        m = (ep_center_min >= t0) & ((ep_center_min <= t1) if is_last else (ep_center_min < t1))
+        # Fall back to interval overlap when epochs exceed bin width so narrow bins are not left empty.
+        if not np.any(m) and float(ep_dur) > bin_w_sec:
+            m = (ep_t0_min < t1 - 1e-9) & (ep_t1_min > t0 + 1e-9)
         if np.any(m):
             tc_series["LZC"].append(round(float(np.nanmean(lzc_ep[m])), 4))
             tc_series["Perm_Entropy"].append(round(float(np.nanmean(perm_ep[m])), 4))
@@ -1098,7 +1300,12 @@ def compute_posterior_hot_zone(
     clean_psd_bundle: dict[str, Any] | None,
     use_median: bool = False,
 ) -> dict[str, Any]:
-    """Compute Siclari-style Posterior Hot Zone metrics across parietal/occipital channels."""
+    """Compute Siclari-style Posterior Hot Zone metrics across parietal/occipital channels.
+
+    Uses absolute ``uV**2`` power in SWA (1–4 Hz) and HF (20–45 Hz), yielding
+    ``hot_zone_index = ln(Post_HF) - ln(Post_SWA)`` and ``frontal_post_swa_ratio``,
+    or ``status: "absent"``.
+    """
     if (
         clean_psd_bundle is None
         or clean_psd_bundle.get("n_clean", 0) <= 0
@@ -1121,14 +1328,14 @@ def compute_posterior_hot_zone(
 
     freqs = np.asarray(clean_psd_bundle["freqs"], dtype=np.float64)
     f_hi = float(freqs[-1]) if freqs.size else 45.0
-    psd_ep = np.asarray(clean_psd_bundle["psd_uv"], dtype=np.float64)
-    psd_ch = np.median(psd_ep, axis=0) if use_median else np.mean(psd_ep, axis=0)
+    psd_ch = aggregate_psd_uv(clean_psd_bundle, use_median=use_median)
 
     hz_bands: list[tuple[float, float, str]] = []
     if f_hi > 1.5:
         hz_bands.append((1.0, min(4.0, f_hi), "Post_SWA"))
     if f_hi > 20.5:
         hz_bands.append((20.0, min(45.0, f_hi), "Post_HF"))
+    hz_bands = filter_valid_bands(hz_bands, freqs)
     if not hz_bands:
         return {"status": "absent", "message": "Frequency range too narrow for Hot Zone.", "channels": post_chs}
 
@@ -1170,20 +1377,31 @@ def compute_wpli_connectivity(
     hot_zone: dict[str, Any] | None = None,
     rec_label: str = "",
     segment_idx: int | None = None,
+    *,
+    eeg_ep: np.ndarray | None = None,
+    eeg_picks: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame]:
-    """Compute debiased-style weighted Phase Lag Index (wPLI) matrices and pair summaries across clean epochs."""
+    """Compute debiased squared wPLI (``dwPLI²``, Vinck et al., 2011 Eq. 32) across clean sub-segments.
+
+    Accepts optional pre-epoched ``eeg_ep`` in **Volts**; segments epochs into
+    ``min(4 s, ep_dur)`` 50%-overlap Hanning windows (requiring ``>= 4`` chunks and
+    ``>= 2`` EEG channels), clips ``dwPLI²`` to ``[0, 1]``, summarizes Global,
+    Frontal–Parietal, and Inter-hemispheric means, and merges optional ``hot_zone`` into
+    the summary row. Returns ``(json_payload, pairs_df, batch_summary_df)``.
+    """
     awake_num = (segment_idx + 1) if segment_idx is not None else 1
     if selected_segment is None or clean_ep_mask is None or not np.any(clean_ep_mask):
         return {
             "status": "empty",
-            "message": "No clean epochs available for wPLI functional connectivity.",
+            "message": "No clean epochs available for dwPLI² functional connectivity.",
         }, pd.DataFrame(), pd.DataFrame()
 
-    eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
+    if eeg_picks is None:
+        eeg_picks = mne.pick_types(selected_segment.info, eeg=True)
     if len(eeg_picks) < 2:
         return {
             "status": "empty",
-            "message": "Need at least 2 EEG channels to compute wPLI connectivity.",
+            "message": "Need at least 2 EEG channels to compute dwPLI² connectivity.",
         }, pd.DataFrame(), pd.DataFrame()
 
     sf = float(selected_segment.info["sfreq"])
@@ -1191,13 +1409,16 @@ def compute_wpli_connectivity(
     n_ep_mask = len(clean_ep_mask)
     n_used = n_ep_mask * ep_samps
     if ep_samps < 16 or n_used > int(selected_segment.n_times):
-        return {"status": "empty", "message": "Invalid epoch geometry for wPLI."}, pd.DataFrame(), pd.DataFrame()
+        return {"status": "empty", "message": "Invalid epoch geometry for dwPLI²."}, pd.DataFrame(), pd.DataFrame()
 
     eeg_names = [selected_segment.ch_names[p] for p in eeg_picks]
-    raw_uv = selected_segment.get_data(picks=eeg_picks, start=0, stop=n_used) * 1e6
-    eeg_ep = raw_uv.reshape(len(eeg_picks), n_ep_mask, ep_samps).transpose(1, 0, 2)
     valid_idx = np.flatnonzero(clean_ep_mask)
-    eeg_clean = eeg_ep[valid_idx]  # (n_clean, n_ch, ep_samps)
+    if eeg_ep is not None and eeg_ep.shape[:2] == (n_ep_mask, len(eeg_picks)) and eeg_ep.shape[2] == ep_samps:
+        eeg_clean = eeg_ep[valid_idx] * 1e6
+    else:
+        raw_uv = selected_segment.get_data(picks=eeg_picks, start=0, stop=n_used) * 1e6
+        eeg_ep_arr = raw_uv.reshape(len(eeg_picks), n_ep_mask, ep_samps).transpose(1, 0, 2)
+        eeg_clean = eeg_ep_arr[valid_idx]  # (n_clean, n_ch, ep_samps)
 
     sub_len = min(int(round(4.0 * sf)), ep_samps)
     step = max(1, sub_len // 2)
@@ -1210,13 +1431,14 @@ def compute_wpli_connectivity(
         if pos == 0:
             seg_chunks.append(eeg_clean[ei])
 
-    if len(seg_chunks) < 2:
+    if len(seg_chunks) < 4:
         return {
             "status": "empty",
-            "message": "Need at least 2 clean EEG segments to estimate phase-lag connectivity.",
+            "message": "Need at least 4 clean EEG segments to estimate debiased squared wPLI (dwPLI²) connectivity.",
         }, pd.DataFrame(), pd.DataFrame()
 
     segs = np.stack(seg_chunks, axis=0)  # (N_seg, n_ch, sub_len)
+    segs = segs - np.mean(segs, axis=-1, keepdims=True)
     win = np.hanning(segs.shape[-1])[None, None, :]
     X = np.fft.rfft(segs * win, axis=-1)
     freqs = np.fft.rfftfreq(segs.shape[-1], d=1.0 / sf)
@@ -1264,19 +1486,25 @@ def compute_wpli_connectivity(
 
     band_mats: dict[str, np.ndarray] = {}
     for lo, hi, b_name in bands:
-        f_idx = np.flatnonzero((freqs >= lo) & (freqs <= hi))
+        f_idx = np.flatnonzero((freqs >= lo) & (freqs <= hi) & (freqs < 0.5 * sf - 1e-9))
         if f_idx.size == 0:
             continue
         band_names.append(b_name)
         mat_acc = np.zeros((n_ch, n_ch), dtype=np.float64)
         for fi in f_idx:
             xf = X[:, :, fi]  # (N_seg, n_ch)
+            # Vinck et al. (2011) Eq. 32 estimator: ((sum Im)^2 - sum Im^2) / ((sum |Im|)^2 - sum Im^2).
             im_s = np.imag(xf[:, :, None] * np.conj(xf[:, None, :]))
-            num = np.abs(np.mean(im_s, axis=0))
-            den = np.mean(np.abs(im_s), axis=0)
-            mat_acc += np.where(den > 1e-20, num / den, 0.0)
+            sum_im = np.sum(im_s, axis=0)
+            sum_abs = np.sum(np.abs(im_s), axis=0)
+            sum_sq = np.sum(im_s * im_s, axis=0)
+            num = sum_im * sum_im - sum_sq
+            den = sum_abs * sum_abs - sum_sq
+            safe_den = np.where(den > 1e-20, den, 1.0)
+            mat_acc += np.where(den > 1e-20, num / safe_den, 0.0)
         mat = mat_acc / float(len(f_idx))
         np.fill_diagonal(mat, 0.0)
+        # Clip small negative finite-sample debiasing overshoot to [0, 1].
         mat = np.clip(0.5 * (mat + mat.T), 0.0, 1.0)
         band_mats[b_name] = mat
         matrices_out[b_name] = np.round(mat, 4).tolist()
@@ -1299,9 +1527,9 @@ def compute_wpli_connectivity(
         }
 
         safe_b = b_name.replace(" ", "_")
-        batch_row[f"{safe_b}_Global_wPLI"] = g_mean
-        batch_row[f"{safe_b}_Frontal_Parietal_wPLI"] = fp_mean
-        batch_row[f"{safe_b}_InterHem_wPLI"] = ih_mean
+        batch_row[f"{safe_b}_Global_dwPLI2"] = g_mean
+        batch_row[f"{safe_b}_Frontal_Parietal_dwPLI2"] = fp_mean
+        batch_row[f"{safe_b}_InterHem_dwPLI2"] = ih_mean
 
     pair_rows: list[dict[str, Any]] = []
     for i in range(n_ch):
@@ -1316,7 +1544,7 @@ def compute_wpli_connectivity(
                 "Homologous_LR": "Yes" if (eeg_names[i], eeg_names[j]) in lr_pair_set else "No",
             }
             for b_name in band_names:
-                row_p[f"{b_name}_wPLI"] = round(float(band_mats[b_name][i, j]), 4)
+                row_p[f"{b_name}_dwPLI2"] = round(float(band_mats[b_name][i, j]), 4)
             pair_rows.append(row_p)
 
     pairs_df = pd.DataFrame(pair_rows)
@@ -1338,7 +1566,7 @@ def compute_wpli_connectivity(
 
 
 def auto_detect_physiology_channels(ch_names: list[str]) -> dict[str, str]:
-    """Auto-detect ECG, Chin EMG, and Respiration channels from recording channel names."""
+    """Auto-detect ECG, Chin/Submental EMG (preferred over generic EMG, excluding limb leads), and Respiration leads."""
     ecg_ch = ""
     emg_chin = ""
     emg_any = ""
@@ -1369,6 +1597,7 @@ def _compute_stim_delta(
     values: list[float],
     stim_min: float | None,
 ) -> dict[str, Any] | None:
+    """Compute pre (``< stim_min``) vs post (``>= stim_min``) mean and ``delta``, or ``None`` if either side is empty."""
     if stim_min is None or not times_min or not values:
         return None
     t_arr = np.asarray(times_min, dtype=np.float64)
@@ -1398,7 +1627,15 @@ def compute_physiology_analysis(
     rec_label: str = "",
     segment_idx: int | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Analyze autonomic ECG/HRV, Chin EMG atonia & twitches, and Respiration across the pre-awakening window."""
+    """Analyze cardiac ECG/HRV, Chin EMG atonia/twitches, and Respiration across ``[-total_dur_min, 0.0]`` min.
+
+    - **ECG**: ``5–25 Hz`` bandpass, QRS envelope + polarity lock, ``[300, 2000] ms`` and
+      +/-25% median RR filter -> HR (BPM), SDNN & adjacent-beat RMSSD (ms), 5 s trace.
+    - **EMG**: ``10–90 Hz`` + ``Q=30`` notch harmonics, 1 s RMS (uV), Ferri (2010) REM
+      Atonia Index (requiring ``>= 30`` REM s), 100 ms RMS twitches, 5 s trace.
+    - **Resp**: ``0.08–0.8 Hz`` (native units), IBI ``[1.5, 15] s`` -> breaths/min, IBI SD (s), 10 s trace.
+    Returns ``(json_payload, summary_df)``.
+    """
     awake_num = (segment_idx + 1) if segment_idx is not None else 1
     if selected_segment is None or selected_segment.n_times < 30:
         return {"status": "empty", "message": "No preprocessed recording loaded."}, pd.DataFrame()
@@ -1441,13 +1678,34 @@ def compute_physiology_analysis(
             prom = max(1e-6, float(np.percentile(qrs_env, 95) * 0.22))
             raw_pks, _ = scipy_signal.find_peaks(qrs_env, distance=max(1, int(round(0.35 * sf))), prominence=prom)
             ref_rad = max(1, int(round(0.08 * sf)))
+            # Determine dominant QRS polarity across candidates so biphasic R/S waves never alternate
+            pos_vals: list[float] = []
+            neg_vals: list[float] = []
+            for p in raw_pks:
+                i0 = max(0, p - ref_rad)
+                i1 = min(n_times, p + ref_rad + 1)
+                win_sig = ecg_f[i0:i1]
+                if win_sig.size:
+                    pos_vals.append(float(np.max(win_sig)))
+                    neg_vals.append(float(-np.min(win_sig)))
+            use_pos = bool(not pos_vals or np.median(pos_vals) >= np.median(neg_vals))
+            refrac_samps = max(1, int(round(0.30 * sf)))
             r_peaks: list[int] = []
             for p in raw_pks:
                 i0 = max(0, p - ref_rad)
                 i1 = min(n_times, p + ref_rad + 1)
-                pk_exact = i0 + int(np.argmax(np.abs(ecg_f[i0:i1])))
-                if not r_peaks or (pk_exact - r_peaks[-1]) >= max(1, int(round(0.30 * sf))):
+                win_sig = ecg_f[i0:i1]
+                if not win_sig.size:
+                    continue
+                pk_exact = i0 + int(np.argmax(win_sig) if use_pos else np.argmin(win_sig))
+                if not r_peaks or (pk_exact - r_peaks[-1]) >= refrac_samps:
                     r_peaks.append(pk_exact)
+                else:
+                    # Keep whichever peak inside the refractory window has larger R-wave amplitude.
+                    cur_amp = ecg_f[pk_exact] if use_pos else -ecg_f[pk_exact]
+                    prev_amp = ecg_f[r_peaks[-1]] if use_pos else -ecg_f[r_peaks[-1]]
+                    if cur_amp > prev_amp:
+                        r_peaks[-1] = pk_exact
 
             r_arr = np.asarray(r_peaks, dtype=np.int64)
             rr_s = np.diff(r_arr) / sf if r_arr.size >= 2 else np.empty(0, dtype=np.float64)
@@ -1512,7 +1770,7 @@ def compute_physiology_analysis(
     if res_emg:
         emg_uv = selected_segment.get_data(picks=[res_emg])[0] * 1e6
         nyq = 0.5 * sf
-        hi_emg = min(100.0, nyq - 1.0)
+        hi_emg = min(90.0, nyq - 1.0)
         if hi_emg > 15.0 and n_times > int(2.0 * sf):
             sos_emg = scipy_signal.butter(4, [10.0, hi_emg], btype="bandpass", fs=sf, output="sos")
             emg_f = scipy_signal.sosfiltfilt(sos_emg, emg_uv)
@@ -1522,7 +1780,7 @@ def compute_physiology_analysis(
                         b_n, a_n = scipy_signal.iirnotch(float(hk), 30.0, fs=sf)
                         emg_f = scipy_signal.filtfilt(b_n, a_n, emg_f)
 
-            # 1-second RMS and 5-second binned trace
+            # 1-second RMS across window
             samps_1s = max(1, int(round(1.0 * sf)))
             n_1s = n_times // samps_1s
             rms_1s = np.sqrt(np.mean(emg_f[:n_1s * samps_1s].reshape(n_1s, samps_1s) ** 2, axis=1)) if n_1s > 0 else np.empty(0)
@@ -1541,13 +1799,20 @@ def compute_physiology_analysis(
 
             atonia_idx = None
             if int(np.sum(rem_1s_mask)) >= 30 and n_1s >= 30:
+                # Ferri et al. (2010) REM Atonia Index: P(amp <= 1 uV) / (1 - P(1 < amp <= 2 uV))
+                # computed after subtracting a 60 s centered minimum noise floor.
                 rect_1s = np.mean(np.abs(emg_f[:n_1s * samps_1s].reshape(n_1s, samps_1s)), axis=1)
                 bg_min = pd.Series(rect_1s).rolling(60, center=True, min_periods=1).min().to_numpy()
                 norm_amp = np.maximum(0.0, rect_1s - bg_min)
                 rem_amp = norm_amp[rem_1s_mask]
                 p_le1 = float(np.mean(rem_amp <= 1.0))
                 p_1_2 = float(np.mean((rem_amp > 1.0) & (rem_amp <= 2.0)))
-                atonia_idx = round(float(np.clip(p_le1 / max(1e-6, 1.0 - p_1_2), 0.0, 1.0)), 3)
+                denom = 1.0 - p_1_2
+                atonia_idx = (
+                    round(float(np.clip(p_le1 / denom, 0.0, 1.0)), 3)
+                    if denom > 1e-6
+                    else None
+                )
 
             # Phasic Twitch detection on 100 ms RMS bins
             samps_100ms = max(1, int(round(0.1 * sf)))
@@ -1558,7 +1823,7 @@ def compute_physiology_analysis(
                 tonic_base = float(np.percentile(rms_100, 25))
                 tw_thresh = max(3.0 * tonic_base, tonic_base + 5.0)
                 above = rms_100 > tw_thresh
-                # Merge gaps < 0.5s (5 bins)
+                # Merge bursts with index step <= 5 (empty gap < 0.5 s)
                 idx_on = np.flatnonzero(above)
                 if idx_on.size > 0:
                     bursts: list[list[int]] = [[int(idx_on[0]), int(idx_on[0])]]
@@ -1592,6 +1857,7 @@ def compute_physiology_analysis(
             emg_out = {
                 "detected": True,
                 "channel": res_emg,
+                "filter_range_hz": f"10–{hi_emg:g} Hz",
                 "mean_rms_uv": mean_rms,
                 "atonia_index": atonia_idx,
                 "twitch_count": int(twitch_cnt),

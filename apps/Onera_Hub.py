@@ -8,8 +8,6 @@ import atexit
 import ctypes
 import inspect
 import os
-import signal
-import socket
 import sys
 import threading
 import time
@@ -22,7 +20,11 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def _ensure_stdio() -> None:
-    """Redirect missing stdio streams when launched via pythonw.exe on Windows."""
+    """Redirect missing stdio streams when launched via pythonw.exe on Windows.
+
+    Falls back from ``.onera_sessions/hub.log`` (line-buffered append) to
+    ``os.devnull`` if the log directory or file cannot be opened.
+    """
     if sys.stdout is not None and sys.stderr is not None:
         return
     log_dir = _REPO_ROOT / ".onera_sessions"
@@ -53,39 +55,22 @@ if os.name == "nt":
 
 import uvicorn  # noqa: E402
 
+from onera_common.server import OneraServer, pick_free_port  # noqa: E402
 from onera_hub.backend import app, hub_manager, lifecycle  # noqa: E402
 from onera_hub.manager import ICON_PATH, apply_window_icon  # noqa: E402
 
 
-def _pick_free_port(host: str) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
+def _start_server_thread(host: str, port: int) -> tuple[OneraServer, threading.Thread]:
+    """Start the Hub FastAPI/Uvicorn server on a daemon thread.
 
+    Args:
+        host: Host interface to bind (e.g., ``"127.0.0.1"``).
+        port: TCP port to listen on.
 
-class _HubServer(uvicorn.Server):
-    """Uvicorn server subclass with clean shutdown hooks."""
-
-    def handle_exit(self, sig: int, frame: object) -> None:
-        lifecycle.mark_shutting_down()
-        hub_manager.shutdown_all()
-        super().handle_exit(sig, frame)
-
-    def install_signal_handlers(self) -> None:
-        try:
-            super().install_signal_handlers()
-        except (OSError, ValueError):
-            pass
-        for sig_name in ("SIGHUP", "SIGBREAK"):
-            sig = getattr(signal, sig_name, None)
-            if sig is not None:
-                try:
-                    signal.signal(sig, self.handle_exit)
-                except (OSError, ValueError):
-                    pass
-
-
-def _start_server_thread(host: str, port: int) -> tuple[_HubServer, threading.Thread]:
+    Returns:
+        Tuple ``(server, thread)`` once ``server.started`` becomes true, the
+        thread exits, or the 15 s (300 x 0.05 s) startup poll expires.
+    """
     config = uvicorn.Config(
         app,
         host=host,
@@ -93,7 +78,7 @@ def _start_server_thread(host: str, port: int) -> tuple[_HubServer, threading.Th
         log_level="warning",
         timeout_graceful_shutdown=2,
     )
-    server = _HubServer(config)
+    server = OneraServer(config, lifecycle=lifecycle, on_exit_cb=hub_manager.shutdown_all)
 
     def _run_srv() -> None:
         try:
@@ -118,10 +103,24 @@ def _start_server_thread(host: str, port: int) -> tuple[_HubServer, threading.Th
 
 def _run_browser_fallback(
     url: str,
-    server: _HubServer,
+    server: OneraServer,
     server_thread: threading.Thread,
     open_browser: bool,
 ) -> int:
+    """Run Onera Hub in headless/browser mode when native pywebview is unused.
+
+    Configures a 5.0 s browser auto-exit grace period via ``lifecycle``, optionally
+    opens ``url`` in the default browser, and blocks until server exit or Ctrl-C.
+
+    Args:
+        url: Base HTTP URL of the running Hub server.
+        server: Running ``OneraServer`` instance.
+        server_thread: Daemon thread running ``server.run()``.
+        open_browser: Whether to open ``url`` automatically in the system browser.
+
+    Returns:
+        Process exit code ``0``.
+    """
     hub_manager.set_native_mode(False)
     lifecycle.configure(
         shutdown_callback=lambda: setattr(server, "should_exit", True),
@@ -145,6 +144,18 @@ def _run_browser_fallback(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for launching the unified Onera Hub desktop application.
+
+    Parses ``--host``, ``--port``, ``--browser``, and ``--no-browser``, starts the
+    background Hub server, kicks off async update/release checks, and opens a
+    native pywebview window (falling back to browser mode if unavailable).
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Integer process exit code (``0`` on normal shutdown).
+    """
     parser = argparse.ArgumentParser(description="Launch the unified Onera Hub desktop application.")
     parser.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=0, help="TCP port to bind (default: 0 = automatic free port)")
@@ -152,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Run Hub server without opening a window or browser")
     args = parser.parse_args(argv)
 
-    port = int(args.port) if int(args.port) > 0 else _pick_free_port(args.host)
+    port = int(args.port) if int(args.port) > 0 else pick_free_port(args.host)
     url = f"http://{args.host}:{port}/"
 
     hub_manager.set_launch_browser_flag(bool(args.browser))
@@ -193,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
         storage_dir = _REPO_ROOT / ".onera_sessions" / "webview_cache"
         storage_dir.mkdir(parents=True, exist_ok=True)
 
+        # Probe start() signature for pywebview 5.x/6.x compatibility; skip icon= on
+        # Windows because WinForms ignores it (handled via shown/loaded HWND hooks above).
         start_kwargs: dict[str, object] = {}
         sig_params = inspect.signature(webview.start).parameters
         if "private_mode" in sig_params:

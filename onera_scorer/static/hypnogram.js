@@ -1,7 +1,16 @@
-/* Persistent HTML5 Canvas Hypnogram Controller for Onera SleepScorer */
+/* Persistent HTML5 Canvas Hypnogram Controller for Onera SleepScorer.
+ * Exposes window.OneraHypnogram = { create }.
+ * Coordinates: 1-based epoch X where epoch i spans [i + 1, i + 2] (marker at i + 1),
+ * stage Y in [-0.65 (UNS), 0 (N3), 1 (N2), 2 (N1), 3 (REM), 4 (W)], confidence scaled to [0, 4],
+ * and per-recording/mode zoom state persisted in viewStates. */
 (function () {
   "use strict";
 
+  /**
+   * Create an interactive HTML5 canvas hypnogram controller.
+   * @param {Object} opts - DOM elements, initial `theme`, and `onSelectEpochs` / `onRangeAction` callbacks.
+   * @returns {Object} Public API: setSession, updateState, setSelection, previewEpoch, setTheme, resizeAndDraw.
+   */
   function createHypnogramController(opts) {
     var canvas = document.getElementById("onera_hypno_canvas");
     var wrap = document.getElementById("onera_hypno_wrap");
@@ -25,18 +34,26 @@
     var hoverKind = null, hoverIdx = -1;
     var boxRect = null;
     var isDragging = false, dragKind = null, dragStartPx = null, dragStartX0 = 0, dragStartX1 = 0, dragMoved = false;
-    var drawRaf = null, panAnimId = null;
+    var drawRaf = null, panAnimId = null, panAnimTarget = null;
     var cachedW = 0, cachedH = 0;
     var labelSpriteCache = new Map();
     var labelSpriteMeta = "";
+    /** Normalize a theme identifier to "dark", "night", or "light". */
     function normTheme(t) {
       if (t === "night" || t === "dark" || t === "light") return t;
       return t ? "dark" : "light";
     }
-    var themeMode = normTheme(opts && (opts.theme !== undefined ? opts.theme : opts.isDark));
+    var themeMode = normTheme(opts && opts.theme);
     var cachedTheme = null;
     var wakeHatchCache = {};
 
+    /**
+     * Build and cache a seamless 8x8 CSS px diagonal hatch CanvasPattern for wake blocks.
+     * @param {CanvasRenderingContext2D} targetCtx
+     * @param {string} mode - Theme mode cache key ("dark" | "night" | "light").
+     * @param {string} stripeColor - Stroke CSS color for hatch lines.
+     * @returns {CanvasPattern|null}
+     */
     function getWakeHatchPattern(targetCtx, mode, stripeColor) {
       if (wakeHatchCache[mode]) return wakeHatchCache[mode];
       try {
@@ -47,6 +64,7 @@
         if (!pctx) return null;
         pctx.strokeStyle = stripeColor;
         pctx.lineWidth = 1;
+        // Include corner wrap-around diagonals so adjacent 8x8 tiles join without seams.
         pctx.beginPath();
         pctx.moveTo(0, 8);
         pctx.lineTo(8, 0);
@@ -65,12 +83,14 @@
     var lastCursor = "";
     var tipVisible = false, lastTipHtml = "", tipW = 180, tipH = 60, lastTipLeft = null, lastTipTop = null;
 
+    /** Return the full 1-based X-axis domain `{ fullMin, fullMax, fullSpan }` (0.5-epoch padded). */
     function getFullBounds() {
       var fullMin = payload ? payload.fullMin : 0.5;
       var fullMax = payload ? payload.fullMax : 1.5;
       return { fullMin: fullMin, fullMax: fullMax, fullSpan: Math.max(1, fullMax - fullMin) };
     }
 
+    /** Clamp `[a, b]` to valid epoch bounds while enforcing a minimum 10-epoch zoom span. */
     function clampRange(a, b) {
       var fb = getFullBounds();
       var minSpan = Math.min(fb.fullSpan, 10);
@@ -83,16 +103,19 @@
       return [Math.max(fb.fullMin, a), Math.min(fb.fullMax, b)];
     }
 
+    /** Cancel any active rAF pan animation and clear its target state. */
     function stopPanAnim() {
+      panAnimTarget = null;
       if (panAnimId !== null) {
         cancelAnimationFrame(panAnimId);
         panAnimId = null;
       }
     }
 
-    // Snap 1 px strokes to half-pixel centers so gridlines and frame borders stay crisp.
+    /** Snap 1 CSS px strokes to half-pixel centers so gridlines and frame borders stay crisp. */
     function snapHalf(v) { return Math.floor(v) + 0.5; }
 
+    /** Re-read cached container width/height in CSS pixels from layout bounds. */
     function refreshMetrics() {
       var w = (wrap && wrap.clientWidth) || (canvas && canvas.clientWidth) || 0;
       var h = (wrap && wrap.clientHeight) || (canvas && canvas.clientHeight) || 0;
@@ -100,6 +123,7 @@
       if (h > 0) cachedH = h;
     }
 
+    /** Compute plot box metrics (`W`, `H`, `plotW`, `plotH`, `stageTop`, `stageH`) in CSS px. */
     function getMetrics() {
       if (cachedW <= 0 || cachedH <= 0) refreshMetrics();
       var W = cachedW || 800;
@@ -115,6 +139,7 @@
       };
     }
 
+    /** Binary-search the first index in sorted array `arr` with `arr[i] >= target`. */
     function lowerBound(arr, target) {
       var lo = 0, hi = arr.length;
       while (lo < hi) {
@@ -125,6 +150,14 @@
       return lo;
     }
 
+    /** Return an already-cached haloed epoch label sprite without allocating during active pan/drag. */
+    function peekLabelSprite(txt, fillCol, dpr, mode) {
+      var metaKey = mode + "|" + dpr.toFixed(3);
+      if (labelSpriteMeta !== metaKey) return null;
+      return labelSpriteCache.get(txt + "|" + fillCol) || null;
+    }
+
+    /** Return or render a cached DPR-scaled offscreen canvas sprite for a decluttered epoch label. */
     function getLabelSprite(txt, fillCol, haloCol, dpr, mode) {
       var metaKey = mode + "|" + dpr.toFixed(3);
       if (labelSpriteMeta !== metaKey || labelSpriteCache.size > 400) {
@@ -156,11 +189,13 @@
       return entry;
     }
 
+    /** Convert between 1-based epoch X coordinates, stage Y values, and CSS pixels inside `m`. */
     function xToPx(x, m) { return padL + ((x - st.x0) / (st.x1 - st.x0)) * m.plotW; }
     function pxToX(px, m) { return st.x0 + ((px - padL) / m.plotW) * (st.x1 - st.x0); }
     function yToPx(y, m) { return m.stageTop + m.stageH - ((y - yMin) / (yMax - yMin)) * m.stageH; }
     function pxToY(py, m) { return yMin + ((m.stageTop + m.stageH - py) / m.stageH) * (yMax - yMin); }
 
+    /** Zero-pad integers below 10 and format wall-clock or non-negative elapsed seconds (`HH:MM[:SS]`). */
     function pad2(n) { return n < 10 ? "0" + n : String(n); }
     function fmtClock(totalSec, withSec) {
       var s = Math.round(totalSec);
@@ -174,6 +209,7 @@
       return withSec ? (pad2(h) + ":" + pad2(m) + ":" + pad2(sc)) : (pad2(h) + ":" + pad2(m));
     }
 
+    /** Return the cached color palette object for the active `themeMode`. */
     function getHypTheme() {
       var mode = themeMode;
       if (cachedTheme && cachedTheme._mode === mode) return cachedTheme;
@@ -226,10 +262,12 @@
       return cachedTheme;
     }
 
+    /** Update canvas CSS cursor only when it changes to avoid redundant style writes. */
     function setCanvasCursor(c) {
       if (canvas && c !== lastCursor) { lastCursor = c; canvas.style.cursor = c; }
     }
 
+    /** Derive and apply the canvas cursor from drag, hover, tool mode, and `shiftHeld`. */
     function syncCanvasCursor(shiftHeld) {
       if (!st) return;
       if (isDragging) {
@@ -241,6 +279,7 @@
       }
     }
 
+    /** Sync toolbar toggle button states and canvas cursor with `st`. */
     function updateButtonsUI() {
       if (!st) return;
       if (pBtnEl) pBtnEl.classList.toggle("is-active", st.dragMode === "pan");
@@ -251,10 +290,12 @@
       syncCanvasCursor(false);
     }
 
+    /** Hide the floating hover tooltip when visible. */
     function hideTip() {
       if (tip && tipVisible) { tip.style.display = "none"; tipVisible = false; }
     }
 
+    /** Measure and position the floating HTML tooltip at `(cx, cy)` inside plot bounds `m`. */
     function showTip(htmlStr, cx, cy, m) {
       if (!tip) return;
       // Measure off-screen at (0,0) while hidden so container-edge text wrapping does not skew box dimensions.
@@ -279,6 +320,7 @@
       if (needMeasure) tip.style.visibility = "visible";
     }
 
+    /** Render grid, wake blocks, events, stage traces, ART/MA overlays, selection rings, labels, and axis ticks. */
     function draw() {
       if (!canvas || !ctx || !payload || !st) return false;
       var m = getMetrics();
@@ -387,7 +429,7 @@
         if (hasLights) { ctx.strokeStyle = th.evLightsLine; ctx.stroke(); }
       }
 
-      // Optional Confidence (%) curve in Auto mode
+      // Optional Confidence (%) curve when YASA probabilities are available (Auto / Consensus+YASA)
       if (!payload.isManual && st.showConf && payload.conf.length) {
         var c0 = Math.max(0, Math.floor(st.x0) - 2);
         var c1 = Math.min(payload.nEp - 1, Math.ceil(st.x1) + 1);
@@ -416,7 +458,7 @@
         var inRun = false, needMove = true, prevYVal = 0;
         for (var si = sStart; si <= sEnd; si++) {
           var sv = sY[si];
-          if (payload.isManual && sv < -0.5) {
+          if (sv < -0.5) {
             inRun = false; needMove = true;
           } else if (isArt[si]) {
             prevYVal = sv; inRun = true; needMove = true;
@@ -445,6 +487,7 @@
           var rStart = siA, ay = toY(sY[siA]);
           while (siA + 1 <= sEnd && isArt[siA + 1] && sY[siA + 1] === sY[rStart]) siA++;
           var ax0 = toX(rStart + 1), ax1 = toX(siA + 2);
+          // Ensure single-epoch ART spans stay visible even at full-night zoom.
           if ((ax1 - ax0) < 2.5) { var amid = 0.5 * (ax0 + ax1); ax0 = amid - 1.25; ax1 = amid + 1.25; }
           ctx.moveTo(ax0, ay);
           ctx.lineTo(ax1, ay);
@@ -486,7 +529,7 @@
         }
       }
 
-      // Interactive epoch dots batched by theme-aware pastel color (ART as coral squares)
+      // Interactive epoch dots batched by theme-aware pastel color (ART as coral squares; moveTo before arc avoids chords)
       var visIdx = payload.visIdx, visKind = payload.visKind || [], visR = payload.visR;
       var colGroups = {}, artDots = [];
       var visStart = lowerBound(visIdx, Math.floor(st.x0) - 2);
@@ -499,10 +542,12 @@
           artDots.push(toX(ep1), toY(sY[origIdx]), st.selSet.has(origIdx) ? 4.8 : 4.0);
           continue;
         }
+        if (st.selSet.has(origIdx)) continue;
         var vk = visKind[vi] || "norm";
-        if (vk === "ma_only" && !st.selSet.has(origIdx)) continue;
+        // ma_only markers are drawn exclusively as "+MA" carets/rail ticks, not stage dots.
+        if (vk === "ma_only") continue;
         var col = th.dots[vk] || th.dots.norm;
-        var rad = st.selSet.has(origIdx) ? 5.0 : visR[vi];
+        var rad = visR[vi];
         var grp = colGroups[col];
         if (!grp) { grp = []; colGroups[col] = grp; }
         grp.push(toX(ep1), toY(sY[origIdx]), rad);
@@ -533,14 +578,15 @@
       if (hoverKind === "epoch" && hoverIdx >= 0 && hoverIdx < visIdx.length) {
         var hOrig = visIdx[hoverIdx];
         var hx = toX(hOrig + 1), hy = toY(sY[hOrig]);
+        var hRad = st.selSet.has(hOrig) ? 5.0 : (visR[hoverIdx] || 3.5);
         ctx.strokeStyle = th.hoverHalo;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(hx, hy, (visR[hoverIdx] || 3.5) + 2.5, 0, Math.PI * 2);
+        ctx.arc(hx, hy, hRad + 2.5, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Selected epoch highlight dots and focus rings (preserving flagged/edited colors)
+      // Selected epoch highlight dots and 4-layer focus rings (inner dot, outer halo r=9.5, separator r=5.8, ring r=7.2)
       if (st.selSet.size > 0) {
         var selGroups = {};
         st.selSet.forEach(function (selI) {
@@ -628,10 +674,13 @@
         }
       }
 
-      // Dynamically decluttered Epoch # labels in Auto mode (cached haloed sprites)
+      // Dynamically decluttered Epoch # labels in Auto & Consensus modes (cached haloed sprites)
       if (!payload.isManual && st.showLabels && payload.lblIdx.length) {
         var lIdx = payload.lblIdx, lEd = payload.lblEd;
+        // Track last drawn X per quantized stage row so stacked stages do not suppress neighboring rows.
         var lastXByRow = {};
+        var isMoving = (panAnimId !== null || isDragging);
+        var directCtxReady = false;
         var lblStart = lowerBound(lIdx, Math.floor(st.x0) - 2);
         for (var bi = lblStart; bi < lIdx.length; bi++) {
           var lOrig = lIdx[bi], epN = lOrig + 1;
@@ -646,9 +695,23 @@
           if ((lx - prevPx) < minGap) continue;
           lastXByRow[rowKey] = lx;
           var lblCol = (lEd[bi] === 2) ? th.lblArt : (lEd[bi] ? th.lblEdit : th.lblFlag);
-          var sp = getLabelSprite(txt, lblCol, th.lblHalo, dpr, th._mode);
+          // Avoid offscreen sprite allocation during pan/drag; fall back to direct strokeText+fillText on cache miss.
+          var sp = isMoving ? peekLabelSprite(txt, lblCol, dpr, th._mode) : getLabelSprite(txt, lblCol, th.lblHalo, dpr, th._mode);
           if (sp) {
             ctx.drawImage(sp.cv, lx - sp.w * 0.5, ly - 2, sp.w, sp.h);
+          } else if (isMoving) {
+            if (!directCtxReady) {
+              ctx.font = "600 9.5px sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "top";
+              ctx.lineWidth = 2.6;
+              ctx.lineJoin = "round";
+              ctx.strokeStyle = th.lblHalo;
+              directCtxReady = true;
+            }
+            ctx.strokeText(txt, lx, ly);
+            ctx.fillStyle = lblCol;
+            ctx.fillText(txt, lx, ly);
           }
         }
       }
@@ -763,14 +826,16 @@
       return true;
     }
 
+    /** Coalesce redraws onto the next rAF unless a pan animation is already driving frames. */
     function scheduleDraw() {
-      if (drawRaf !== null || !payload) return;
+      if (drawRaf !== null || panAnimId !== null || !payload) return;
       drawRaf = requestAnimationFrame(function () {
         drawRaf = null;
         draw();
       });
     }
 
+    /** Hit-test plot pointer coordinates `(cx, cy)` against events (12 px) then epochs (14 px). */
     function hitTest(cx, cy, m) {
       if (!payload || !st) return { kind: null, idx: -1 };
       if (cx < padL - 8 || cx > padL + m.plotW + 8 || cy < padT - 8 || cy > padT + m.plotH + 8) {
@@ -803,11 +868,16 @@
       return { kind: null, idx: -1 };
     }
 
+    /** Convert a pointer event's client coordinates to canvas-local CSS pixels. */
     function localXY(e) {
       var rect = canvas.getBoundingClientRect();
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     }
 
+    /**
+     * Smoothly pan the zoomed hypnogram viewport to center 0-based `activeEp` if outside an 8% margin.
+     * @returns {boolean} True when a pan animation is active/started.
+     */
     function animateEnsureVisible(activeEp) {
       if (!payload || !st) return false;
       var fb = getFullBounds();
@@ -815,6 +885,9 @@
       if (curSpan >= fb.fullSpan - 1e-6) return false;
       var pad = curSpan * 0.08;
       var tx = activeEp + 1;
+      if (panAnimId !== null && panAnimTarget && tx >= (panAnimTarget.x0 + pad) && tx <= (panAnimTarget.x1 - pad)) {
+        return true;
+      }
       if (tx >= (st.x0 + pad) && tx <= (st.x1 - pad)) return false;
       var tgt = clampRange(tx - curSpan * 0.5, tx + curSpan * 0.5);
       var sX0 = st.x0, sX1 = st.x1, eX0 = tgt[0], eX1 = tgt[1];
@@ -824,24 +897,43 @@
         drawRaf = null;
       }
       var dist = Math.abs(eX0 - sX0);
-      var dur = Math.round(130 + Math.min(1, dist / Math.max(1, curSpan)) * 70);
-      var t0 = null;
+      var screens = dist / Math.max(1, curSpan);
+      var isDistant = screens > 0.6;
+      // Scale duration logarithmically with jump distance so short nudges stay snappy and far jumps stay readable.
+      var dur = Math.round(160 + Math.min(1, Math.log1p(screens) / Math.log(8)) * 140);
       stopPanAnim();
+      panAnimTarget = { x0: eX0, x1: eX1 };
+      var prevTs = performance.now();
+      var elapsed = 0;
       function step(ts) {
-        if (t0 === null) t0 = ts;
-        var p = Math.min(1, (ts - t0) / dur);
-        var ease = 1 - Math.pow(1 - p, 3);
+        var rawDt = ts - prevTs;
+        prevTs = ts;
+        // Clamp frame delta to 32 ms so background-tab stalls do not skip straight to the end.
+        var dt = (rawDt > 0 && rawDt < 1000) ? Math.min(32, rawDt) : 16;
+        elapsed += dt;
+        var p = Math.min(1, elapsed / dur);
+        var ease = isDistant
+          ? (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2)
+          : (1 - Math.pow(1 - p, 3));
         st.x0 = sX0 + (eX0 - sX0) * ease;
         st.x1 = sX1 + (eX1 - sX1) * ease;
-        draw();
-        if (p < 1) panAnimId = requestAnimationFrame(step);
-        else panAnimId = null;
+        if (p < 1) {
+          draw();
+          panAnimId = requestAnimationFrame(step);
+        } else {
+          st.x0 = eX0;
+          st.x1 = eX1;
+          panAnimId = null;
+          panAnimTarget = null;
+          draw();
+        }
       }
       panAnimId = requestAnimationFrame(step);
       return true;
     }
 
     if (canvas) {
+      // Suppress the browser context menu during Ctrl/Meta additive epoch selection (macOS Ctrl+click).
       canvas.addEventListener("contextmenu", function (e) {
         if (e.ctrlKey || e.metaKey) e.preventDefault();
       });
@@ -870,6 +962,7 @@
           return;
         }
 
+        // Exponential zoom anchored at cursor fraction so the epoch under the pointer stays stationary.
         var gain = e.ctrlKey ? 0.006 : 0.0014;
         var factor = (dy === 0) ? 1 : Math.exp((dy > 0 ? 1 : -1) * Math.min(0.28, Math.abs(dy) * gain));
         var minSpan = Math.min(fb.fullSpan, 10);
@@ -904,6 +997,7 @@
         var pt = localXY(e);
         if (isDragging && dragStartPx) {
           var dx = pt.x - dragStartPx.x, dy = pt.y - dragStartPx.y;
+          // Ignore tiny sub-4 px pointer jitter so normal clicks are not misclassified as drags.
           if (!dragMoved && Math.hypot(dx, dy) > 4) dragMoved = true;
           if (dragMoved) {
             if (dragKind === "pan") {
@@ -939,6 +1033,7 @@
         }
       });
 
+      /** Finalize pan/box-select drags or commit single/additive epoch clicks on pointer release. */
       var finishDrag = function (e) {
         if (!isDragging || !payload || !st) return;
         var m = getMetrics();
@@ -1032,6 +1127,7 @@
     }
     window.addEventListener("resize", function () { refreshMetrics(); scheduleDraw(); });
 
+    /** Apply derived scorer arrays and update Y-axis ticks/left padding for Manual/UNS/S4 visibility. */
     function applyDerived(derived) {
       payload.stageY = derived.stageY;
       payload.s2StageY = derived.s2StageY || null;
@@ -1053,18 +1149,21 @@
       for (var ki = 0; ki < payload.visIdx.length; ki++) {
         kindByEp[payload.visIdx[ki]] = payload.visKind[ki];
       }
-      if (payload.isManual) {
+      if (payload.isManual || derived.hasUns) {
+        padL = 60;
         payload.yTicks = [-0.65, 0, 1, 2, 3, 4];
-        payload.yLabels = ["Unscored", derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", "W"];
+        payload.yLabels = ["Unscored", derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", payload.hasYasa ? "W (100%)" : "W"];
         yMin = -0.95; yMax = 4.50;
       } else {
+        padL = 58;
         payload.yTicks = [0, 1, 2, 3, 4];
-        payload.yLabels = [derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", "W (100%)"];
+        payload.yLabels = [derived.hasS4 ? "N3/S4" : "N3", "N2", "N1", "REM", payload.hasYasa ? "W (100%)" : "W"];
         yMin = -0.45; yMax = 4.50;
       }
     }
 
     return {
+      /** Bind a new session payload and derived arrays, restoring or initializing the ~240-epoch window. */
       setSession: function (sessionData, derived, activeEp, selEps) {
         stopPanAnim();
         hideTip();
@@ -1072,7 +1171,7 @@
         var nEp = sessionData.n_ep;
         var isManual = Boolean(sessionData.is_manual_mode);
         var hasYasa = sessionData.has_yasa !== undefined ? Boolean(sessionData.has_yasa) : !isManual;
-        padL = isManual ? 60 : 58;
+        padL = (isManual || derived.hasUns) ? 60 : 58;
         var curRev = sessionData.recording_id + "__" + sessionData.scoring_mode + "__" + sessionData.thresh;
 
         // Map 0-100% confidence linearly onto [0, 4] stage Y-axis (matches "W (100%)" label).
@@ -1086,6 +1185,7 @@
         // 1-based epoch coordinates: epoch i spans [i+1, i+2], dot at i+1, x=1 maps to t=0s, with 0.5-epoch padding.
         payload = {
           isManual: isManual,
+          hasYasa: hasYasa,
           nEp: nEp,
           fullMin: 0.5,
           fullMax: nEp + 1.5,
@@ -1146,6 +1246,7 @@
         draw();
       },
 
+      /** Refresh derived stage/overlay arrays and selection, optionally panning to `activeEp`. */
       updateState: function (derived, activeEp, selEps, ensureVisible) {
         if (!payload || !st) return;
         applyDerived(derived);
@@ -1154,6 +1255,15 @@
         if (!startedAnim) scheduleDraw();
       },
 
+      /** Update selected epochs (`selEps`) and optionally pan `activeEp` into view. */
+      setSelection: function (activeEp, selEps, ensureVisible) {
+        if (!payload || !st) return;
+        st.selSet = new Set(selEps || []);
+        var startedAnim = ensureVisible ? animateEnsureVisible(activeEp) : false;
+        if (!startedAnim) scheduleDraw();
+      },
+
+      /** Immediately highlight 0-based `epIdx` and snap it into view without pan animation during drag scrubbing. */
       previewEpoch: function (epIdx) {
         if (!payload || !st) return;
         var mx = Math.max(0, (payload.nEp || 1) - 1);
@@ -1175,6 +1285,7 @@
         scheduleDraw();
       },
 
+      /** Switch canvas theme palette, clear cached label sprites, and redraw. */
       setTheme: function (theme) {
         themeMode = normTheme(theme);
         cachedTheme = null;
@@ -1184,6 +1295,7 @@
         scheduleDraw();
       },
 
+      /** Re-measure container dimensions after layout/resize changes and schedule a redraw. */
       resizeAndDraw: function () {
         refreshMetrics();
         scheduleDraw();

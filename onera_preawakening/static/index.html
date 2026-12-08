@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Onera PreAwakening</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/shared/base.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -164,7 +165,7 @@
             </div>
             <div class="field">
               <label class="field-label" for="fs_input">Marker Sampling Rate (Hz):</label>
-              <input id="fs_input" type="number" class="text-input" min="50" max="10000" step="1" value="500" />
+              <input id="fs_input" type="number" class="text-input" min="50" max="10000" step="any" value="500" />
             </div>
           </div>
 
@@ -176,7 +177,7 @@
           <div id="fs_mismatch_callout" class="onera-callout is-warn hidden"></div>
           <div id="vhdr_missing_callout" class="onera-callout is-warn hidden"></div>
 
-          <div id="targeting_panel" class="hidden" style="display:flex;flex-direction:column;gap:7px;">
+          <div id="targeting_panel" class="stack-7 hidden">
             <div class="targeting-grid">
               <div class="field">
                 <label class="field-label" for="awake_marker_select">Awakening Marker:</label>
@@ -249,20 +250,20 @@
             </div>
           </div>
 
-          <div class="form-row" style="align-items:center;">
+          <div class="form-row is-centered">
             <button type="button" id="run_preprocess_btn" class="btn btn-sage btn-primary-cta">▶ Run Signal Pre-Processing</button>
             <span id="prep_stale_badge" class="meta-pill is-sky hidden">Targeting parameters changed — re-run pre-processing to update</span>
           </div>
 
-          <div id="prep_progress_card" class="onera-summary-card hidden" style="padding:9px 13px;display:flex;flex-direction:column;gap:5px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+          <div id="prep_progress_card" class="onera-summary-card progress-card-sm hidden">
+            <div class="progress-card-head">
               <span id="prep_progress_title">Running Signal Pre-Processing</span>
               <span id="prep_progress_pct">0%</span>
             </div>
             <div class="progress-track">
               <div id="prep_progress_fill" class="progress-fill"></div>
             </div>
-            <div id="prep_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+            <div id="prep_progress_subtitle" class="progress-card-sub">Initializing...</div>
           </div>
 
           <div id="prep_error_callout" class="onera-callout is-danger hidden"></div>
@@ -472,7 +473,7 @@
           <div id="nav_awake_wrap" class="nav-awake-switcher hidden">
             <span class="nav-awake-lbl">Active:</span>
             <button type="button" id="nav_prev_awake_btn" class="btn btn-sm" title="Previous awakening">◀</button>
-            <select id="nav_awake_select" class="select-input" style="width:auto;min-width:128px;height:26px;font-size:12px;"></select>
+            <select id="nav_awake_select" class="select-input is-compact min-w-128"></select>
             <button type="button" id="nav_next_awake_btn" class="btn btn-sm" title="Next awakening">▶</button>
           </div>
           <div id="nav_scope_wrap" class="nav-awake-switcher hidden">
@@ -481,7 +482,7 @@
               <button type="button" class="segmented-btn" data-val="mean">Mean (All)</button>
               <button type="button" class="segmented-btn" data-val="condition">By Condition</button>
             </div>
-            <select id="nav_scope_groupby_select" class="select-input hidden" style="width:auto;min-width:136px;height:26px;font-size:12px;" aria-label="Group awakenings by">
+            <select id="nav_scope_groupby_select" class="select-input is-compact min-w-136 hidden" aria-label="Group awakenings by">
               <option value="event">By Event Marker</option>
               <option value="stage">By Sleep Stage</option>
             </select>
@@ -493,21 +494,21 @@
         <div id="scope_status_pills" class="meta-pills-row"></div>
         <div id="scope_contrast_wrap" class="scope-contrast-wrap hidden">
           <span class="field-label">Difference Contrast:</span>
-          <select id="scope_cond_a_select" class="select-input" style="width:auto;min-width:130px;height:26px;font-size:12px;"></select>
+          <select id="scope_cond_a_select" class="select-input is-compact min-w-130"></select>
           <span class="field-label">−</span>
-          <select id="scope_cond_b_select" class="select-input" style="width:auto;min-width:130px;height:26px;font-size:12px;"></select>
+          <select id="scope_cond_b_select" class="select-input is-compact min-w-130"></select>
         </div>
       </div>
 
-      <div id="nav_rec_progress_card" class="onera-summary-card hidden" style="padding:9px 13px;display:flex;flex-direction:column;gap:5px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+      <div id="nav_rec_progress_card" class="onera-summary-card progress-card-sm hidden">
+        <div class="progress-card-head">
           <span id="nav_rec_progress_title">Loading &amp; Pre-Processing Participant</span>
           <span id="nav_rec_progress_pct">0%</span>
         </div>
         <div class="progress-track">
           <div id="nav_rec_progress_fill" class="progress-fill"></div>
         </div>
-        <div id="nav_rec_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+        <div id="nav_rec_progress_subtitle" class="progress-card-sub">Initializing...</div>
       </div>
       <div id="nav_rec_status_callout" class="onera-callout is-warn hidden"></div>
 
@@ -567,7 +568,7 @@
                 <div id="hypno_rename_popover" class="marker-rename-popover hidden"></div>
               </div>
             </div>
-            <div id="yasa_stats_block" style="display:flex;flex-direction:column;gap:10px;">
+            <div id="yasa_stats_block" class="stack-10">
               <div class="table-action-bar">
                 <h3 class="sub-heading">Whole-Night Sleep Macro-Architecture (YASA)</h3>
                 <div class="section-header-actions">
@@ -584,7 +585,7 @@
                   <li><strong>TST (Total Sleep Time):</strong> Total time (minutes) actually spent asleep.</li>
                   <li><strong>SE (Sleep Efficiency):</strong> Percentage of Time in Bed spent asleep (<code>TST / TIB</code>; normal ≥ 85%).</li>
                   <li><strong>SME (Sleep Maintenance Efficiency):</strong> Percentage of Sleep Period Time spent asleep (<code>TST / SPT</code>; normal ≥ 85–90%).</li>
-                  <li><strong>SFI (Sleep Fragmentation Index):</strong> Awakenings and shifts to N1 per hour of TST (typical &lt; 5).</li>
+                  <li><strong>SFI (Sleep Fragmentation Index):</strong> Transitions from sleep to Wake per hour of TST (YASA definition; typical &lt; 5).</li>
                   <li><strong>SOL / SOL_5min:</strong> Minutes to first sleep epoch / first 5 continuous minutes of sleep (normal 10–20 min).</li>
                 </ul>
               </div>
@@ -664,7 +665,7 @@
             <div id="spectral_psd_card" class="plot-card">
               <div class="plot-card-head">
                 <span id="spectral_psd_title" class="plot-card-title">Average Clean Power Spectral Density</span>
-                <div style="display:inline-flex;align-items:center;gap:8px;">
+                <div class="inline-row-8">
                   <button type="button" id="toggle_psd_bands_btn" class="btn btn-sm" title="Toggle colored frequency band shading">Clean PSD (Hide Bands)</button>
                   <button type="button" id="save_spectral_psd_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                 </div>
@@ -677,7 +678,7 @@
 
             <!-- Aperiodic 1/f Sub-Panel -->
             <div id="aperiodic_panel" class="aperiodic-panel">
-              <div class="section-header" style="border-bottom:none;padding-bottom:0;">
+              <div class="section-header is-plain">
                 <h3 class="sub-heading">Aperiodic (1/f) Slope, Offset &amp; Periodic Oscillatory Peaks</h3>
                 <div class="section-header-actions">
                   <button type="button" id="download_ap_csv_btn" class="btn btn-sm">⬇ 1/f CSV</button>
@@ -798,7 +799,7 @@
                         <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Slow Oscillation</span>
                         <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Rejected Epoch</span>
                       </span>
-                      <select id="micro_ws_metric_select" class="select-input hidden" style="width:auto;height:26px;font-size:12px;">
+                      <select id="micro_ws_metric_select" class="select-input is-compact hidden">
                         <option value="spindle_density">Spindle Density (/min)</option>
                         <option value="so_density">SO Density (/min)</option>
                         <option value="so_spindle_mvl">SO–Spindle Coupling (MVL)</option>
@@ -844,7 +845,7 @@
                       </div>
                     </div>
                     <div class="coupling-table-col">
-                      <div class="table-action-bar" style="margin-top:0;">
+                      <div class="table-action-bar is-flush">
                         <span class="table-action-title">Per-Channel SO–Spindle Coupling</span>
                         <div class="section-header-actions">
                           <button type="button" id="download_coupling_csv_btn" class="btn btn-sm">⬇ CSV</button>
@@ -884,15 +885,15 @@
                 <label class="field-label" for="rem_ch2_select">EOG Channel 2 / ROC:</label>
                 <select id="rem_ch2_select" class="select-input"></select>
               </div>
-              <div class="field" style="max-width:125px;">
+              <div class="field max-w-125">
                 <label class="field-label" for="rem_min_amp_input">Min Amp (µV):</label>
                 <input type="number" id="rem_min_amp_input" class="text-input" value="50" min="10" max="400" step="5" />
               </div>
-              <div class="field" style="max-width:110px;">
+              <div class="field max-w-110">
                 <label class="field-label" for="rem_dur_min_input">Min Dur (s):</label>
                 <input type="number" id="rem_dur_min_input" class="text-input" value="0.3" min="0.1" max="1.5" step="0.05" />
               </div>
-              <div class="field" style="max-width:110px;">
+              <div class="field max-w-110">
                 <label class="field-label" for="rem_dur_max_input">Max Dur (s):</label>
                 <input type="number" id="rem_dur_max_input" class="text-input" value="1.2" min="0.4" max="3.0" step="0.1" />
               </div>
@@ -920,7 +921,7 @@
                       <span class="ep-leg-item"><span class="ep-dot is-clean"></span>Phasic REM</span>
                       <span class="ep-leg-item"><span class="ep-dot is-rejected"></span>Rejected Epoch</span>
                     </span>
-                    <select id="rem_ws_metric_select" class="select-input hidden" style="width:auto;height:26px;font-size:12px;">
+                    <select id="rem_ws_metric_select" class="select-input is-compact hidden">
                       <option value="rem_density_per_min">REM Density (/min)</option>
                       <option value="rem_3s_density_pct">3s REM Density (%)</option>
                       <option value="phasic_rem_pct">Phasic REM (%)</option>
@@ -1032,7 +1033,7 @@
             <div class="section-header-actions">
               <div id="regions_subtab_seg" class="segmented-ctrl" role="group" aria-label="Regions Subtab">
                 <button type="button" class="segmented-btn is-active" data-val="hotzone">Asymmetry &amp; Hot Zone</button>
-                <button type="button" class="segmented-btn" data-val="wpli">Connectivity (wPLI)</button>
+                <button type="button" class="segmented-btn" data-val="wpli">Connectivity (dwPLI²)</button>
               </div>
               <button type="button" class="btn btn-sm how-trigger-btn" data-how="asymmetry">? How It Works</button>
             </div>
@@ -1040,7 +1041,7 @@
           <div class="section-body">
             <div id="asym_tab_hotzone">
             <div class="asym-top-row">
-              <div class="onera-callout is-info" style="flex:1 1 360px;">
+              <div class="onera-callout is-info grow-360">
                 <strong>Reading Log Asymmetry <code>ln(Right) − ln(Left)</code>:</strong> Positive values (sage) indicate greater <strong>right-hemisphere</strong> power; negative values (steel-blue) indicate greater <strong>left-hemisphere</strong> power.
               </div>
               <div class="field">
@@ -1084,7 +1085,7 @@
             <div id="hotzone_panel" class="subpanel-divider">
               <div class="subpanel-head">
                 <h3>Posterior Hot Zone Index (Parietal–Occipital Dreaming Biomarker)</h3>
-                <span class="field-label">ln(Posterior HF 20–45 Hz) − ln(Posterior SWA 1–4 Hz)</span>
+                <span id="hz_formula_label" class="field-label">ln(Posterior HF 20–45 Hz) − ln(Posterior SWA 1–4 Hz)</span>
               </div>
               <div id="hotzone_notice" class="onera-callout is-info hidden"></div>
               <div id="hotzone_kpi_grid" class="kpi-grid"></div>
@@ -1105,7 +1106,7 @@
               <div class="micro-controls-bar">
                 <div class="field">
                   <span class="field-label">Frequency Band:</span>
-                  <div id="wpli_band_seg" class="segmented-ctrl" role="group" aria-label="wPLI Band">
+                  <div id="wpli_band_seg" class="segmented-ctrl" role="group" aria-label="dwPLI² Band">
                     <button type="button" class="segmented-btn" data-val="SWA">SWA</button>
                     <button type="button" class="segmented-btn" data-val="Theta">Theta</button>
                     <button type="button" class="segmented-btn is-active" data-val="Alpha">Alpha</button>
@@ -1118,7 +1119,7 @@
               </div>
 
               <div id="wpli_empty_callout" class="onera-callout is-warn hidden">
-                At least 2 clean EEG channels are required to compute functional connectivity (wPLI).
+                At least 2 clean EEG channels are required to compute functional connectivity (dwPLI²).
               </div>
 
               <div id="wpli_results_content">
@@ -1126,7 +1127,7 @@
 
                 <div id="wpli_matrix_card" class="plot-card">
                   <div class="plot-card-head">
-                    <span id="wpli_matrix_title" class="plot-card-title">Weighted Phase Lag Index (wPLI) — Alpha</span>
+                    <span id="wpli_matrix_title" class="plot-card-title">Debiased Squared wPLI (dwPLI²) — Alpha</span>
                     <button type="button" id="save_wpli_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
                   </div>
                   <div class="canvas-wrap h-wpli">
@@ -1136,7 +1137,7 @@
                 </div>
 
                 <div class="table-action-bar">
-                  <span class="table-action-title">Electrode-Pair wPLI Connectivity</span>
+                  <span class="table-action-title">Electrode-Pair dwPLI² Connectivity</span>
                   <div class="section-header-actions">
                     <button type="button" id="download_wpli_csv_btn" class="btn btn-sm">⬇ CSV</button>
                     <button type="button" id="download_wpli_xlsx_btn" class="btn btn-sm">⬇ XLSX</button>
@@ -1218,13 +1219,13 @@
                 </label>
                 <div id="split_width_controls" class="split-width-stack hidden">
                   <span id="split_width_badge" class="meta-pill">Baseline: 30s · Stim: 30s</span>
-                  <label class="check-label" style="min-height:auto;">
+                  <label class="check-label is-compact">
                     <input type="checkbox" id="split_lock_widths_chk" checked />
                     Lock equal widths
                   </label>
                 </div>
                 <div id="topo_win_markers_pills" class="meta-pills-row"></div>
-                <button type="button" id="save_dyn_topo_png_btn" class="btn btn-sm fig-export-btn" style="width:100%;">Save Figure ▾</button>
+                <button type="button" id="save_dyn_topo_png_btn" class="btn btn-sm is-block fig-export-btn">Save Figure ▾</button>
               </aside>
             </div>
           </div>
@@ -1301,7 +1302,7 @@
                 </div>
                 <div class="side-actions-stack">
                   <button type="button" id="tfr_reset_markers_btn" class="btn btn-sm hidden" title="Restore all hidden spectrogram markers">↺ Reset Markers</button>
-                  <button type="button" id="save_tfr_png_btn" class="btn btn-sm fig-export-btn" style="width:100%;">Save Figure ▾</button>
+                  <button type="button" id="save_tfr_png_btn" class="btn btn-sm is-block fig-export-btn">Save Figure ▾</button>
                 </div>
               </aside>
             </div>
@@ -1374,7 +1375,7 @@
                   <div id="phys_emg_absent" class="phys-absent-box hidden">No Chin EMG channel detected</div>
                   <div id="phys_emg_plot_wrap" class="plot-card">
                     <div class="plot-card-head">
-                      <span class="plot-card-title">Chin EMG RMS (10–100 Hz, µV)</span>
+                      <span class="plot-card-title">Chin EMG RMS (10–90 Hz, µV)</span>
                       <div class="section-header-actions">
                         <button type="button" id="phys_emg_reset_markers_btn" class="btn btn-sm hidden">↺ Reset Markers</button>
                         <button type="button" id="save_phys_emg_png_btn" class="btn btn-sm fig-export-btn">Save Figure ▾</button>
@@ -1487,7 +1488,7 @@
                 </label>
                 <label class="check-label export-group-item">
                   <input type="checkbox" class="export-group-chk" value="connectivity" checked />
-                  Hot Zone &amp; Connectivity (wPLI)
+                  Hot Zone &amp; Connectivity (dwPLI²)
                 </label>
                 <label class="check-label export-group-item">
                   <input type="checkbox" class="export-group-chk" value="physiology" checked />
@@ -1496,29 +1497,29 @@
               </div>
             </div>
 
-            <div class="form-row" style="align-items:center;">
+            <div class="form-row is-centered">
               <button type="button" id="run_batch_btn" class="btn btn-sage">🔄 Generate / Refresh Master Export (All Awakenings)</button>
               <span class="field-label">Uses current filters, artifact thresholds, and spectral settings across all awakenings.</span>
             </div>
 
-            <div id="batch_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+            <div id="batch_progress_card" class="onera-summary-card progress-card hidden">
+              <div class="progress-card-head">
                 <span id="batch_progress_title">Computing Session Summary</span>
                 <span id="batch_progress_pct">0%</span>
               </div>
               <div class="progress-track">
                 <div id="batch_progress_fill" class="progress-fill"></div>
               </div>
-              <div id="batch_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+              <div id="batch_progress_subtitle" class="progress-card-sub">Initializing...</div>
             </div>
 
             <div id="batch_status_callout" class="onera-callout is-info">
               Choose your metric groups above and click <strong>Generate / Refresh Master Export</strong> once your cleaning and analysis parameters are set.
             </div>
 
-            <div id="batch_export_controls" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+            <div id="batch_export_controls" class="stack-10 hidden">
               <div class="form-row">
-                <div class="field" style="min-width:210px;">
+                <div class="field min-w-210">
                   <label class="field-label" for="export_format_select">Export Format:</label>
                   <select id="export_format_select" class="select-input">
                     <option value="xlsx" selected>Multi-Sheet .xlsx</option>
@@ -1561,7 +1562,7 @@
       <!-- Card 1: Recordings Checklist -->
       <section class="onera-card section-card">
         <div class="section-header">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="wrap-row-10">
             <h2>1. Recordings Checklist</h2>
             <span id="study_selected_pill" class="meta-pill is-sky">0 selected</span>
           </div>
@@ -1630,15 +1631,15 @@
             </div>
           </div>
 
-          <div id="study_progress_card" class="onera-summary-card hidden" style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;">
+          <div id="study_progress_card" class="onera-summary-card progress-card hidden">
+            <div class="progress-card-head">
               <span id="study_progress_title">Running Batch Export Analysis</span>
               <span id="study_progress_pct">0%</span>
             </div>
             <div class="progress-track">
               <div id="study_progress_fill" class="progress-fill"></div>
             </div>
-            <div id="study_progress_subtitle" style="font-size:12px;color:var(--onera-muted);">Initializing...</div>
+            <div id="study_progress_subtitle" class="progress-card-sub">Initializing...</div>
           </div>
 
           <div id="study_run_callout" class="onera-callout is-info hidden"></div>
@@ -1678,7 +1679,7 @@
       <!-- Card 3B: Batch Study Group Figures Studio -->
       <section id="study_group_figures_card" class="onera-card section-card hidden">
         <div class="section-header">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="wrap-row-10">
             <h2>Group Figures Studio (Participant-First Grand Averages)</h2>
             <span id="gf_sample_pill" class="meta-pill is-sky hidden"></span>
           </div>
@@ -1737,7 +1738,7 @@
             <button type="button" class="gf-pill-btn" data-fig="trajectory">Group Trajectory</button>
             <button type="button" class="gf-pill-btn" data-fig="spectrogram">Group Spectrogram</button>
             <button type="button" class="gf-pill-btn" data-fig="biomarker">Biomarker Comparison</button>
-            <button type="button" class="gf-pill-btn" data-fig="wpli">Group wPLI Connectivity</button>
+            <button type="button" class="gf-pill-btn" data-fig="wpli">Group dwPLI² Connectivity</button>
           </div>
 
           <!-- Per-Figure Contextual Controls -->
@@ -1776,11 +1777,13 @@
                 <label class="field-label" for="gf_traj_metric_select">Trajectory Metric:</label>
                 <select id="gf_traj_metric_select" class="select-input">
                   <option value="SWA" selected>SWA Power</option>
+                  <option value="Delta">Delta Power</option>
                   <option value="Theta">Theta Power</option>
                   <option value="Alpha">Alpha Power</option>
                   <option value="Slow spindles">Slow Spindles Power</option>
                   <option value="Fast spindles">Fast Spindles Power</option>
                   <option value="Beta">Beta Power</option>
+                  <option value="Gamma">Gamma Power</option>
                   <option value="SWA/Beta">SWA / Beta Ratio</option>
                   <option value="Alpha/Theta">Alpha / Theta Ratio</option>
                   <option value="LZC">Lempel-Ziv Complexity (LZC)</option>
@@ -1838,7 +1841,7 @@
             <div id="gf_ctrl_wpli" class="gf-ctrl-group hidden">
               <div class="field">
                 <span class="field-label">Frequency Band:</span>
-                <div id="gf_wpli_band_seg" class="segmented-ctrl" role="group" aria-label="Group wPLI Band">
+                <div id="gf_wpli_band_seg" class="segmented-ctrl" role="group" aria-label="Group dwPLI² Band">
                   <button type="button" class="segmented-btn" data-val="SWA">SWA</button>
                   <button type="button" class="segmented-btn" data-val="Theta">Theta</button>
                   <button type="button" class="segmented-btn is-active" data-val="Alpha">Alpha</button>
@@ -1957,7 +1960,7 @@
               </label>
               <label class="check-label export-group-item">
                 <input type="checkbox" class="study-sheet-chk" value="connectivity" checked />
-                Hot Zone &amp; Connectivity (wPLI)
+                Hot Zone &amp; Connectivity (dwPLI²)
               </label>
               <label class="check-label export-group-item">
                 <input type="checkbox" class="study-sheet-chk" value="physiology" checked />
@@ -1967,7 +1970,7 @@
           </div>
 
           <div class="form-row">
-            <div class="field" style="min-width:215px;">
+            <div class="field min-w-215">
               <label class="field-label" for="study_export_format_select">Export Format:</label>
               <select id="study_export_format_select" class="select-input">
                 <option value="xlsx" selected>Multi-Sheet .xlsx</option>
@@ -2046,7 +2049,18 @@
     </div>
   </div>
 
-  <script src="/static/plots.js"></script>
+  <script src="/shared/ui_common.js"></script>
+  <script src="/static/plots_core.js"></script>
+  <script src="/static/plots_macro.js"></script>
+  <script src="/static/plots_spatial.js"></script>
+  <script src="/static/plots_dynamics.js"></script>
+  <script src="/static/plots_metrics.js"></script>
+  <script src="/static/app_core.js"></script>
+  <script src="/static/app_help.js"></script>
+  <script src="/static/app_pipeline.js"></script>
+  <script src="/static/app_modules.js"></script>
+  <script src="/static/app_export.js"></script>
+  <script src="/static/app_study.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

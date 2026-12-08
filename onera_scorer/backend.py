@@ -1,265 +1,88 @@
-"""FastAPI application routes for Onera SleepScorer."""
+"""FastAPI application routes, SSE streams, and binary waveform API for Onera SleepScorer.
+
+Exposes the singleton ``SessionManager`` and ``LifecycleManager`` over REST,
+SSE (client-presence lifecycle and 0.1 s job progress), binary Int16 waveform
+frames, and text/image hypnogram exports.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
-import threading
-import tomllib
-import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from onera_common.paths import ICON_PATH, content_disposition_attachment
+from onera_common.server import (
+    LifecycleManager,
+    NoCacheStaticFiles,
+    favicon_response,
+    mount_shared_static,
+    no_cache_index_response,
+    stream_lifecycle_response,
+)
+from onera_common.updates import get_local_version, make_cached_update_checker
 
 from .session import SessionManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FAVICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
-GITHUB_REPO = "alexandru-lupu-sci/Onera"
-GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
-
-
-def _normalize_version(raw: str) -> str:
-    cleaned = (raw or "").strip()
-    if cleaned.lower().startswith("v"):
-        cleaned = cleaned[1:]
-    return cleaned
-
-
-def _parse_version_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
-    """Build a comparable SemVer tuple (final releases sort above pre-releases without TypeError)."""
-    cleaned = _normalize_version(raw)
-    base, _, _build = cleaned.partition("+")
-    core_str, has_pre, pre_str = base.partition("-")
-    nums: list[int] = []
-    for part in core_str.split("."):
-        match = re.match(r"^(\d+)", part.strip())
-        if match:
-            nums.append(int(match.group(1)))
-    while len(nums) < 3:
-        nums.append(0)
-    is_final = 0 if (has_pre and pre_str.strip()) else 1
-    pre_parts: list[tuple[int, int | str]] = []
-    if not is_final:
-        for token in re.split(r"[.\-_]+", pre_str.strip().lower()):
-            if not token:
-                continue
-            pre_parts.append((0, int(token)) if token.isdigit() else (1, token))
-    return (tuple(nums), is_final, tuple(pre_parts))
-
-
-def _is_newer_version(candidate: str, current: str) -> bool:
-    return _parse_version_key(candidate) > _parse_version_key(current)
-
-
-def get_local_version() -> str:
-    pyproject = REPO_ROOT / "pyproject.toml"
-    try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        version = data.get("project", {}).get("version")
-        if isinstance(version, str) and version.strip():
-            return _normalize_version(version)
-    except Exception:
-        pass
-    return "0.0.0"
-
-
 APP_VERSION = get_local_version()
-_update_cache_lock = threading.Lock()
-_update_cache: dict[str, Any] | None = None
-
-
-def _check_github_latest_release(timeout: float = 3.0) -> dict[str, Any]:
-    base_result: dict[str, Any] = {
-        "available": False,
-        "current_version": APP_VERSION,
-        "latest_version": None,
-        "release_url": GITHUB_RELEASES_URL,
-        "release_name": None,
-    }
-    req = urllib.request.Request(
-        GITHUB_LATEST_RELEASE_API,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": f"Onera-SleepScorer/{APP_VERSION}",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return base_result
-
-    if not isinstance(payload, dict):
-        return base_result
-    tag = _normalize_version(str(payload.get("tag_name") or ""))
-    if not tag:
-        return base_result
-
-    html_url = str(payload.get("html_url") or "")
-    if not html_url.startswith("https://github.com/"):
-        html_url = GITHUB_RELEASES_URL
-    release_name = payload.get("name")
-    return {
-        "available": _is_newer_version(tag, APP_VERSION),
-        "current_version": APP_VERSION,
-        "latest_version": tag,
-        "release_url": html_url,
-        "release_name": str(release_name) if isinstance(release_name, str) and release_name.strip() else None,
-    }
-
-
-def _get_cached_update_check() -> dict[str, Any]:
-    """Check GitHub Releases once per process, keeping network I/O outside the cache lock."""
-    global _update_cache
-    with _update_cache_lock:
-        if _update_cache is not None:
-            return dict(_update_cache)
-    result = _check_github_latest_release(timeout=3.0)
-    with _update_cache_lock:
-        if _update_cache is None:
-            _update_cache = result
-        return dict(_update_cache)
-
-
-class NoCacheStaticFiles(StaticFiles):
-    """Serve static assets with strict no-cache headers for WebView2 reliability."""
-
-    async def get_response(self, path: str, scope: Any) -> Response:
-        response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-        return response
-
+_get_cached_update_check = make_cached_update_checker(APP_VERSION)
 
 app = FastAPI(title="Onera SleepScorer", version=APP_VERSION)
+mount_shared_static(app)
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = SessionManager()
-
-
-class LifecycleManager:
-    """Track connected browser clients and trigger clean auto-exit after a grace period."""
-
-    def __init__(self) -> None:
-        self.auto_exit_enabled: bool = False
-        self.active_clients: int = 0
-        self.ever_connected: bool = False
-        self.grace_seconds: float = 5.0
-        self.is_shutting_down: bool = False
-        self._shutdown_callback: Callable[[], None] | None = None
-        self._shutdown_task: asyncio.Task[None] | None = None
-        self._shutdown_triggered: bool = False
-
-    def configure(
-        self,
-        shutdown_callback: Callable[[], None] | None,
-        grace_seconds: float = 5.0,
-        enabled: bool = True,
-    ) -> None:
-        self._shutdown_callback = shutdown_callback
-        self.grace_seconds = float(grace_seconds)
-        self.auto_exit_enabled = bool(enabled)
-        self.is_shutting_down = False
-        self._shutdown_triggered = False
-
-    def mark_shutting_down(self) -> None:
-        self.is_shutting_down = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            try:
-                self._shutdown_task.cancel()
-            except Exception:
-                pass
-        self._shutdown_task = None
-
-    def on_connect(self) -> None:
-        self.active_clients += 1
-        self.ever_connected = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            self._shutdown_task.cancel()
-        self._shutdown_task = None
-
-    def on_disconnect(self) -> None:
-        self.active_clients = max(0, self.active_clients - 1)
-        if (
-            self.auto_exit_enabled
-            and self.ever_connected
-            and self.active_clients == 0
-            and not self._shutdown_triggered
-            and not self.is_shutting_down
-        ):
-            if self._shutdown_task is not None and not self._shutdown_task.done():
-                self._shutdown_task.cancel()
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
-
-    async def _grace_shutdown_loop(self) -> None:
-        try:
-            await asyncio.sleep(self.grace_seconds)
-            if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
-                return
-            while manager.has_active_jobs():
-                await asyncio.sleep(1.0)
-                if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
-                    return
-            if (
-                self.active_clients == 0
-                and self.auto_exit_enabled
-                and not self._shutdown_triggered
-                and not self.is_shutting_down
-            ):
-                self._shutdown_triggered = True
-                self.is_shutting_down = True
-                if self._shutdown_callback is not None:
-                    self._shutdown_callback()
-        except asyncio.CancelledError:
-            return
-
-
-lifecycle = LifecycleManager()
+lifecycle = LifecycleManager(has_active_jobs_cb=manager.has_active_jobs)
 
 
 class ScanRequest(BaseModel):
+    """Body for ``POST /api/scan``: root EEG directory and optional export directory."""
+
     data_dir: str
     output_dir: str = ""
 
 
 class SelectRecordingRequest(BaseModel):
+    """Body for ``POST /api/recording/select``: catalog key returned by ``/api/scan``."""
+
     recording_key: str
 
 
 class StageEditRequest(BaseModel):
+    """Body for ``POST /api/edits/stage``: 0-based 30 s epoch indices and target stage label."""
+
     epochs: list[int]
     stage: str
 
 
 class MaEditRequest(BaseModel):
+    """Body for ``POST /api/edits/ma``: 0-based 30 s epoch indices to toggle ``+MA``."""
+
     epochs: list[int]
 
 
 class ConsensusAcceptRequest(BaseModel):
+    """Body for ``POST /api/edits/consensus_accept``: 0-based epoch indices and scorer (``1`` or ``2``)."""
+
     epochs: list[int]
     scorer: int
 
 
 class EnsureChannelRequest(BaseModel):
+    """Body for ``POST /api/channels/ensure``: exact recording channel name to load/cache."""
+
     channel: str
 
 
 class ExportRequest(BaseModel):
+    """Shared body for ``/api/export/{preview,save,download}`` (blank ``filename`` defaults to stem)."""
+
     fmt_key: str = "markers"
     output_dir: str = "."
     filename: str = ""
@@ -268,6 +91,8 @@ class ExportRequest(BaseModel):
 
 
 class HypnogramImageExportRequest(BaseModel):
+    """Body for ``POST /api/export/hypnogram_image`` (``fmt="svg"`` honored only when ``style="apa"``)."""
+
     style: str = "theme"
     theme: str = "light"
     fmt: str = "png"
@@ -282,29 +107,19 @@ class HypnogramImageExportRequest(BaseModel):
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(
-        STATIC_DIR / "index.html",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    """``GET /``: serve SleepScorer ``index.html`` with ``no-store`` cache headers."""
+    return no_cache_index_response(STATIC_DIR)
 
 
 @app.get("/favicon.ico")
 def favicon() -> FileResponse:
-    if not FAVICON_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Favicon not found")
-    return FileResponse(
-        FAVICON_PATH,
-        media_type="image/x-icon",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    """``GET /favicon.ico``: serve shared Onera icon from ``ICON_PATH``."""
+    return favicon_response(ICON_PATH)
 
 
 @app.get("/api/state")
 def get_state() -> dict[str, Any]:
+    """``GET /api/state``: return initial workspace directories, catalog, and ``APP_VERSION``."""
     state = manager.get_initial_state()
     state["version"] = APP_VERSION
     return state
@@ -312,38 +127,20 @@ def get_state() -> dict[str, Any]:
 
 @app.get("/api/update-check")
 async def get_update_check() -> dict[str, Any]:
+    """``GET /api/update-check``: run cached GitHub release check off the async event loop."""
+    # Offload synchronous HTTP lookup so the async event loop is never stalled.
     return await asyncio.to_thread(_get_cached_update_check)
 
 
 @app.get("/api/lifecycle")
 async def stream_lifecycle(request: Request) -> StreamingResponse:
-    lifecycle.on_connect()
-
-    async def _event_stream():
-        tick = 0
-        try:
-            yield "event: connected\ndata: ok\n\n"
-            while not lifecycle.is_shutting_down:
-                if await request.is_disconnected():
-                    break
-                await asyncio.sleep(0.25)
-                tick += 1
-                if tick % 20 == 0:
-                    yield ": ping\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            lifecycle.on_disconnect()
-
-    return StreamingResponse(
-        _event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    """``GET /api/lifecycle``: SSE client-presence stream deferring auto-exit while jobs run."""
+    return stream_lifecycle_response(request, lifecycle)
 
 
 @app.post("/api/scan")
 def scan_dirs(req: ScanRequest) -> dict[str, Any]:
+    """``POST /api/scan``: scan ``data_dir`` for EEG recordings and update ``output_dir``; 400 on error."""
     try:
         return manager.scan_directories(req.data_dir, req.output_dir)
     except Exception as exc:
@@ -352,12 +149,20 @@ def scan_dirs(req: ScanRequest) -> dict[str, Any]:
 
 @app.post("/api/recording/select")
 def select_recording(req: SelectRecordingRequest) -> dict[str, Any]:
+    """``POST /api/recording/select``: load header, events, defaults, and saved scorings (404/400)."""
     try:
         return manager.select_recording(req.recording_key)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _read_upload(upload: UploadFile | None) -> tuple[bytes | None, str | None]:
+    """Synchronously read an optional ``UploadFile`` into ``(bytes, filename)``, or ``(None, None)``."""
+    if upload is not None and upload.filename:
+        return upload.file.read(), upload.filename
+    return None, None
 
 
 @app.post("/api/score/start")
@@ -367,25 +172,14 @@ def start_score(
     scorer1_file: UploadFile | None = File(None),
     scorer2_file: UploadFile | None = File(None),
 ) -> dict[str, str]:
+    """``POST /api/score/start``: parse JSON ``config`` + optional uploads and launch job (returns ``{"job_id"}``)."""
     try:
         cfg = json.loads(config)
         if not isinstance(cfg, dict):
             raise ValueError("Invalid scoring config payload.")
-        resume_bytes: bytes | None = None
-        resume_name: str | None = None
-        if resume_file is not None and resume_file.filename:
-            resume_bytes = resume_file.file.read()
-            resume_name = resume_file.filename
-        s1_bytes: bytes | None = None
-        s1_name: str | None = None
-        if scorer1_file is not None and scorer1_file.filename:
-            s1_bytes = scorer1_file.file.read()
-            s1_name = scorer1_file.filename
-        s2_bytes: bytes | None = None
-        s2_name: str | None = None
-        if scorer2_file is not None and scorer2_file.filename:
-            s2_bytes = scorer2_file.file.read()
-            s2_name = scorer2_file.filename
+        resume_bytes, resume_name = _read_upload(resume_file)
+        s1_bytes, s1_name = _read_upload(scorer1_file)
+        s2_bytes, s2_name = _read_upload(scorer2_file)
         job_id = manager.start_scoring_job(
             cfg,
             resume_bytes=resume_bytes,
@@ -402,6 +196,7 @@ def start_score(
 
 @app.get("/api/score/status/{job_id}")
 def get_score_status(job_id: str) -> dict[str, Any]:
+    """``GET /api/score/status/{job_id}``: return current scoring job status dict or HTTP 404."""
     job = manager.get_job_status(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -410,6 +205,7 @@ def get_score_status(job_id: str) -> dict[str, Any]:
 
 @app.get("/api/score/progress/{job_id}")
 async def stream_score_progress(job_id: str) -> StreamingResponse:
+    """``GET /api/score/progress/{job_id}``: SSE progress stream polling every 0.1 s until ``done``/``error``."""
     async def _event_stream():
         last_sig = None
         while True:
@@ -418,6 +214,7 @@ async def stream_score_progress(job_id: str) -> StreamingResponse:
                 payload = json.dumps({"status": "error", "error": f"Unknown job: {job_id}"})
                 yield f"data: {payload}\n\n"
                 return
+            # Emit SSE frames only when visible progress fields change to avoid flooding the client.
             sig = (job.get("status"), job.get("pct"), job.get("subtitle"), job.get("error"))
             if sig != last_sig:
                 last_sig = sig
@@ -429,12 +226,14 @@ async def stream_score_progress(job_id: str) -> StreamingResponse:
     return StreamingResponse(
         _event_stream(),
         media_type="text/event-stream",
+        # Disable proxy buffering so progress ticks flush immediately.
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
 @app.get("/api/session")
 def get_session() -> dict[str, Any]:
+    """``GET /api/session``: return full serialized active scoring session or HTTP 404."""
     try:
         return manager.get_serialized_session()
     except ValueError as exc:
@@ -443,6 +242,7 @@ def get_session() -> dict[str, Any]:
 
 @app.post("/api/edits/stage")
 def edit_stage(req: StageEditRequest) -> dict[str, Any]:
+    """``POST /api/edits/stage``: apply stage override to 0-based epochs and return patch dict."""
     try:
         return manager.apply_stage_edit(req.epochs, req.stage)
     except ValueError as exc:
@@ -451,6 +251,7 @@ def edit_stage(req: StageEditRequest) -> dict[str, Any]:
 
 @app.post("/api/edits/ma")
 def edit_ma(req: MaEditRequest) -> dict[str, Any]:
+    """``POST /api/edits/ma``: toggle ``+MA`` flag across 0-based epochs and return patch dict."""
     try:
         return manager.toggle_ma(req.epochs)
     except ValueError as exc:
@@ -459,6 +260,7 @@ def edit_ma(req: MaEditRequest) -> dict[str, Any]:
 
 @app.post("/api/edits/consensus_accept")
 def edit_consensus_accept(req: ConsensusAcceptRequest) -> dict[str, Any]:
+    """``POST /api/edits/consensus_accept``: adopt Scorer 1 or 2 on 0-based epochs in consensus mode."""
     try:
         return manager.accept_consensus_scorer(req.epochs, req.scorer)
     except ValueError as exc:
@@ -467,6 +269,7 @@ def edit_consensus_accept(req: ConsensusAcceptRequest) -> dict[str, Any]:
 
 @app.post("/api/edits/undo")
 def edit_undo() -> dict[str, Any]:
+    """``POST /api/edits/undo``: revert the most recent stage, ``+MA``, or consensus action."""
     try:
         return manager.undo_last_edit()
     except ValueError as exc:
@@ -475,6 +278,7 @@ def edit_undo() -> dict[str, Any]:
 
 @app.post("/api/edits/clear")
 def edit_clear() -> dict[str, Any]:
+    """``POST /api/edits/clear``: clear manual edits and undo history for the active session."""
     try:
         return manager.clear_all_edits()
     except ValueError as exc:
@@ -483,6 +287,7 @@ def edit_clear() -> dict[str, Any]:
 
 @app.post("/api/channels/ensure")
 def ensure_channel(req: EnsureChannelRequest) -> dict[str, Any]:
+    """``POST /api/channels/ensure``: lazily filter/cache ``req.channel`` and return UI metadata (404 if missing)."""
     res = manager.ensure_display_channel(req.channel)
     if res is None:
         raise HTTPException(status_code=404, detail=f"Channel unavailable: {req.channel}")
@@ -503,7 +308,13 @@ def get_waveforms(
     epochs: str | None = Query(None),
     channels: list[str] = Query(...),
 ) -> Response:
+    """``GET /api/waveforms``: return binary Int16 packet ``[uint32 hdr_len][4B JSON][4B Int16 blocks]``.
+
+    Accepts either comma-separated 0-based ``epochs`` (takes precedence) or
+    half-open ``[start_ep, end_ep)`` (capped at 32 epochs). Raises HTTP 400/500.
+    """
     try:
+        # Snapshot known channel names under _lock so a concurrent scoring run cannot swap scored_bundle mid-read.
         with manager._lock:
             known_chs = set(
                 (manager.scored_bundle.get("all_recording_chs") or [])
@@ -536,6 +347,7 @@ def get_waveforms(
 
 @app.post("/api/export/preview")
 def export_preview(req: ExportRequest) -> dict[str, Any]:
+    """``POST /api/export/preview``: render export counts and truncated text preview without disk I/O."""
     try:
         return manager.preview_export(req.model_dump())
     except Exception as exc:
@@ -544,6 +356,7 @@ def export_preview(req: ExportRequest) -> dict[str, Any]:
 
 @app.post("/api/export/save")
 def export_save(req: ExportRequest) -> dict[str, Any]:
+    """``POST /api/export/save``: write export file and ``.onera_sessions/<stem>.onera.json`` sidecar."""
     try:
         return manager.save_export(req.model_dump())
     except Exception as exc:
@@ -552,13 +365,13 @@ def export_save(req: ExportRequest) -> dict[str, Any]:
 
 @app.post("/api/export/download")
 def export_download(req: ExportRequest) -> Response:
+    """``POST /api/export/download``: stream serialized UTF-8 staging export as an attachment."""
     try:
         raw_bytes, fname = manager.download_export(req.model_dump())
-        safe_name = fname.replace('"', "")
         return Response(
             content=raw_bytes,
             media_type="text/plain; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            headers={"Content-Disposition": content_disposition_attachment(str(fname))},
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -566,14 +379,15 @@ def export_download(req: ExportRequest) -> Response:
 
 @app.post("/api/export/hypnogram_image")
 def export_hypnogram_image(req: HypnogramImageExportRequest) -> Response:
+    """``POST /api/export/hypnogram_image``: render and return PNG/SVG hypnogram attachment."""
     try:
         raw_bytes, media_type, fname = manager.export_hypnogram_image(req.model_dump())
-        safe_name = fname.replace('"', "")
         return Response(
             content=raw_bytes,
             media_type=media_type,
             headers={
-                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "Content-Disposition": content_disposition_attachment(str(fname)),
+                # Prevent browsers from serving a stale cached image when re-exporting with the same filename.
                 "Cache-Control": "no-store",
             },
         )

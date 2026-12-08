@@ -1,42 +1,30 @@
-/* High-FPS Offscreen Epoch Tile Caching + Async Binary Streaming Waveform Inspector */
-(function () {
+/* High-FPS Offscreen Epoch Tile Caching + Async Binary Streaming Waveform Inspector.
+ * Exposes window.OneraWaveforms = { create }; depends on OneraWaveformsRender.
+ * Coordinates dual LRU caches (epochCache Int16 payloads + tileCache rendered canvases)
+ * backed by canvasPool recycling, using positive-up Cartesian coordinates (yMid - val * yScale). */
+(function (global) {
   "use strict";
+
+  var R = global.OneraWaveformsRender;
+  var createLRU = R.createLRU;
+  var normTheme = R.normTheme;
+  var easeInOutCubic = R.easeInOutCubic;
+  var snapHalf = R.snapHalf;
+  var fmtClk = R.fmtClk;
+  var fmtScaleTick = R.fmtScaleTick;
+  var fmtRulerAmp = R.fmtRulerAmp;
+  var fillRoundRect = R.fillRoundRect;
+  var computeTrackLayout = R.computeTrackLayout;
 
   var EPOCH_LRU_MAX = 1800;
   var TILE_LRU_MAX = 64;
 
-  function createLRU(maxSize, onEvict) {
-    var map = new Map();
-    return {
-      get: function (key) {
-        if (!map.has(key)) return undefined;
-        var val = map.get(key);
-        map.delete(key);
-        map.set(key, val);
-        return val;
-      },
-      has: function (key) {
-        return map.has(key);
-      },
-      set: function (key, val) {
-        if (map.has(key)) map.delete(key);
-        map.set(key, val);
-        while (map.size > maxSize) {
-          var oldestKey = map.keys().next().value;
-          var oldestVal = map.get(oldestKey);
-          map.delete(oldestKey);
-          if (onEvict) onEvict(oldestKey, oldestVal);
-        }
-      },
-      clear: function () {
-        if (onEvict) {
-          map.forEach(function (val, key) { onEvict(key, val); });
-        }
-        map.clear();
-      }
-    };
-  }
 
+  /**
+   * Create the waveform canvas inspector controller managing fetching, tile baking, panning, zooming, and caliper measurements.
+   * @param {Object} opts - Initial `theme` plus `onPreviewEpoch`, `onPanCommit`, `onChannelsChanged`, and `onRulerModeChange` callbacks.
+   * @returns {Object} Public API: setSession, jumpToEpoch, setPrefetchTargets, addChannel, getVisibleChannelNames, stepAmpScale, setTheme, resizeAndDraw, hasRuler, clearRuler.
+   */
   function createWaveformsController(opts) {
     var cv = document.getElementById("onera_wave_canvas");
     var wrapEl = document.getElementById("onera_wave_wrap");
@@ -53,16 +41,12 @@
     var titleEl = document.getElementById("onera_wave_title");
 
     var ctx = cv ? cv.getContext("2d") : null;
-    function normTheme(t) {
-      if (t === "night" || t === "dark" || t === "light") return t;
-      return t ? "dark" : "light";
-    }
-    var themeMode = normTheme(opts && (opts.theme !== undefined ? opts.theme : opts.isDark));
-    var cachedWaveTheme = null;
+    var themeMode = normTheme(opts && opts.theme);
 
     var epochCache = createLRU(EPOCH_LRU_MAX);
     var canvasPool = [];
     var latestTileBySlot = new Map();
+    /** Zero out and release all pooled offscreen tile canvases to free GPU/bitmap memory. */
     function clearCanvasPool() {
       for (var pi = 0; pi < canvasPool.length; pi++) {
         var pc = canvasPool[pi];
@@ -75,9 +59,11 @@
       if (parts.length >= 4) {
         var sk = parts[0] + "|" + parts[1] + "|" + parts[3];
         var slotEnt = latestTileBySlot.get(sk);
+        // Only clear the amp-preview slot if it still points to this exact evicted canvas.
         if (slotEnt && slotEnt.cv === tCv) latestTileBySlot.delete(sk);
       }
       if (!tCv) return;
+      // Recycle up to 8 tile canvases across pans; zero dims beyond cap to release backing stores immediately.
       if (canvasPool.length < 8) {
         canvasPool.push(tCv);
       } else {
@@ -123,13 +109,16 @@
     var snapAnimId = null, drawRafId = null, wheelSnapTimer = null, trackBoxes = [];
     var lastLayout = null, prebakeHandle = null, prebakeIsIdle = false, idleBakeQueue = null;
     var winAnim = null, colAnim = null, colSnapCv = null, colTargetCv = null;
-    var isGlideAnim = false, jumpAnim = null, jumpSnapCv = null;
+    var isGlideAnim = false, glideTargetVs = 0, glideVel = 0, glidePrevTs = 0;
+    var jumpAnim = null, jumpSnapCv = null, jumpWaitReveal = null;
     var activeBakeQueue = null;
     var ampPreviewActive = false, ampRebakeTimer = null;
     var cachedWrapW = 0, cachedWrapH = 0, cachedIsFS = false, cachedDpr = 1, lastStyleHeight = "";
 
+    /** Measure wrapper CSS dimensions, fullscreen state, and clamped DPR (max 4x). */
     function refreshCanvasMetrics() {
       cachedIsFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
+      // Cap backing-store DPR at 4x to prevent excessive GPU tile memory at extreme zoom levels.
       cachedDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
       var w = (wrapEl && wrapEl.clientWidth) || (cv && cv.clientWidth) || (cv && cv.parentElement && cv.parentElement.clientWidth) || 0;
       var h = (wrapEl && Math.floor(wrapEl.clientHeight)) || 0;
@@ -137,10 +126,8 @@
       if (h > 0) cachedWrapH = h;
     }
 
-    function easeInOutCubic(p) {
-      return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-    }
 
+    /** Cancel the pending amplitude-rebake debounce timer and exit GPU stretch-preview mode. */
     function cancelAmpRebake() {
       ampPreviewActive = false;
       if (ampRebakeTimer !== null) {
@@ -149,25 +136,8 @@
       }
     }
 
-    function computeTrackLayout(nCh, colsIn, W, H, isFS, padT, padB, gapY) {
-      var cols = (nCh > 1 && colsIn === 2) ? 2 : 1;
-      var nRows = cols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
-      var padL = 58, padR = 6, colGap = 8;
-      var colW = cols === 2 ? Math.max(150, (W - colGap) / 2) : Math.max(150, W - 2);
-      var colOrigins = cols === 2 ? [0, colW + colGap] : [0];
-      var plotW = Math.max(70, colW - padL - padR);
-      var chH = Math.max(isFS ? 18 : 36, (H - padT - padB - gapY * (nRows - 1)) / nRows);
-      var boxes = [];
-      for (var i = 0; i < nCh; i++) {
-        var colIdx = cols === 2 ? (i % 2) : 0;
-        var rowIdx = cols === 2 ? Math.floor(i / 2) : i;
-        var xBase = colOrigins[colIdx];
-        var yTop = padT + rowIdx * (chH + gapY);
-        boxes.push({ colIdx: colIdx, rowIdx: rowIdx, xBase: xBase, xPlot: xBase + padL, yTop: yTop, colW: colW, plotW: plotW, chH: chH });
-      }
-      return { cols: cols, nRows: nRows, padL: padL, padR: padR, colW: colW, colOrigins: colOrigins, plotW: plotW, chH: chH, boxes: boxes };
-    }
 
+    /** Apply a new EEG/EOG half-scale (`nv` uV, `0` = Auto), stretch-preview immediately, and rebake crisply after 75 ms. */
     function triggerAmpScaleChange(nv) {
       st.ampScale = nv;
       saveSessionView();
@@ -183,6 +153,7 @@
       }, 75);
     }
 
+    /** Abort incremental idle tile baking and cancel any pending idle/timeout prebake callback. */
     function cancelPrebake() {
       if (idleBakeQueue) {
         idleBakeQueue.abort();
@@ -199,6 +170,7 @@
       }
     }
 
+    /** Return the 0-based epoch indices intersecting the aligned window centered on `epIdx`. */
     function windowSpanEpochs(epIdx) {
       if (!sessionMeta) return [];
       var nEp = sessionMeta.nEp || 1;
@@ -206,12 +178,14 @@
       var vs = alignedViewSec(ep, st.winSec);
       var ve = vs + st.winSec;
       var k0 = Math.max(0, Math.floor(vs / 30.0));
+      // Nudge ve inward by 1e-4 s so exact 30 s right edges do not include the adjacent unshown epoch.
       var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
       var out = [];
       for (var k = k0; k <= k1; k++) out.push(k);
       return out;
     }
 
+    /** Return true if every channel in `chList` has decoded epoch `ep` in `epochCache`. */
     function isEpochCachedAllCh(ep, chList) {
       for (var ci = 0; ci < chList.length; ci++) {
         if (!epochCache.has(epochCacheKey(chList[ci].name, ep))) return false;
@@ -219,6 +193,7 @@
       return true;
     }
 
+    /** Return true if any channel in `chList` lacks epoch `ep` in both `epochCache` and `inFlightEpochs`. */
     function isEpochMissingAnyCh(ep, chList) {
       for (var ci = 0; ci < chList.length; ci++) {
         var ck = epochCacheKey(chList[ci].name, ep);
@@ -227,6 +202,7 @@
       return false;
     }
 
+    /** Return true if any visible epoch in `[k0, k1]` is not yet fully cached for `chList`. */
     function hasPendingVisibleEpochs(k0, k1, chList) {
       for (var ep = k0; ep <= k1; ep++) {
         if (!isEpochCachedAllCh(ep, chList)) return true;
@@ -234,6 +210,7 @@
       return false;
     }
 
+    /** Return true if any 0-based epoch in `epList` overlaps the current viewport `[st.viewStartSec, st.viewStartSec + st.winSec]`. */
     function isAnyEpochVisible(epList) {
       if (!sessionMeta || !epList || !epList.length) return false;
       var vs = st.viewStartSec;
@@ -246,6 +223,7 @@
       return false;
     }
 
+    /** Schedule idle-time pre-baking of neighboring and target epoch tiles ahead of navigation. */
     function schedulePrebakeNeighbors() {
       if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || prebakeHandle !== null) {
         return;
@@ -254,6 +232,10 @@
         prebakeHandle = null;
         prebakeIsIdle = false;
         if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId) return;
+        if (deadline && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 1.5) {
+          schedulePrebakeNeighbors();
+          return;
+        }
         ensureTileConfig(lastLayout);
         var nEp = sessionMeta.nEp || 1;
         var baseEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
@@ -305,41 +287,24 @@
           }
           idleBakeQueue = null;
         }
-
-        var altWins = [30, 60, 90];
-        for (var ai = 0; ai < altWins.length; ai++) {
-          var altWin = altWins[ai];
-          if (altWin === st.winSec) continue;
-          var altCands = altWin >= 60 ? [baseEp, baseEp + 1, baseEp - 1] : [baseEp];
-          for (var aci = 0; aci < altCands.length; aci++) {
-            var altEp = altCands[aci];
-            if (altEp < 0 || altEp >= nEp) continue;
-            for (var altCol = 0; altCol < lastLayout.cols; altCol++) {
-              var altKey = altEp + "|" + altCol + "|" + st.ampScale + "|" + altWin;
-              if (tileCache.has(altKey)) continue;
-              var bakedAlt = getOrBakeTile(altEp, altCol, lastLayout, altWin);
-              if (bakedAlt) {
-                schedulePrebakeNeighbors();
-                return;
-              }
-            }
-          }
-        }
       };
       if (typeof window.requestIdleCallback === "function") {
         prebakeIsIdle = true;
-        prebakeHandle = window.requestIdleCallback(runSlice, { timeout: 120 });
+        prebakeHandle = window.requestIdleCallback(runSlice);
       } else {
         prebakeIsIdle = false;
-        prebakeHandle = setTimeout(function () { runSlice(null); }, 16);
+        prebakeHandle = setTimeout(function () { runSlice(null); }, 32);
       }
     }
 
+    /** Cancel all active viewport animations (window, column, spring glide, crossfade, wheel snap) and bake queues. */
     function stopSnapAnim() {
       winAnim = null;
       colAnim = null;
       isGlideAnim = false;
+      glideVel = 0;
       jumpAnim = null;
+      jumpWaitReveal = null;
       if (activeBakeQueue) {
         activeBakeQueue.abort();
         activeBakeQueue = null;
@@ -357,122 +322,21 @@
       return false;
     }
 
-    function snapHalf(v) { return Math.floor(v) + 0.5; }
-    function pad2(n) { return n < 10 ? "0" + n : String(n); }
-    function fmtClk(totalSec) {
-      var s = ((Math.round(totalSec) % 86400) + 86400) % 86400;
-      return pad2(Math.floor(s / 3600)) + ":" + pad2(Math.floor((s % 3600) / 60)) + ":" + pad2(s % 60);
-    }
+    /** Format elapsed recording seconds for the bottom time axis using session total length. */
     function fmtAxisSec(totalSec) {
-      var s = Math.max(0, Math.round(totalSec));
-      var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sc = s % 60;
-      return (sessionMeta && sessionMeta.totalSec >= 3600) ? (h + ":" + pad2(m) + ":" + pad2(sc)) : (pad2(m) + ":" + pad2(sc));
+      return R.fmtAxisSec(totalSec, sessionMeta ? sessionMeta.totalSec : 0);
     }
-    function fmtScaleTick(yl, ctype) {
-      if (ctype !== "eeg" && ctype !== "eog" && ctype !== "emg" && ctype !== "ecg") {
-        var v = yl * 0.65;
-        if (v >= 1000) return (Math.round(v / 100) / 10) + "k";
-        if (v >= 100) return String(Math.round(v));
-        if (v >= 10) return String(Math.round(v * 10) / 10);
-        if (v >= 1) return v.toFixed(1);
-        return v.toPrecision(2);
-      }
-      var ticks = [10, 15, 20, 25, 30, 40, 50, 75, 100, 125, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000];
-      var b = Math.round(yl * 0.5);
-      for (var ti = 0; ti < ticks.length; ti++) { if (ticks[ti] <= yl * 0.85) b = ticks[ti]; }
-      b = b || Math.round(yl * 0.5) || 10;
-      if (b >= 1000) return (b % 1000 === 0 ? (b / 1000) + "k" : (b / 1000).toFixed(1) + "k");
-      return String(b);
-    }
+    /** Return the cached theme palette for the current `themeMode`. */
+    function getWaveTheme() { return R.getWaveTheme(themeMode); }
 
-    function getWaveTheme() {
-      var mode = themeMode;
-      if (cachedWaveTheme && cachedWaveTheme._mode === mode) return cachedWaveTheme;
-      if (mode === "dark") {
-        cachedWaveTheme = {
-          _mode: "dark",
-          bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
-          border: "#1f2228", dragBorder: "#6a8eb3",
-          zero: "#16181d", delta: "rgba(56, 178, 166, 0.44)",
-          grid5s: "#16181d", epBound: "rgba(180,192,208,0.42)",
-          epBoundOverlay: "rgba(180,192,208,0.26)",
-          hlBg: "rgba(106,142,179,0.04)", dragBg: "rgba(106,142,179,0.14)",
-          epHi: "#7ea4cc", epMuted: "rgba(132,139,150,0.78)",
-          rmBg: "rgba(132,139,150,0.14)", rmBgHot: "rgba(173,97,104,0.22)",
-          rmStroke: "#848b96", rmStrokeHot: "#ad6168",
-          grip: "#5c626d", gripHot: "#d4d8de", dropBar: "#6a8eb3",
-          evLights: "rgba(85,143,110,0.88)", evLightsBg: "#000000",
-          evOther: "rgba(106,142,179,0.90)", evOtherBg: "#000000",
-          rulerFill: "rgba(106, 142, 179, 0.16)",
-          rulerLine: "rgba(130, 168, 206, 0.90)",
-          rulerVLine: "rgba(130, 168, 206, 0.65)",
-          rulerBadgeBg: "rgba(0, 0, 0, 0.96)",
-          rulerBadgeBorder: "#2b4259",
-          rulerBadgeFg: "#d4d8de",
-          rulerBadgeSub: "#89b4de",
-          rulerBadgeShadow: "rgba(0, 0, 0, 0.65)",
-          traces: { eeg: "#79a0c8", eog: "#64b0a4", emg: "#c47d85", ecg: "#789eb8", resp: "#63ab8c", misc: "#8c94a0" }
-        };
-      } else if (mode === "night") {
-        cachedWaveTheme = {
-          _mode: "night",
-          bg: "#0f1520", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
-          border: "#2e3c54", dragBorder: "#6ea4de",
-          zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(56, 178, 166, 0.48)",
-          grid5s: "rgba(140, 174, 218, 0.11)", epBound: "rgba(163, 176, 194, 0.36)",
-          epBoundOverlay: null,
-          hlBg: "rgba(110, 164, 222, 0.06)", dragBg: "rgba(110, 164, 222, 0.16)",
-          epHi: "#6ea4de", epMuted: "rgba(117, 131, 152, 0.85)",
-          rmBg: "rgba(148, 168, 196, 0.12)", rmBgHot: "rgba(224, 99, 112, 0.22)",
-          rmStroke: "#a3b0c2", rmStrokeHot: "#e06370",
-          grip: "#758398", gripHot: "#e8edf5", dropBar: "#6ea4de",
-          evLights: "rgba(104, 176, 140, 0.92)", evLightsBg: "rgba(27, 51, 41, 0.88)",
-          evOther: "rgba(110, 164, 222, 0.92)", evOtherBg: "rgba(30, 49, 72, 0.88)",
-          rulerFill: "rgba(110, 164, 222, 0.16)",
-          rulerLine: "rgba(125, 179, 235, 0.92)",
-          rulerVLine: "rgba(125, 179, 235, 0.66)",
-          rulerBadgeBg: "rgba(21, 28, 41, 0.95)",
-          rulerBadgeBorder: "#3c628d",
-          rulerBadgeFg: "#e8edf5",
-          rulerBadgeSub: "#9ec7f0",
-          rulerBadgeShadow: "rgba(0, 0, 0, 0.42)",
-          traces: { eeg: "#93b4db", eog: "#78c2ad", emg: "#d9828c", ecg: "#94a3b8", resp: "#78c2ad", misc: "#94a3b8" }
-        };
-      } else {
-        cachedWaveTheme = {
-          _mode: "light",
-          bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
-          border: "#c5ccd6", dragBorder: "#4a6f94",
-          zero: "rgba(140,148,160,0.40)", delta: "rgba(15, 118, 110, 0.50)",
-          grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(44,52,64,0.38)",
-          epBoundOverlay: null,
-          hlBg: "rgba(74,111,148,0.045)", dragBg: "rgba(74,111,148,0.10)",
-          epHi: "#4a6f94", epMuted: "rgba(94,103,117,0.85)",
-          rmBg: "rgba(140,148,160,0.14)", rmBgHot: "rgba(196,107,112,0.18)",
-          rmStroke: "#5e6775", rmStrokeHot: "#c46b70",
-          grip: "#9aa0aa", gripHot: "#2c3440", dropBar: "#4a6f94",
-          evLights: "rgba(61, 153, 100, 0.90)", evLightsBg: "rgba(220, 240, 228, 0.92)",
-          evOther: "rgba(43, 120, 197, 0.90)", evOtherBg: "rgba(220, 235, 250, 0.92)",
-          rulerFill: "rgba(43, 120, 197, 0.13)",
-          rulerLine: "rgba(35, 100, 168, 0.88)",
-          rulerVLine: "rgba(35, 100, 168, 0.62)",
-          rulerBadgeBg: "rgba(255, 255, 255, 0.96)",
-          rulerBadgeBorder: "#8db7e3",
-          rulerBadgeFg: "#1b4673",
-          rulerBadgeSub: "#475569",
-          rulerBadgeShadow: "rgba(15, 23, 42, 0.14)",
-          traces: { eeg: "#335075", eog: "#2b7a62", emg: "#a8424b", ecg: "#4b5563", resp: "#2b7a62", misc: "#4b5563" }
-        };
-      }
-      return cachedWaveTheme;
-    }
-
+    /** Clamp view start time (seconds) to `[0, max(0, totalSec - st.winSec)]`. */
     function clampViewSec(vs) {
       var tot = sessionMeta ? sessionMeta.totalSec : 30;
       var maxV = Math.max(0, tot - st.winSec);
       return Math.max(0, Math.min(maxV, vs));
     }
 
+    /** Compute clamped viewport start time (seconds) centering 0-based `epIdx` inside a `winSec` window. */
     function alignedViewSec(epIdx, winSec) {
       var tot = sessionMeta ? sessionMeta.totalSec : 30;
       var maxV = Math.max(0, tot - winSec);
@@ -481,6 +345,7 @@
       return Math.max(0, Math.min(maxV, raw));
     }
 
+    /** Map viewport start time `vs` (seconds) to the 0-based center epoch index. */
     function computeCenterEp(vs) {
       var nEp = sessionMeta ? sessionMeta.nEp : 1;
       var tot = sessionMeta ? sessionMeta.totalSec : 30;
@@ -494,6 +359,7 @@
       return Math.max(0, Math.min(mx, Math.floor((vs + 0.5 * st.winSec) / 30.0)));
     }
 
+    /** Persist active channels, column count, window duration, amp scale, and 75 uV guide toggle per session. */
     function saveSessionView() {
       if (!sessionMeta) return;
       viewStates[sessionMeta.sessionKey] = {
@@ -505,6 +371,7 @@
       };
     }
 
+    /** Return auto half-scale (`ylim`, defaulting to 100) for `chObj`, checking active then visible cached epochs. */
     function getChannelAutoYlim(chObj, activeEp, k0, k1) {
       if (!chObj) return 100;
       var ent = epochCache.get(epochCacheKey(chObj.name, activeEp));
@@ -517,6 +384,7 @@
       return (isFinite(chObj.ylim) && chObj.ylim > 0) ? Number(chObj.ylim) : 100;
     }
 
+    /** Compute the median auto half-scale (`uV`) across visible EEG (or fallback EOG) channels, or `null`. */
     function getActiveAutoEegYlim() {
       if (!sessionMeta || !st.chs || !st.chs.length) return null;
       var nEp = sessionMeta.nEp || 1;
@@ -540,11 +408,13 @@
       return (vals.length % 2 === 1) ? vals[mid] : 0.5 * (vals[mid - 1] + vals[mid]);
     }
 
+    /** Format the Auto amplitude `<option>` label (`"Auto (±N uV)"` or `"Amp: Auto"`). */
     function formatAutoAmpLabel(yl) {
       if (yl === null || !isFinite(yl) || yl <= 0) return "Amp: Auto";
       return "Auto (\u00b1" + Math.max(1, Math.round(yl)) + " \u00b5V)";
     }
 
+    /** Read sorted positive fixed amplitude presets (`uV`) from `#onera_amp_scale` or defaults. */
     function getFixedAmpPresets() {
       var vals = [];
       if (ampSel && ampSel.options && ampSel.options.length) {
@@ -558,8 +428,10 @@
       return vals;
     }
 
+    /** Pick the next/previous fixed amplitude preset (`uV`) when stepping from `curScale` (or Auto `autoRefYlim`). */
     function resolveAmpStepTarget(curScale, delta, presets, autoRefYlim) {
       var dir = delta < 0 ? -1 : 1;
+      // 10% deadband when leaving Auto mode so a nearly matching preset is skipped rather than a no-op step.
       var tol = 0.10;
       if (curScale > 0) {
         var curIdx = presets.indexOf(curScale);
@@ -584,6 +456,7 @@
       return presets[0];
     }
 
+    /** Sync title text and toolbar button/select states cleanly, writing DOM properties only when changed. */
     function syncHeaderUI() {
       if (!sessionMeta) return;
       if (titleEl) {
@@ -615,60 +488,80 @@
       }
     }
 
+    /** Build composite `epochCache` key `<chName>\0<epIdx>`. */
     function epochCacheKey(chName, epIdx) {
       return chName + "\u0000" + epIdx;
     }
 
-    // Decode [uint32 LE hdrLen][4B-padded UTF-8 JSON][4B-aligned Int16 LE payloads] matching session.py.
-    function decodeBinaryFrame(buf) {
-      var decodedEps = [];
-      if (!buf || buf.byteLength < 8) return decodedEps;
-      var view = new DataView(buf);
-      var hdrLen = view.getUint32(0, true);
-      if (4 + hdrLen > buf.byteLength) return decodedEps;
-      var hdrText = new TextDecoder("utf-8").decode(new Uint8Array(buf, 4, hdrLen));
-      var hdr = JSON.parse(hdrText);
-      var payloadBase = 4 + hdrLen;
-      var epList = Array.isArray(hdr.epochs) ? hdr.epochs : null;
-      var nEps = epList ? epList.length : (hdr.endEp - hdr.startEp);
-      var chs = hdr.channels || [];
-      for (var ci = 0; ci < chs.length; ci++) {
-        var cm = chs[ci];
-        var pts = cm.ptsPerEp;
-        for (var bi = 0; bi < nEps; bi++) {
-          var ep = epList ? epList[bi] : (hdr.startEp + bi);
-          var byteStart = payloadBase + cm.byteOffset + bi * pts * 2;
-          if (byteStart + pts * 2 > buf.byteLength) continue;
-          // Copy each epoch out of the batch buffer so LRU eviction can GC individual batch allocations.
-          var copied = new Int16Array(buf, byteStart, pts).slice();
-          epochCache.set(epochCacheKey(cm.name, ep), {
-            i16: copied,
-            isMinMax: Boolean(cm.isMinMax),
-            encodeMax: Number(cm.encodeMax),
-            ylim: Number(cm.ylim),
-            type: cm.type
-          });
-          if (ci === 0) decodedEps.push(ep);
-        }
+    /** Copy the current waveform canvas backing store into `jumpSnapCv` before a distant jump transition. */
+    function captureJumpSnapshot() {
+      if (!cv || cv.width <= 0 || cv.height <= 0) return false;
+      if (!jumpSnapCv) jumpSnapCv = document.createElement("canvas");
+      if (jumpSnapCv.width !== cv.width || jumpSnapCv.height !== cv.height) {
+        jumpSnapCv.width = cv.width;
+        jumpSnapCv.height = cv.height;
       }
-      return decodedEps;
+      var jctx = jumpSnapCv.getContext("2d");
+      if (!jctx) return false;
+      jctx.setTransform(1, 0, 0, 1, 0, 0);
+      jctx.clearRect(0, 0, jumpSnapCv.width, jumpSnapCv.height);
+      jctx.drawImage(cv, 0, 0);
+      return true;
     }
 
-    function fetchEpochBatch(startEp, endEp, chList, isPrefetch) {
-      if (!sessionMeta || endEp <= startEp || !chList.length) return;
+    /** Pre-bake destination tiles in `[tk0, tk1]` and animate a 135 ms directional slide/crossfade from `jumpSnapCv`. */
+    function startJumpCrossfade(dir, tk0, tk1) {
+      if (!sessionMeta || !lastLayout) {
+        jumpAnim = null;
+        snapAnimId = null;
+        drawCanvas();
+        return;
+      }
+      cancelPrebake();
+      ensureTileConfig(lastLayout);
+      for (var jek = tk0; jek <= tk1; jek++) {
+        for (var jcol = 0; jcol < lastLayout.cols; jcol++) {
+          getOrBakeTile(jek, jcol, lastLayout);
+        }
+      }
+      jumpAnim = { dir: dir || 1, pFrac: 0 };
+      var jDur = 170;
+      var prevTs = performance.now();
+      var elapsed = 0;
+      function animJump(now) {
+        if (!sessionMeta || !jumpAnim) { jumpAnim = null; snapAnimId = null; return; }
+        var rawDt = now - prevTs;
+        prevTs = now;
+        var dt = (rawDt > 0 && rawDt < 1000) ? Math.min(32, rawDt) : 16;
+        elapsed += dt;
+        var pFracJ = Math.min(1, elapsed / jDur);
+        if (pFracJ >= 1) {
+          jumpAnim = null;
+          snapAnimId = null;
+          drawCanvas();
+          return;
+        }
+        jumpAnim.pFrac = pFracJ;
+        drawCanvas();
+        snapAnimId = requestAnimationFrame(animJump);
+      }
+      drawCanvas();
+      snapAnimId = requestAnimationFrame(animJump);
+    }
+
+    /** Fetch `/api/waveforms` binary frames for `epList` x `chList`, updating `epochCache` and stale-guarded jump reveals. */
+    function dispatchEpochFetch(epList, qs, chList, isPrefetch) {
       var myGen = sessionGen;
       var keys = [];
-      for (var ep = startEp; ep < endEp; ep++) {
+      for (var i = 0; i < epList.length; i++) {
+        var ep = epList[i];
         for (var ci = 0; ci < chList.length; ci++) {
-          var fk = chList[ci].name + "\u0000" + ep;
+          var fk = epochCacheKey(chList[ci].name, ep);
           keys.push(fk);
           inFlightEpochs.add(fk);
         }
       }
       if (isPrefetch) activePrefetchCount++;
-      var qs = new URLSearchParams();
-      qs.set("start_ep", String(startEp));
-      qs.set("end_ep", String(endEp));
       for (var j = 0; j < chList.length; j++) {
         qs.append("channels", chList[j].name);
       }
@@ -679,12 +572,33 @@
         })
         .then(function (buf) {
           if (myGen !== sessionGen) return;
-          var decodedEps = decodeBinaryFrame(buf);
+          var decodedEps = R.decodeBinaryFrame(buf, epochCache);
+          if (jumpWaitReveal && Math.abs(st.viewStartSec - jumpWaitReveal.targetVs) < 0.05) {
+            var ready = true;
+            for (var cek = jumpWaitReveal.tk0; cek <= jumpWaitReveal.tk1; cek++) {
+              if (!isEpochCachedAllCh(cek, st.chs)) { ready = false; break; }
+            }
+            if (ready) {
+              var jwr = jumpWaitReveal;
+              jumpWaitReveal = null;
+              // Skip slide animation if cold fetch took >= 500 ms; delayed crossfades look jarring.
+              if ((performance.now() - jwr.startedAt) < 500 && lastLayout && cv && cv.width > 0) {
+                startJumpCrossfade(jwr.dir, jwr.tk0, jwr.tk1);
+                return;
+              }
+              scheduleDraw();
+              return;
+            }
+          }
           if (isAnyEpochVisible(decodedEps)) scheduleDraw();
           if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
         })
         .catch(function () {
           // Non-fatal network/abort error; next view tick retries cleanly
+          if (myGen === sessionGen && jumpWaitReveal) {
+            jumpWaitReveal = null;
+            scheduleDraw();
+          }
         })
         .finally(function () {
           for (var k = 0; k < keys.length; k++) inFlightEpochs.delete(keys[k]);
@@ -693,10 +607,23 @@
         });
     }
 
+    /** Fetch a contiguous epoch range `[startEp, endEp)` across `chList`. */
+    function fetchEpochBatch(startEp, endEp, chList, isPrefetch) {
+      if (!sessionMeta || endEp <= startEp || !chList.length) return;
+      var epList = [];
+      for (var ep = startEp; ep < endEp; ep++) epList.push(ep);
+      var qs = new URLSearchParams();
+      qs.set("start_ep", String(startEp));
+      qs.set("end_ep", String(endEp));
+      dispatchEpochFetch(epList, qs, chList, isPrefetch);
+    }
+
+    /** Fetch up to 16 missing sparse epoch indices (backend batch limit) across `chList`. */
     function fetchEpochList(epIndices, chList, isPrefetch) {
       if (!sessionMeta || !epIndices.length || !chList.length) return;
       var uniq = [];
       var seen = new Set();
+      // Backend caps single waveform packets at 16 epochs.
       for (var i = 0; i < epIndices.length && uniq.length < 16; i++) {
         var epVal = epIndices[i];
         if (epVal < 0 || epVal >= (sessionMeta.nEp || 1) || seen.has(epVal)) continue;
@@ -705,43 +632,12 @@
         uniq.push(epVal);
       }
       if (!uniq.length) return;
-      var myGen = sessionGen;
-      var keys = [];
-      for (var ui = 0; ui < uniq.length; ui++) {
-        var uEp = uniq[ui];
-        for (var ci = 0; ci < chList.length; ci++) {
-          var fk = chList[ci].name + "\u0000" + uEp;
-          keys.push(fk);
-          inFlightEpochs.add(fk);
-        }
-      }
-      if (isPrefetch) activePrefetchCount++;
       var qs = new URLSearchParams();
       qs.set("epochs", uniq.join(","));
-      for (var j = 0; j < chList.length; j++) {
-        qs.append("channels", chList[j].name);
-      }
-      fetch("/api/waveforms?" + qs.toString())
-        .then(function (res) {
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          return res.arrayBuffer();
-        })
-        .then(function (buf) {
-          if (myGen !== sessionGen) return;
-          var decodedEps = decodeBinaryFrame(buf);
-          if (isAnyEpochVisible(decodedEps)) scheduleDraw();
-          if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
-        })
-        .catch(function () {
-          // Non-fatal network/abort error; next view tick retries cleanly
-        })
-        .finally(function () {
-          for (var k = 0; k < keys.length; k++) inFlightEpochs.delete(keys[k]);
-          if (isPrefetch) activePrefetchCount = Math.max(0, activePrefetchCount - 1);
-          if (myGen === sessionGen) requestWindowEpochs(st.viewStartSec, lastPanDir);
-        });
+      dispatchEpochFetch(uniq, qs, chList, isPrefetch);
     }
 
+    /** Partition missing epochs in `[ep0, ep1]` into contiguous `[start, end)` runs capped at 16 epochs. */
     function findMissingRuns(ep0, ep1, chList) {
       var runs = [];
       var runStart = -1;
@@ -762,6 +658,7 @@
       return runs;
     }
 
+    /** Prioritize and fetch one background batch of up to 16 missing neighboring/flagged epochs once visible epochs are cached. */
     function scheduleBackgroundPrefetch(k0Opt, k1Opt, panDirOpt) {
       if (!sessionMeta || !st.chs.length || activePrefetchCount >= 1) return;
       var nEp = sessionMeta.nEp || 1;
@@ -794,20 +691,31 @@
           for (var de4 = k0 - 1; de4 >= d0 && batch.length < 16; de4--) pushEp(de4);
         }
       } else {
+        var primaryDir = dir < 0 ? -1 : 1;
         // 1. Immediate +/-1 windows around active epoch
-        var adj1 = windowSpanEpochs(st.hlEp + (dir < 0 ? -1 : 1));
+        var adj1 = windowSpanEpochs(st.hlEp + primaryDir);
         for (var a1 = 0; a1 < adj1.length && batch.length < 16; a1++) pushEp(adj1[a1]);
-        var adj2 = windowSpanEpochs(st.hlEp + (dir < 0 ? 1 : -1));
+        var adj2 = windowSpanEpochs(st.hlEp - primaryDir);
         for (var a2 = 0; a2 < adj2.length && batch.length < 16; a2++) pushEp(adj2[a2]);
-        // 2. Upcoming flagged/unresolved jump targets (sparse single batch)
+        // 2. Short directional lookahead for rapid arrow stepping
+        for (var la = 2; la <= 5 && batch.length < 16; la++) {
+          pushEp(st.hlEp + primaryDir * la);
+        }
+        // 3. Upcoming flagged/unresolved jump targets (sparse single batch)
         for (var ti = 0; ti < Math.min(12, prefetchTargets.length) && batch.length < 16; ti++) {
           var tSpan = windowSpanEpochs(prefetchTargets[ti]);
           for (var ts = 0; ts < tSpan.length && batch.length < 16; ts++) pushEp(tSpan[ts]);
         }
-        // 3. Contiguous pan buffer around current window
+        // 4. Contiguous pan buffer around current window (ahead first, then behind)
         var pf0 = Math.max(0, k0 - back);
         var pf1 = Math.min(nEp - 1, k1 + fwd);
-        for (var pf = pf0; pf <= pf1 && batch.length < 16; pf++) pushEp(pf);
+        if (primaryDir < 0) {
+          for (var pfL = k0 - 1; pfL >= pf0 && batch.length < 16; pfL--) pushEp(pfL);
+          for (var pfR = k1 + 1; pfR <= pf1 && batch.length < 16; pfR++) pushEp(pfR);
+        } else {
+          for (var pfR2 = k1 + 1; pfR2 <= pf1 && batch.length < 16; pfR2++) pushEp(pfR2);
+          for (var pfL2 = k0 - 1; pfL2 >= pf0 && batch.length < 16; pfL2--) pushEp(pfL2);
+        }
       }
 
       if (batch.length > 0) {
@@ -815,6 +723,7 @@
       }
     }
 
+    /** Fetch any missing epochs visible at `vs`, or trigger `scheduleBackgroundPrefetch` when complete. */
     function requestWindowEpochs(vs, panDir) {
       if (!sessionMeta || !st.chs.length) return;
       var nEp = sessionMeta.nEp;
@@ -832,6 +741,7 @@
       scheduleBackgroundPrefetch(k0, k1, panDir);
     }
 
+    /** Clear tile/pool caches whenever layout, DPR, theme, event-strip presence, or channel order changes. */
     function ensureTileConfig(layout) {
       var chOrder = st.chs.map(function (c) { return c.name; }).join("\u0001");
       var key = [
@@ -856,6 +766,7 @@
       }
     }
 
+    /** Collect decoded channel entries for `(epIdx, colIdx)`, returning `null` if any column channel is uncached. */
     function gatherTileEntries(epIdx, colIdx, layout) {
       var nCh = st.chs.length;
       var colChIndices = [];
@@ -876,6 +787,7 @@
       return entries;
     }
 
+    /** Reuse a matching pooled canvas or allocate one at `(targetW_dev, H_dev)` scaled by `dpr`. */
     function acquireTileCanvas(targetW_dev, H_dev, dpr) {
       var tCanvas = null;
       for (var cpi = canvasPool.length - 1; cpi >= 0; cpi--) {
@@ -899,125 +811,35 @@
       return { canvas: tCanvas, ctx: tctx };
     }
 
-    function bakeChannelIntoTile(tctx, item, layout, winKey, tileW, targetW_dev, wt) {
-      var chIdx = item.idx;
-      var c = item.ch;
-      var entData = item.data;
-      var rowIdx = layout.cols === 2 ? Math.floor(chIdx / 2) : chIdx;
-      var yTop = layout.padT + rowIdx * (layout.chH + layout.gapY);
-      var yMid = yTop + layout.chH / 2;
-      var isAmpScaled = (c.type === "eeg" || c.type === "eog");
-      var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (entData.ylim || c.ylim || 100);
-      var encMax = Number(entData.encodeMax || c.encodeMax || yl);
-      // De-quantize Int16 samples back to uV and map +-yl to half-track height.
-      var yScale = ((layout.chH / 2) / Math.max(1e-12, yl)) * (encMax / 32767.0);
-      var cCol = wt.traces[c.type] || c.color || wt.traces.misc;
-      var arr = entData.i16;
-
-      tctx.save();
-      tctx.beginPath();
-      tctx.rect(0, yTop + 0.5, tileW, Math.max(1, layout.chH - 1));
-      tctx.clip();
-
-      if (arr && arr.length > 1) {
-        var devLwTrace = Math.max(0.85, Math.min(1.22, layout.dpr * (winKey >= 90 ? 0.48 : (winKey >= 60 ? 0.52 : 0.58))));
-        var devLwEmg = Math.max(0.65, Math.min(0.95, layout.dpr * 0.42));
-        tctx.strokeStyle = cCol;
-        tctx.lineJoin = "bevel";
-        tctx.lineCap = "butt";
-        tctx.beginPath();
-        if (entData.isMinMax) {
-          // Fold interleaved [min, max] EMG pairs per device pixel column to preserve muscle burst envelopes.
-          tctx.lineWidth = devLwEmg / layout.dpr;
-          var nPairs = Math.floor(arr.length / 2);
-          var nCols = Math.max(1, targetW_dev);
-          var pPerCol = nPairs / nCols;
-          if (pPerCol > 1.0) {
-            var startedM = false;
-            for (var cm = 0; cm < nCols; cm++) {
-              var bA = Math.floor(cm * pPerCol);
-              var bB = (cm === nCols - 1) ? nPairs : Math.floor((cm + 1) * pPerCol);
-              if (bB <= bA) continue;
-              var mnM = arr[bA * 2], mxM = arr[bA * 2 + 1];
-              for (var b = bA + 1; b < bB; b++) {
-                var loM = arr[b * 2], hiM = arr[b * 2 + 1];
-                if (loM < mnM) mnM = loM;
-                if (hiM > mxM) mxM = hiM;
-              }
-              var pxM = (cm + 0.5) / layout.dpr;
-              var y0M = yMid - mnM * yScale, y1M = yMid - mxM * yScale;
-              if (!startedM) { tctx.moveTo(pxM, y0M); startedM = true; }
-              else tctx.lineTo(pxM, y0M);
-              if (mxM !== mnM) tctx.lineTo(pxM, y1M);
-            }
-            if (startedM) tctx.stroke();
-          } else {
-            var denomP = Math.max(1, nPairs - 1);
-            for (var b2 = 0; b2 < nPairs; b2++) {
-              var px = (b2 / denomP) * tileW;
-              var y0 = yMid - arr[b2 * 2] * yScale, y1 = yMid - arr[b2 * 2 + 1] * yScale;
-              if (b2 === 0) tctx.moveTo(px, y0);
-              else tctx.lineTo(px, y0);
-              if (y1 !== y0) tctx.lineTo(px, y1);
-            }
-            tctx.stroke();
-          }
-        } else {
-          tctx.lineWidth = ((c.type === "emg") ? devLwEmg : devLwTrace) / layout.dpr;
-          var ns = arr.length;
-          var denomS = Math.max(1, ns - 1);
-          var nColsS = Math.max(1, targetW_dev);
-          if (ns > nColsS * 1.25) {
-            // Preserve spikes above 0.30/0.65 px overshoot in chronological order while avoiding clutter on flat spans.
-            var ptsPerCol = ns / nColsS;
-            var pxFactor = yScale * layout.dpr;
-            tctx.moveTo(0, yMid - arr[0] * yScale);
-            for (var cmS = 0; cmS < nColsS; cmS++) {
-              var sA = Math.floor(cmS * ptsPerCol);
-              var sB = (cmS === nColsS - 1) ? ns : Math.floor((cmS + 1) * ptsPerCol);
-              if (sB <= sA) continue;
-              var mnS = arr[sA], mxS = mnS, mnIdx = sA, mxIdx = sA;
-              for (var sk = sA + 1; sk < sB; sk++) {
-                var sv = arr[sk];
-                if (sv < mnS) { mnS = sv; mnIdx = sk; }
-                if (sv > mxS) { mxS = sv; mxIdx = sk; }
-              }
-              var vStart = arr[sA];
-              var vEnd = arr[Math.min(ns - 1, sB)];
-              var hiOver = (mxS - Math.max(vStart, vEnd)) * pxFactor;
-              var loOver = (Math.min(vStart, vEnd) - mnS) * pxFactor;
-              if (hiOver > 0.65 && loOver > 0.65) {
-                var firstIdx = mnIdx <= mxIdx ? mnIdx : mxIdx;
-                var secondIdx = mnIdx <= mxIdx ? mxIdx : mnIdx;
-                var firstVal = mnIdx <= mxIdx ? mnS : mxS;
-                var secondVal = mnIdx <= mxIdx ? mxS : mnS;
-                tctx.lineTo((firstIdx / denomS) * tileW, yMid - firstVal * yScale);
-                if (secondIdx !== firstIdx) {
-                  tctx.lineTo((secondIdx / denomS) * tileW, yMid - secondVal * yScale);
-                }
-              } else if (hiOver > 0.30 || loOver > 0.30) {
-                var extIdx = hiOver >= loOver ? mxIdx : mnIdx;
-                var extVal = hiOver >= loOver ? mxS : mnS;
-                tctx.lineTo((extIdx / denomS) * tileW, yMid - extVal * yScale);
-              } else {
-                var midIdx = (sA + sB) >> 1;
-                tctx.lineTo((midIdx / denomS) * tileW, yMid - arr[midIdx] * yScale);
-              }
-            }
-            tctx.lineTo(tileW, yMid - arr[ns - 1] * yScale);
-            tctx.stroke();
-          } else {
-            tctx.moveTo(0, yMid - arr[0] * yScale);
-            for (var k = 1; k < ns; k++) {
-              tctx.lineTo((k / denomS) * tileW, yMid - arr[k] * yScale);
-            }
-            tctx.stroke();
-          }
-        }
-      }
-      tctx.restore();
+    /** Store `tCanvas` in `tileCache` and record its metadata in `latestTileBySlot` for live amp stretch previews. */
+    function commitBakedTile(tileKey, epIdx, colIdx, winKey, tCanvas, targetW_dev, H_dev) {
+      tileCache.set(tileKey, tCanvas);
+      latestTileBySlot.set(epIdx + "|" + colIdx + "|" + winKey, {
+        cv: tCanvas,
+        ampScale: st.ampScale,
+        tileW_dev: targetW_dev,
+        H_dev: H_dev
+      });
     }
 
+    /** List uncached `(ep, col)` tile specs for `[vs, vs + ws]`, ordered closest to `centerEp` first. */
+    function buildMissingTileSpecs(vs, ws, cols, winKey, centerEp) {
+      var tk0 = Math.max(0, Math.floor(vs / 30.0));
+      var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vs, vs + ws - 1e-4) / 30.0));
+      var specs = [];
+      for (var ek = tk0; ek <= tk1; ek++) {
+        for (var col = 0; col < cols; col++) {
+          var key = ek + "|" + col + "|" + st.ampScale + "|" + winKey;
+          if (!tileCache.has(key)) specs.push({ ep: ek, col: col });
+        }
+      }
+      specs.sort(function (a, b) {
+        return Math.abs(a.ep - centerEp) - Math.abs(b.ep - centerEp);
+      });
+      return specs;
+    }
+
+    /** Create an interruptible incremental tile-baking queue that spreads per-channel bakes across frame budgets (`budgetMs`). */
     function createIncrementalTileQueue(specs, layout, winKey) {
       var pending = specs.slice();
       var cur = null;
@@ -1049,16 +871,10 @@
             };
           }
           while (cur && cur.nextChIdx < cur.entries.length) {
-            bakeChannelIntoTile(cur.tctx, cur.entries[cur.nextChIdx], layout, winKey, cur.tileW, cur.targetW_dev, cur.wt);
+            R.bakeChannelIntoTile(cur.tctx, cur.entries[cur.nextChIdx], layout, winKey, cur.tileW, cur.targetW_dev, cur.wt, st.ampScale);
             cur.nextChIdx++;
             if (cur.nextChIdx >= cur.entries.length) {
-              tileCache.set(cur.tileKey, cur.tCanvas);
-              latestTileBySlot.set(cur.ep + "|" + cur.col + "|" + winKey, {
-                cv: cur.tCanvas,
-                ampScale: st.ampScale,
-                tileW_dev: cur.targetW_dev,
-                H_dev: layout.H_dev
-              });
+              commitBakedTile(cur.tileKey, cur.ep, cur.col, winKey, cur.tCanvas, cur.targetW_dev, layout.H_dev);
               cur = null;
             }
             if (performance.now() - tStart >= budgetMs) {
@@ -1088,6 +904,7 @@
       return { step: step, abort: abort, isDone: isDone };
     }
 
+    /** Return the cached offscreen tile canvas for `(epIdx, colIdx, winOverride)` or bake it synchronously if ready. */
     function getOrBakeTile(epIdx, colIdx, layout, winOverride) {
       var winKey = winOverride || st.winSec;
       var tileKey = epIdx + "|" + colIdx + "|" + st.ampScale + "|" + winKey;
@@ -1104,19 +921,14 @@
       var tileW = targetW_dev / layout.dpr;
       var wt = getWaveTheme();
       for (var ei = 0; ei < entries.length; ei++) {
-        bakeChannelIntoTile(acq.ctx, entries[ei], layout, winKey, tileW, targetW_dev, wt);
+        R.bakeChannelIntoTile(acq.ctx, entries[ei], layout, winKey, tileW, targetW_dev, wt, st.ampScale);
       }
 
-      tileCache.set(tileKey, acq.canvas);
-      latestTileBySlot.set(epIdx + "|" + colIdx + "|" + winKey, {
-        cv: acq.canvas,
-        ampScale: st.ampScale,
-        tileW_dev: targetW_dev,
-        H_dev: layout.H_dev
-      });
+      commitBakedTile(tileKey, epIdx, colIdx, winKey, acq.canvas, targetW_dev, layout.H_dev);
       return acq.canvas;
     }
 
+    /** Coalesce redraws into a single rAF frame via `drawCanvas`. */
     function scheduleDraw() {
       if (drawRafId !== null || !sessionMeta) return;
       drawRafId = requestAnimationFrame(function () {
@@ -1125,6 +937,7 @@
       });
     }
 
+    /** Draw border, remove button, reorder grip, Y-axis scale ticks, and rotated/compact channel label for track `j`. */
     function drawTrackChrome(j, tb, chObj, nCh, wt) {
       var isAmp = (chObj.type === "eeg" || chObj.type === "eog");
       var yl2 = (isAmp && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
@@ -1191,11 +1004,13 @@
       ctx.restore();
     }
 
+    /** Return effective half-range amplitude for `chObj`, applying `st.ampScale` to EEG/EOG channels. */
     function getEffectiveYlim(chObj) {
       var isAmpScaled = (chObj.type === "eeg" || chObj.type === "eog");
       return (isAmpScaled && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
     }
 
+    /** Scan cached Int16 samples (or min/max pairs) in `[tMin, tMax]` (s) to compute `{valid, min, max, ptp}` in physical units. */
     function computeRulerPtp(chObj, tMin, tMax) {
       if (!sessionMeta || !chObj || tMax <= tMin) return { valid: false, min: 0, max: 0, ptp: 0 };
       var nEp = sessionMeta.nEp || 1;
@@ -1242,33 +1057,8 @@
       return { valid: true, min: mn, max: mx, ptp: Math.max(0, mx - mn) };
     }
 
-    function fmtRulerAmp(val, isMicroVolt) {
-      var a = Math.abs(val);
-      if (isMicroVolt) {
-        return (a >= 100 ? a.toFixed(0) : a.toFixed(1)) + " \u00b5V";
-      }
-      if (a >= 100) return a.toFixed(0);
-      if (a >= 10) return a.toFixed(1);
-      if (a >= 1) return a.toFixed(2);
-      if (a === 0) return "0";
-      return a.toPrecision(2);
-    }
 
-    function fillRoundRect(c, x, y, w, h, r) {
-      var rad = Math.min(r, w * 0.5, h * 0.5);
-      c.beginPath();
-      c.moveTo(x + rad, y);
-      c.lineTo(x + w - rad, y);
-      c.quadraticCurveTo(x + w, y, x + w, y + rad);
-      c.lineTo(x + w, y + h - rad);
-      c.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-      c.lineTo(x + rad, y + h);
-      c.quadraticCurveTo(x, y + h, x, y + h - rad);
-      c.lineTo(x, y + rad);
-      c.quadraticCurveTo(x, y, x + rad, y);
-      c.closePath();
-    }
-
+    /** Draw caliper band, time/voltage guides, and header-dodging `dt / Hz / PTP / dV` pill on the active track. */
     function drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol) {
       var r = st.ruler;
       if (!r || winAnim || colAnim || jumpAnim || !trackBoxes.length) return;
@@ -1291,6 +1081,7 @@
       var spanW = Math.max(0, x1 - x0);
 
       var dt = Math.max(0, tMax - tMin);
+      // Require >= 6 px vertical drag before treating the caliper as a 2D amplitude measurement (avoids ΔV noise).
       var hasVert = r.dragPxY >= 6;
       var yl = getEffectiveYlim(chObj);
       var yMid = tb.yTop + tb.chH * 0.5;
@@ -1344,6 +1135,7 @@
 
       var isMicroVolt = (chObj.type === "eeg" || chObj.type === "eog" || chObj.type === "emg" || chObj.type === "ecg");
       var dtStr = dt.toFixed(2) + " s";
+      // Show equivalent frequency (1 / dt) only in the meaningful 0.5–200 Hz physiological band.
       if (dt > 0.005 && dt < 2.0) {
         var freq = 1.0 / dt;
         dtStr += " \u00b7 " + (freq >= 100 ? freq.toFixed(0) : freq.toFixed(1)) + " Hz";
@@ -1382,6 +1174,7 @@
       var by = tb.rowIdx === 0 ? Math.max(1, tb.yTop - badgeH - 2) : Math.max(1, tb.yTop - badgeH - 3);
       by = Math.max(1, Math.min(H - badgeH - 1, by));
 
+      // On row 0, slide the badge clear of visible Epoch # header chips before falling back to left/right edge clamps.
       if (tb.rowIdx === 0 && epLabelBoxesByCol && epLabelBoxesByCol[tb.colIdx]) {
         var chips = epLabelBoxesByCol[tb.colIdx];
         for (var eci = 0; eci < chips.length; eci++) {
@@ -1431,15 +1224,17 @@
       ctx.restore();
     }
 
+    /** Render the complete waveform canvas: backdrops, blitted/interpolated epoch tiles, chrome, headers, events, reorder UI, and ruler. */
     function drawCanvas() {
       if (!cv || !ctx || !sessionMeta) return false;
       var curChs = st.chs, nCh = curChs ? curChs.length : 0;
-      if (!winAnim) syncHeaderUI();
+      if (!winAnim && !isGlideAnim && !jumpAnim) syncHeaderUI();
       var wt = getWaveTheme();
       var cols = (nCh > 1 && st.cols === 2) ? 2 : 1;
       var nRows = cols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
       var padT = hasAnyEvents ? 28 : 19, padB = 18;
       var isFS, gapY, W, H, dpr, tw, th;
+      // Freeze dimensions/DPR across winAnim so backing-store resizes never clear mid-zoom frames.
       if (winAnim && winAnim.W > 0 && winAnim.H > 0) {
         isFS = Boolean(winAnim.isFS);
         gapY = isFS ? 2 : 3;
@@ -1452,8 +1247,7 @@
         if (cachedWrapW <= 0 || (cachedIsFS && cachedWrapH <= 0)) refreshCanvasMetrics();
         isFS = cachedIsFS;
         gapY = isFS ? 2 : 3;
-        var trackH = cols === 2 ? (nRows <= 4 ? 92 : Math.max(68, Math.floor(420 / nRows))) : (nRows <= 6 ? 70 : Math.max(56, Math.floor(420 / nRows)));
-        var targetH = nCh > 0 ? Math.max(220, nRows * trackH + Math.max(0, nRows - 1) * gapY + padT + padB) : 220;
+        var targetH = R.computeTargetCanvasHeight(nCh, cols, padT, padB, gapY);
         var availFS = isFS ? cachedWrapH : 0;
         if (isFS && availFS > 60) {
           if (lastStyleHeight !== "") { cv.style.height = ""; lastStyleHeight = ""; }
@@ -1510,17 +1304,13 @@
       }
 
       var hlStart = st.hlEp * 30.0, hlEnd = hlStart + 30.0;
-      var epLineBnds = [];
-      var b0 = Math.ceil(vs / 30.0) * 30.0;
-      for (var bs = b0; bs <= ve + 1e-6; bs += 30.0) {
-        if (bs >= vs - 1e-6 && bs <= ve + 1e-6) epLineBnds.push(bs);
-      }
+      var epLineBnds = R.collectEpochBoundaries(vs, ve);
 
-      // Draw track backgrounds, active-epoch highlight tint, gridlines, zero & delta lines
+      // Draw track backgrounds, active-epoch highlight tint, gridlines, zero & optional ±37.5 uV slow-wave guide lines
       for (var i = 0; i < nCh; i++) {
         var colIdx = cols === 2 ? (i % 2) : 0, rowIdx = cols === 2 ? Math.floor(i / 2) : i;
         var xBase = colOrigins[colIdx], xPlot = xBase + padL;
-        var c = curChs[i], yTop = padT + rowIdx * (chH + gapY), yMid = yTop + chH / 2, yBot = yTop + chH;
+        var c = curChs[i], yTop = padT + rowIdx * (chH + gapY), yBot = yTop + chH;
         var isAmpScaled = (c.type === "eeg" || c.type === "eog");
         var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (c.ylim || 100);
         var rmRect = { x: xBase + 1, y: yTop + 1, w: 12, h: 12 };
@@ -1533,50 +1323,17 @@
           ctx.fillStyle = wt.dragBg;
           ctx.fillRect(xBase + 1, yTop, colW - 2, chH);
         }
-
-        var ov0 = Math.max(vs, hlStart), ov1 = Math.min(ve, hlEnd);
-        if (ov1 > ov0) {
-          var hx0 = xPlot + ((ov0 - vs) / ws) * plotW, hx1 = xPlot + ((ov1 - vs) / ws) * plotW;
-          ctx.fillStyle = wt.hlBg;
-          ctx.fillRect(hx0, yTop, hx1 - hx0, chH);
-        }
-
-        // Vertical sub-grid (5s normal, 10s when dense e.g. 90s + 2-Col)
-        ctx.strokeStyle = wt.grid5s; ctx.lineWidth = 0.8; ctx.setLineDash([2, 3]);
-        var gridStep = ((5.0 / ws) * plotW < 10) ? 10.0 : 5.0;
-        var g0 = Math.ceil(vs / gridStep) * gridStep;
-        for (var s = g0; s <= ve + 1e-6; s += gridStep) {
-          if (s <= vs + 0.1 || s >= ve - 0.1) continue;
-          if (Math.abs(s % 30.0) < 0.05 || Math.abs((s % 30.0) - 30.0) < 0.05) continue;
-          var gx = snapHalf(xPlot + ((s - vs) / ws) * plotW);
-          ctx.beginPath(); ctx.moveTo(gx, yTop); ctx.lineTo(gx, yBot); ctx.stroke();
-        }
-        ctx.setLineDash([]);
-
-        if (epLineBnds.length) {
-          ctx.strokeStyle = wt.epBound; ctx.lineWidth = 1.2;
-          for (var ebi = 0; ebi < epLineBnds.length; ebi++) {
-            var ebx = snapHalf(xPlot + ((epLineBnds[ebi] - vs) / ws) * plotW);
-            if (ebx <= xPlot + 0.8 || ebx >= xPlot + plotW - 0.8) continue;
-            ctx.beginPath(); ctx.moveTo(ebx, yTop); ctx.lineTo(ebx, yBot); ctx.stroke();
-          }
-        }
-
-        // Zero baseline and +-37.5 uV guides (AASM 75 uV peak-to-peak slow-wave threshold)
-        var yMidSnap = snapHalf(yMid);
-        ctx.strokeStyle = wt.zero; ctx.lineWidth = 0.8;
-        ctx.beginPath(); ctx.moveTo(xPlot, yMidSnap); ctx.lineTo(xPlot + plotW, yMidSnap); ctx.stroke();
-        if (st.show75Guide && c.type === "eeg" && yl > 37.5) {
-          var dy37 = (37.5 / yl) * (chH / 2);
-          var yD1 = snapHalf(yMid - dy37), yD2 = snapHalf(yMid + dy37);
-          ctx.strokeStyle = wt.delta; ctx.lineWidth = 0.95; ctx.setLineDash([4, 4]);
-          ctx.beginPath(); ctx.moveTo(xPlot, yD1); ctx.lineTo(xPlot + plotW, yD1);
-          ctx.moveTo(xPlot, yD2); ctx.lineTo(xPlot + plotW, yD2); ctx.stroke(); ctx.setLineDash([]);
-        }
+        R.drawTrackBackdrop(ctx, {
+          wt: wt, vs: vs, ws: ws,
+          hlStart: hlStart, hlEnd: hlEnd,
+          xPlot: xPlot, yTop: yTop, chH: chH, plotW: plotW,
+          epLineBnds: epLineBnds,
+          show75Guide: st.show75Guide, chType: c.type, yl: yl
+        });
         ctx.restore();
       }
 
-      // Blit 1-3 cached device-pixel epoch tiles per column (imageSmoothingEnabled=false prevents seams)
+      // Blit 1-4 cached device-pixel epoch tiles per column (imageSmoothingEnabled=false prevents subpixel seams)
       var k0 = Math.max(0, Math.floor(vs / 30.0));
       var k1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
       for (var colB = 0; colB < cols; colB++) {
@@ -1586,6 +1343,7 @@
         var yBotC = padT + rowsInC * chH + (rowsInC - 1) * gapY;
 
         ctx.save();
+        // Reset transform to raw physical pixels so pre-baked tiles blit 1:1 with zero fractional resampling.
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = Boolean(winAnim);
         var clipX0 = Math.round((cPlotX + 0.5) * dpr);
@@ -1608,6 +1366,7 @@
             var dxW = baseTileXDevW + (ekW - k0) * drawTileW_dev;
             if (toTileW && srcTileW) {
               var tfKey = ekW + "|" + colB;
+              // Record pFrac when each target tile finishes background baking so late tiles fade in smoothly rather than popping.
               if (winAnim.tileFadeStart[tfKey] === undefined) {
                 winAnim.tileFadeStart[tfKey] = Math.max(0.18, winAnim.pFrac || 0);
               }
@@ -1632,82 +1391,94 @@
             }
           }
         } else {
-          var baseTileXDev = Math.round((cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr);
-          var easeJump = jumpAnim ? easeInOutCubic(jumpAnim.pFrac) : 1.0;
-          if (jumpAnim && jumpSnapCv && jumpSnapCv.width === tw && jumpSnapCv.height === th) {
+          var waitHoldSnap = Boolean(jumpWaitReveal && hasPendingVisibleEpochs(k0, k1, curChs) && jumpSnapCv && jumpSnapCv.width === tw && jumpSnapCv.height === th);
+          if (waitHoldSnap) {
             ctx.save();
-            ctx.globalAlpha = (1.0 - easeJump) * 0.65;
-            ctx.imageSmoothingEnabled = true;
-            var oldShiftDev = -jumpAnim.dir * 12.0 * easeJump * dpr;
-            ctx.drawImage(jumpSnapCv, clipX0, clipY0, clipW, clipH, clipX0 + oldShiftDev, clipY0, clipW, clipH);
+            ctx.globalAlpha = 0.55;
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(jumpSnapCv, clipX0, clipY0, clipW, clipH, clipX0, clipY0, clipW, clipH);
             ctx.restore();
-          }
-          var jumpNewShiftDev = jumpAnim ? (jumpAnim.dir * 14.0 * (1.0 - easeJump) * dpr) : 0;
-          var jumpNewAlpha = jumpAnim ? (0.35 + 0.65 * easeJump) : 1.0;
-          for (var ek = k0; ek <= k1; ek++) {
-            var dstX = baseTileXDev + (ek - k0) * tileW_dev + jumpNewShiftDev;
-            var exactTile = tileCache.get(ek + "|" + colB + "|" + st.ampScale + "|" + st.winSec);
-            if (exactTile) {
-              ctx.globalAlpha = jumpNewAlpha;
-              ctx.imageSmoothingEnabled = !jumpAnim;
-              ctx.drawImage(exactTile, dstX, 0);
-              ctx.globalAlpha = 1.0;
-              continue;
+          } else {
+            var baseTileXDev = Math.round((cPlotX + ((k0 * 30.0 - vs) / ws) * plotW) * dpr);
+            var easeJump = jumpAnim ? (1 - Math.pow(1 - jumpAnim.pFrac, 3)) : 1.0;
+            if (jumpAnim && jumpSnapCv && jumpSnapCv.width === tw && jumpSnapCv.height === th) {
+              var oldAlpha = Math.max(0, 1.0 - easeJump * 1.15);
+              if (oldAlpha > 0.01) {
+                ctx.save();
+                ctx.globalAlpha = oldAlpha;
+                ctx.imageSmoothingEnabled = true;
+                var oldShiftDev = -jumpAnim.dir * 18.0 * easeJump * dpr;
+                ctx.drawImage(jumpSnapCv, clipX0, clipY0, clipW, clipH, clipX0 + oldShiftDev, clipY0, clipW, clipH);
+                ctx.restore();
+              }
             }
-            // During the 75ms amplitude debounce, GPU-stretch the previous tile vertically for instant feedback.
-            if (ampPreviewActive) {
-              var slotPrev = latestTileBySlot.get(ek + "|" + colB + "|" + st.winSec);
-              if (slotPrev && slotPrev.cv && slotPrev.tileW_dev === tileW_dev && slotPrev.H_dev === th) {
-                for (var pi = 0; pi < nCh; pi++) {
-                  var tbP = trackBoxes[pi];
-                  if (tbP.colIdx !== colB) continue;
-                  var chP = curChs[pi];
-                  var syDev = tbP.yTop * dpr;
-                  var shDev = tbP.chH * dpr;
-                  var isAmpCh = (chP.type === "eeg" || chP.type === "eog");
-                  if (!isAmpCh) {
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, syDev, tileW_dev, shDev);
-                  } else {
-                    var oldYl = (slotPrev.ampScale > 0) ? slotPrev.ampScale : (chP.ylim || 100);
-                    var newYl = (st.ampScale > 0) ? st.ampScale : (chP.ylim || 100);
-                    var scaleY = oldYl / Math.max(1e-6, newYl);
-                    var yMidDev = syDev + shDev * 0.5;
-                    var dstHDev = shDev * scaleY;
-                    var dstYDev = yMidDev - dstHDev * 0.5;
-                    ctx.save();
-                    ctx.beginPath();
-                    ctx.rect(clipX0, Math.round(syDev), clipW, Math.max(1, Math.round(shDev)));
-                    ctx.clip();
-                    ctx.imageSmoothingEnabled = true;
-                    ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, dstYDev, tileW_dev, dstHDev);
-                    ctx.restore();
-                  }
-                }
+            var jumpNewShiftDev = jumpAnim ? (jumpAnim.dir * 18.0 * (1.0 - easeJump) * dpr) : 0;
+            var jumpNewAlpha = jumpAnim ? Math.min(1.0, easeJump * 1.15) : 1.0;
+            for (var ek = k0; ek <= k1; ek++) {
+              var dstX = baseTileXDev + (ek - k0) * tileW_dev + jumpNewShiftDev;
+              var exactTile = tileCache.get(ek + "|" + colB + "|" + st.ampScale + "|" + st.winSec);
+              if (exactTile) {
+                ctx.globalAlpha = jumpNewAlpha;
+                ctx.imageSmoothingEnabled = Boolean(jumpAnim);
+                ctx.drawImage(exactTile, dstX, 0);
+                ctx.globalAlpha = 1.0;
                 continue;
               }
-            }
-            var tileCv = getOrBakeTile(ek, colB, layout);
-            if (tileCv) {
-              ctx.globalAlpha = jumpNewAlpha;
-              ctx.imageSmoothingEnabled = !jumpAnim;
-              ctx.drawImage(tileCv, dstX, 0);
-              ctx.globalAlpha = 1.0;
-            } else {
-              // Subtle baseline placeholder while cold-fetching epoch from backend
-              ctx.save();
-              ctx.globalAlpha = 0.25;
-              ctx.fillStyle = wt.epMuted;
-              var barPad = Math.max(6, Math.round(12 * dpr));
-              var barW = Math.max(8, tileW_dev - barPad * 2);
-              var barH = Math.max(2, Math.round(2 * dpr));
-              for (var lbi = 0; lbi < nCh; lbi++) {
-                var tbL = trackBoxes[lbi];
-                if (tbL.colIdx !== colB) continue;
-                var midYDev = Math.round((tbL.yTop + tbL.chH * 0.5) * dpr - barH * 0.5);
-                ctx.fillRect(dstX + barPad, midYDev, barW, barH);
+              // During the 75 ms amplitude debounce, clip to each track band and GPU-stretch the previous tile vertically.
+              if (ampPreviewActive) {
+                var slotPrev = latestTileBySlot.get(ek + "|" + colB + "|" + st.winSec);
+                if (slotPrev && slotPrev.cv && slotPrev.tileW_dev === tileW_dev && slotPrev.H_dev === th) {
+                  for (var pi = 0; pi < nCh; pi++) {
+                    var tbP = trackBoxes[pi];
+                    if (tbP.colIdx !== colB) continue;
+                    var chP = curChs[pi];
+                    var syDev = tbP.yTop * dpr;
+                    var shDev = tbP.chH * dpr;
+                    var isAmpCh = (chP.type === "eeg" || chP.type === "eog");
+                    if (!isAmpCh) {
+                      ctx.imageSmoothingEnabled = false;
+                      ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, syDev, tileW_dev, shDev);
+                    } else {
+                      var oldYl = (slotPrev.ampScale > 0) ? slotPrev.ampScale : (chP.ylim || 100);
+                      var newYl = (st.ampScale > 0) ? st.ampScale : (chP.ylim || 100);
+                      var scaleY = oldYl / Math.max(1e-6, newYl);
+                      var yMidDev = syDev + shDev * 0.5;
+                      var dstHDev = shDev * scaleY;
+                      var dstYDev = yMidDev - dstHDev * 0.5;
+                      ctx.save();
+                      ctx.beginPath();
+                      ctx.rect(clipX0, Math.round(syDev), clipW, Math.max(1, Math.round(shDev)));
+                      ctx.clip();
+                      ctx.imageSmoothingEnabled = true;
+                      ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, dstYDev, tileW_dev, dstHDev);
+                      ctx.restore();
+                    }
+                  }
+                  continue;
+                }
               }
-              ctx.restore();
+              var tileCv = getOrBakeTile(ek, colB, layout);
+              if (tileCv) {
+                ctx.globalAlpha = jumpNewAlpha;
+                ctx.imageSmoothingEnabled = Boolean(jumpAnim);
+                ctx.drawImage(tileCv, dstX, 0);
+                ctx.globalAlpha = 1.0;
+              } else {
+                // Subtle baseline placeholder while cold-fetching epoch from backend
+                ctx.save();
+                ctx.globalAlpha = 0.25;
+                ctx.fillStyle = wt.epMuted;
+                var barPad = Math.max(6, Math.round(12 * dpr));
+                var barW = Math.max(8, tileW_dev - barPad * 2);
+                var barH = Math.max(2, Math.round(2 * dpr));
+                for (var lbi = 0; lbi < nCh; lbi++) {
+                  var tbL = trackBoxes[lbi];
+                  if (tbL.colIdx !== colB) continue;
+                  var midYDev = Math.round((tbL.yTop + tbL.chH * 0.5) * dpr - barH * 0.5);
+                  ctx.fillRect(dstX + barPad, midYDev, barW, barH);
+                }
+                ctx.restore();
+              }
             }
           }
         }
@@ -1828,11 +1599,13 @@
       return true;
     }
 
+    /** Convert pointer client coordinates to canvas-local CSS pixels. */
     function getRelXY(e) {
       var r = cv.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
 
+    /** Hit-test CSS coordinates `(px, py)` against remove buttons, reorder grips, and waveform plot rectangles. */
     function hitTestPoint(px, py) {
       for (var i = 0; i < trackBoxes.length; i++) {
         var tb = trackBoxes[i];
@@ -1849,6 +1622,7 @@
       return { zone: null, idx: -1 };
     }
 
+    /** Resolve target channel insertion slot during drag-to-reorder in 1- or 2-column layouts. */
     function computeDropSlot(px, py) {
       var nCh = st.chs.length;
       var cols = (nCh > 1 && st.cols === 2) ? 2 : 1;
@@ -1868,6 +1642,7 @@
       return best;
     }
 
+    /** Update cursor shape and hovered remove/grip indices on idle pointer movement. */
     function updateHover(px, py, altKey) {
       var h = hitTestPoint(px, py);
       var nr = (h.zone === "remove") ? h.idx : -1, ng = (h.zone === "grip") ? h.idx : -1;
@@ -1881,6 +1656,7 @@
       }
     }
 
+    /** Finalize a pan offset `finalView` (seconds), syncing center epoch, saved view state, canvas, and `onPanCommit`. */
     function commitPan(finalView) {
       st.ruler = null;
       var cep = computeCenterEp(finalView);
@@ -1891,6 +1667,7 @@
       if (opts && opts.onPanCommit) opts.onPanCommit(cep, finalView);
     }
 
+    /** Smoothly snap `curVs` (seconds) to the nearest 30s-aligned epoch center within 9.0 s, or commit free pan. */
     function snapOrCommitPan(curVs) {
       if (!sessionMeta) return;
       var off = (st.winSec - 30.0) * 0.5;
@@ -1903,6 +1680,7 @@
         var d = Math.abs(curVs - a);
         if (d < bestDist) { bestDist = d; bestAlign = a; }
       }
+      // Snap only within a 9 s capture zone so intentional fractional pans between epochs stay put.
       var SNAP_THRESHOLD_SEC = 9.0;
       if (bestDist <= SNAP_THRESHOLD_SEC && bestDist > 0.01) {
         cancelPrebake();
@@ -1922,6 +1700,11 @@
           if (!sessionMeta) { snapAnimId = null; return; }
           if (t0 === null) t0 = now;
           var pFrac = Math.min(1, (now - t0) / dur), ease = 1 - Math.pow(1 - pFrac, 3);
+          if (pFrac >= 1) {
+            snapAnimId = null;
+            commitPan(bestAlign);
+            return;
+          }
           st.viewStartSec = s0 + (bestAlign - s0) * ease;
           var cep = computeCenterEp(st.viewStartSec);
           st.hlEp = cep;
@@ -1930,8 +1713,7 @@
             if (opts && opts.onPreviewEpoch) opts.onPreviewEpoch(cep);
           }
           drawCanvas();
-          if (pFrac < 1) snapAnimId = requestAnimationFrame(animSnap);
-          else { snapAnimId = null; commitPan(bestAlign); }
+          snapAnimId = requestAnimationFrame(animSnap);
         }
         snapAnimId = requestAnimationFrame(animSnap);
       } else {
@@ -1940,6 +1722,7 @@
     }
 
     if (cv) {
+      // Pan only on horizontal wheel or Shift+wheel (letting plain vertical wheel scroll the page) and snap after 180 ms idle.
       cv.addEventListener("wheel", function (e) {
         if (!sessionMeta || st.dragMode) return;
         var dx = e.deltaX || 0, dy = e.deltaY || 0;
@@ -1997,6 +1780,7 @@
               var tInit = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
               var ylInit = getEffectiveYlim(chR);
               var yMidInit = tbR.yTop + tbR.chH * 0.5;
+              // Positive-up Cartesian sign: pixels above track center map to positive amplitude values.
               var vInit = ((yMidInit - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylInit;
               st.dragMode = "ruler";
               st.ruler = {
@@ -2039,6 +1823,7 @@
             st.ruler.t1 = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
             var ylCur = getEffectiveYlim(chR);
             var yMidCur = tbR.yTop + tbR.chH * 0.5;
+            // Positive-up Cartesian sign: pixels above track center map to positive amplitude values.
             st.ruler.v1 = ((yMidCur - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylCur;
             st.ruler.dragPxX = Math.max(st.ruler.dragPxX, Math.abs(pxClamped - st.ruler.startPxX));
             st.ruler.dragPxY = Math.max(st.ruler.dragPxY, Math.abs(pyClamped - st.ruler.startPxY));
@@ -2068,6 +1853,7 @@
         }
       });
 
+      /** Finalize active ruler, remove, channel reorder, or pan drags on pointer release/cancel. */
       var onPointerUpOrCancel = function (e) {
         if (!st.dragMode || !sessionMeta) return;
         try { if (cv.hasPointerCapture && cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId); } catch (err) {}
@@ -2077,6 +1863,7 @@
         if (mode === "ruler") {
           if (st.ruler) {
             st.ruler.active = false;
+            // Treat sub-3 px clicks as dismissing any prior caliper instead of leaving a zero-width box.
             if (st.ruler.dragPxX < 3 && st.ruler.dragPxY < 3) {
               st.ruler = null;
             }
@@ -2101,6 +1888,7 @@
           var from = st.dragChIdx, slot = st.dropSlot, cols = (st.chs.length > 1 && st.cols === 2) ? 2 : 1;
           st.dragChIdx = -1; st.dropSlot = -1;
           if (from >= 0 && from < st.chs.length && slot >= 0) {
+            // In 1-column insertion mode, slots after `from` shift down by 1 once `from` is spliced out.
             var targetIdx = cols === 1 ? (slot > from ? slot - 1 : slot) : slot;
             targetIdx = Math.max(0, Math.min(st.chs.length - 1, targetIdx));
             if (targetIdx !== from) {
@@ -2129,6 +1917,7 @@
           st.hoverRemove = -1; st.hoverGrip = -1; scheduleDraw();
         }
       });
+      // Dismiss any persistent caliper measurement when clicking outside the waveform canvas or ruler toggle.
       document.addEventListener("pointerdown", function (e) {
         if (!st.ruler || st.ruler.active) return;
         if (e.target === cv || (rulerBtn && rulerBtn.contains(e.target))) return;
@@ -2137,6 +1926,7 @@
       });
     }
 
+    /** Switch between 1- and 2-column track layouts with an eased track morph animation. */
     function switchCols(newCols) {
       if (!sessionMeta || st.cols === newCols) return;
       st.ruler = null;
@@ -2173,10 +1963,8 @@
       syncHeaderUI();
 
       var isFS = Boolean(document.documentElement && document.documentElement.classList.contains("onera-fs-active"));
-      var nRowsTo = newCols === 2 ? Math.ceil(nCh / 2) : Math.max(1, nCh);
-      var trackHTo = newCols === 2 ? (nRowsTo <= 4 ? 92 : Math.max(68, Math.floor(420 / nRowsTo))) : (nRowsTo <= 6 ? 70 : Math.max(56, Math.floor(420 / nRowsTo)));
       var padT = hasAnyEvents ? 28 : 19, padB = 18, gapY = isFS ? 2 : 3;
-      var targetHTo = Math.max(220, nRowsTo * trackHTo + Math.max(0, nRowsTo - 1) * gapY + padT + padB);
+      var targetHTo = R.computeTargetCanvasHeight(nCh, newCols, padT, padB, gapY);
       var availFS = (isFS && wrapEl) ? Math.floor(wrapEl.clientHeight) : 0;
       var toH = (isFS && availFS > 60) ? availFS : targetHTo;
       var toGeom = computeTrackLayout(nCh, newCols, fromW, toH, isFS, padT, padB, gapY);
@@ -2213,16 +2001,7 @@
       var vsNow = st.viewStartSec, wsNow = st.winSec, veNow = vsNow + wsNow;
       var tk0 = Math.max(0, Math.floor(vsNow / 30.0));
       var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(vsNow, veNow - 1e-4) / 30.0));
-      var colBakeQueue = [];
-      for (var bek = tk0; bek <= tk1; bek++) {
-        for (var bcol = 0; bcol < toLayout.cols; bcol++) {
-          var bkey = bek + "|" + bcol + "|" + st.ampScale + "|" + wsNow;
-          if (!tileCache.has(bkey)) colBakeQueue.push({ ep: bek, col: bcol });
-        }
-      }
-      colBakeQueue.sort(function (a, b) {
-        return Math.abs(a.ep - st.hlEp) - Math.abs(b.ep - st.hlEp);
-      });
+      var colBakeQueue = buildMissingTileSpecs(vsNow, wsNow, toLayout.cols, wsNow, st.hlEp);
       activeBakeQueue = colBakeQueue.length ? createIncrementalTileQueue(colBakeQueue, toLayout, wsNow) : null;
 
       var wt = getWaveTheme();
@@ -2240,58 +2019,20 @@
         tctx.fillRect(0, 0, fromW, toH);
 
         var hlS = st.hlEp * 30.0, hlE = hlS + 30.0;
-        var bndList = [];
-        var bStart = Math.ceil(vsNow / 30.0) * 30.0;
-        for (var bCur = bStart; bCur <= veNow + 1e-6; bCur += 30.0) {
-          if (bCur >= vsNow - 1e-6 && bCur <= veNow + 1e-6) bndList.push(bCur);
-        }
+        var bndList = R.collectEpochBoundaries(vsNow, veNow);
 
         for (var ti = 0; ti < nCh; ti++) {
           var tbD = toBoxes[ti], chD = curChs[ti];
           var isAmpD = (chD.type === "eeg" || chD.type === "eog");
           var ylD = (isAmpD && st.ampScale > 0) ? st.ampScale : (chD.ylim || 100);
-          var xPlotD = tbD.xPlot, yTopD = tbD.yTop, yBotD = yTopD + tbD.chH, yMidD = yTopD + tbD.chH * 0.5;
-          var plotWD = tbD.plotW;
-
           tctx.save();
-          var ov0D = Math.max(vsNow, hlS), ov1D = Math.min(veNow, hlE);
-          if (ov1D > ov0D) {
-            var hx0D = xPlotD + ((ov0D - vsNow) / wsNow) * plotWD;
-            var hx1D = xPlotD + ((ov1D - vsNow) / wsNow) * plotWD;
-            tctx.fillStyle = wt.hlBg;
-            tctx.fillRect(hx0D, yTopD, hx1D - hx0D, tbD.chH);
-          }
-
-          tctx.strokeStyle = wt.grid5s; tctx.lineWidth = 0.8; tctx.setLineDash([2, 3]);
-          var gStepD = ((5.0 / wsNow) * plotWD < 10) ? 10.0 : 5.0;
-          var g0D = Math.ceil(vsNow / gStepD) * gStepD;
-          for (var sd = g0D; sd <= veNow + 1e-6; sd += gStepD) {
-            if (sd <= vsNow + 0.1 || sd >= veNow - 0.1) continue;
-            if (Math.abs(sd % 30.0) < 0.05 || Math.abs((sd % 30.0) - 30.0) < 0.05) continue;
-            var gxD = snapHalf(xPlotD + ((sd - vsNow) / wsNow) * plotWD);
-            tctx.beginPath(); tctx.moveTo(gxD, yTopD); tctx.lineTo(gxD, yBotD); tctx.stroke();
-          }
-          tctx.setLineDash([]);
-
-          if (bndList.length) {
-            tctx.strokeStyle = wt.epBound; tctx.lineWidth = 1.2;
-            for (var ebiD = 0; ebiD < bndList.length; ebiD++) {
-              var ebxD = snapHalf(xPlotD + ((bndList[ebiD] - vsNow) / wsNow) * plotWD);
-              if (ebxD <= xPlotD + 0.8 || ebxD >= xPlotD + plotWD - 0.8) continue;
-              tctx.beginPath(); tctx.moveTo(ebxD, yTopD); tctx.lineTo(ebxD, yBotD); tctx.stroke();
-            }
-          }
-
-          var yMidSnapD = snapHalf(yMidD);
-          tctx.strokeStyle = wt.zero; tctx.lineWidth = 0.8;
-          tctx.beginPath(); tctx.moveTo(xPlotD, yMidSnapD); tctx.lineTo(xPlotD + plotWD, yMidSnapD); tctx.stroke();
-          if (st.show75Guide && chD.type === "eeg" && ylD > 37.5) {
-            var dy37D = (37.5 / ylD) * (tbD.chH / 2);
-            var yD1 = snapHalf(yMidD - dy37D), yD2 = snapHalf(yMidD + dy37D);
-            tctx.strokeStyle = wt.delta; tctx.lineWidth = 0.95; tctx.setLineDash([4, 4]);
-            tctx.beginPath(); tctx.moveTo(xPlotD, yD1); tctx.lineTo(xPlotD + plotWD, yD1);
-            tctx.moveTo(xPlotD, yD2); tctx.lineTo(xPlotD + plotWD, yD2); tctx.stroke(); tctx.setLineDash([]);
-          }
+          R.drawTrackBackdrop(tctx, {
+            wt: wt, vs: vsNow, ws: wsNow,
+            hlStart: hlS, hlEnd: hlE,
+            xPlot: tbD.xPlot, yTop: tbD.yTop, chH: tbD.chH, plotW: tbD.plotW,
+            epLineBnds: bndList,
+            show75Guide: st.show75Guide, chType: chD.type, yl: ylD
+          });
           tctx.restore();
         }
 
@@ -2430,6 +2171,7 @@
       };
     }
 
+    /** Switch window duration (`30`/`60`/`90` s), pre-baking target tiles and animating a smooth horizontal zoom. */
     function switchWin(nw) {
       if (!sessionMeta || st.winSec === nw) return;
       st.ruler = null;
@@ -2451,20 +2193,8 @@
       syncHeaderUI();
       requestWindowEpochs(targetVs, 0);
 
-      var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
-      var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + nw - 1e-4) / 30.0));
       var colsNow = (st.chs.length > 1 && st.cols === 2) ? 2 : 1;
-      var bakeQueue = [];
-      for (var wk = tk0; wk <= tk1; wk++) {
-        for (var wc = 0; wc < colsNow; wc++) {
-          if (!tileCache.has(wk + "|" + wc + "|" + st.ampScale + "|" + nw)) {
-            bakeQueue.push({ ep: wk, col: wc });
-          }
-        }
-      }
-      bakeQueue.sort(function (a, b) {
-        return Math.abs(a.ep - ep) - Math.abs(b.ep - ep);
-      });
+      var bakeQueue = buildMissingTileSpecs(targetVs, nw, colsNow, nw, ep);
 
       var animW = lastLayout ? lastLayout.W : (cv ? cv.clientWidth : 0);
       var animH = lastLayout ? lastLayout.H : (cv ? cv.clientHeight : 0);
@@ -2542,6 +2272,7 @@
     window.addEventListener("resize", function () { refreshCanvasMetrics(); scheduleDraw(); });
 
     return {
+      /** Bind a new scoring session, flush caches/pools, parse events, and restore/init view preferences. */
       setSession: function (sessionData, activeEp) {
         stopSnapAnim();
         cancelAmpRebake();
@@ -2613,107 +2344,110 @@
         drawCanvas();
       },
 
+      /** Navigate to 0-based `epIdx`, using a critically damped spring glide nearby or snapshot crossfade afar. */
       jumpToEpoch: function (epIdx, jumpOpts) {
         if (!sessionMeta) return;
         var ep = Math.max(0, Math.min(sessionMeta.nEp - 1, Math.round(Number(epIdx) || 0)));
         var prevEp = st.hlEp;
         var fromVs = st.viewStartSec;
-        stopSnapAnim();
-        lastPanDir = ep > prevEp ? 1 : (ep < prevEp ? -1 : 0);
+        var dir = ep > prevEp ? 1 : (ep < prevEp ? -1 : 0);
+        if (dir !== 0) lastPanDir = dir;
         st.hlEp = ep;
         var targetVs = alignedViewSec(ep, st.winSec);
         var distSec = Math.abs(targetVs - fromVs);
+        var epDist = Math.abs(ep - prevEp);
         if (ep !== prevEp || distSec >= 0.05) {
           st.ruler = null;
         }
+        syncHeaderUI();
+
         var wantAnim = Boolean(jumpOpts && jumpOpts.animate);
         var tk0 = Math.max(0, Math.floor(targetVs / 30.0));
         var tk1 = Math.min((sessionMeta.nEp || 1) - 1, Math.floor(Math.max(targetVs, targetVs + st.winSec - 1e-4) / 30.0));
 
-        if (wantAnim && distSec >= 0.05 && distSec <= st.winSec * 1.5) {
+        var isNearbyGlide = wantAnim && distSec >= 0.05 && (
+          (epDist <= 2 && distSec <= Math.max(st.winSec * 6, 180)) ||
+          distSec <= Math.max(st.winSec * 1.5, 45)
+        );
+        if (isNearbyGlide) {
           cancelPrebake();
           requestWindowEpochs(targetVs, lastPanDir);
-          if (lastLayout) {
-            ensureTileConfig(lastLayout);
-            for (var tek = tk0; tek <= tk1; tek++) {
-              for (var tcol = 0; tcol < lastLayout.cols; tcol++) {
-                getOrBakeTile(tek, tcol, lastLayout);
-              }
-            }
+          if (isGlideAnim && snapAnimId !== null) {
+            glideTargetVs = targetVs;
+            return;
           }
+          stopSnapAnim();
           isGlideAnim = true;
-          var t0 = null, dur = 130;
+          glideTargetVs = targetVs;
+          glideVel = 0;
+          glidePrevTs = performance.now();
+          // Critically damped spring (omega = 34 rad/s) settles rapidly without overshoot across rapid arrow taps.
+          var OMEGA = 34.0;
           function animGlide(now) {
-            if (!sessionMeta || !isGlideAnim) { isGlideAnim = false; snapAnimId = null; return; }
-            if (t0 === null) t0 = now;
-            var pFrac = Math.min(1, (now - t0) / dur);
-            var ease = 1 - Math.pow(1 - pFrac, 3);
-            st.viewStartSec = fromVs + (targetVs - fromVs) * ease;
-            drawCanvas();
-            if (pFrac < 1) {
-              snapAnimId = requestAnimationFrame(animGlide);
-            } else {
+            if (!sessionMeta || !isGlideAnim) { isGlideAnim = false; glideVel = 0; snapAnimId = null; return; }
+            var rawDt = now - glidePrevTs;
+            glidePrevTs = now;
+            var dtSec = ((rawDt > 0 && rawDt < 1000) ? Math.min(34, rawDt) : 16) / 1000;
+            var diff = st.viewStartSec - glideTargetVs;
+            var decay = Math.exp(-OMEGA * dtSec);
+            var c1 = diff;
+            var c2 = glideVel + OMEGA * diff;
+            var nextVs = glideTargetVs + (c1 + c2 * dtSec) * decay;
+            var nextVel = (glideVel - OMEGA * c2 * dtSec) * decay;
+            st.viewStartSec = clampViewSec(nextVs);
+            glideVel = nextVel;
+            if (Math.abs(glideTargetVs - st.viewStartSec) < 0.025 && Math.abs(glideVel) < 0.8) {
               isGlideAnim = false;
+              glideVel = 0;
               snapAnimId = null;
-              st.viewStartSec = targetVs;
+              st.viewStartSec = glideTargetVs;
               saveSessionView();
               drawCanvas();
+              return;
             }
+            drawCanvas();
+            snapAnimId = requestAnimationFrame(animGlide);
           }
           snapAnimId = requestAnimationFrame(animGlide);
           return;
         }
 
-        if (wantAnim && distSec > st.winSec * 1.5 && cv && cv.width > 0 && lastLayout) {
+        if (wantAnim && distSec >= 0.05 && cv && cv.width > 0 && lastLayout) {
+          var hadValidHoldSnap = Boolean(jumpWaitReveal && jumpSnapCv && jumpSnapCv.width === cv.width && jumpSnapCv.height === cv.height);
+          var hasSnap = hadValidHoldSnap || captureJumpSnapshot();
+          stopSnapAnim();
+          st.viewStartSec = targetVs;
+          saveSessionView();
+
           var allCached = true;
           for (var cek = tk0; cek <= tk1; cek++) {
             if (!isEpochCachedAllCh(cek, st.chs)) { allCached = false; break; }
           }
-          if (allCached) {
-            if (!jumpSnapCv) jumpSnapCv = document.createElement("canvas");
-            jumpSnapCv.width = cv.width;
-            jumpSnapCv.height = cv.height;
-            var jctx = jumpSnapCv.getContext("2d");
-            if (jctx) {
-              jctx.setTransform(1, 0, 0, 1, 0, 0);
-              jctx.clearRect(0, 0, jumpSnapCv.width, jumpSnapCv.height);
-              jctx.drawImage(cv, 0, 0);
-              cancelPrebake();
-              st.viewStartSec = targetVs;
-              saveSessionView();
-              ensureTileConfig(lastLayout);
-              for (var jek = tk0; jek <= tk1; jek++) {
-                for (var jcol = 0; jcol < lastLayout.cols; jcol++) {
-                  getOrBakeTile(jek, jcol, lastLayout);
-                }
-              }
-              jumpAnim = { dir: lastPanDir || 1, pFrac: 0 };
-              var jt0 = null, jDur = 80;
-              function animJump(now) {
-                if (!sessionMeta || !jumpAnim) { jumpAnim = null; snapAnimId = null; return; }
-                if (jt0 === null) jt0 = now;
-                var pFracJ = Math.min(1, (now - jt0) / jDur);
-                jumpAnim.pFrac = pFracJ;
-                drawCanvas();
-                if (pFracJ < 1) {
-                  snapAnimId = requestAnimationFrame(animJump);
-                } else {
-                  jumpAnim = null;
-                  snapAnimId = null;
-                  drawCanvas();
-                }
-              }
-              snapAnimId = requestAnimationFrame(animJump);
-              return;
-            }
+          if (hasSnap && allCached) {
+            startJumpCrossfade(lastPanDir || 1, tk0, tk1);
+            return;
+          }
+          if (hasSnap && !allCached) {
+            jumpWaitReveal = {
+              targetVs: targetVs,
+              tk0: tk0,
+              tk1: tk1,
+              dir: lastPanDir || 1,
+              startedAt: performance.now()
+            };
+            requestWindowEpochs(targetVs, lastPanDir);
+            drawCanvas();
+            return;
           }
         }
 
+        stopSnapAnim();
         st.viewStartSec = targetVs;
         saveSessionView();
         drawCanvas();
       },
 
+      /** Update queued epoch indices (e.g., flagged/remaining epochs) for idle background prefetch and tile baking. */
       setPrefetchTargets: function (epList) {
         var next = [];
         var seen = new Set();
@@ -2737,6 +2471,7 @@
         }
       },
 
+      /** Append an available channel descriptor (`chMeta`) if not already visible, persist view state, and redraw. */
       addChannel: function (chMeta) {
         if (!sessionMeta || !chMeta) return;
         for (var i = 0; i < st.chs.length; i++) {
@@ -2747,10 +2482,12 @@
         drawCanvas();
       },
 
+      /** Return an ordered array of currently displayed channel names. */
       getVisibleChannelNames: function () {
         return st.chs.map(function (c) { return c.name; });
       },
 
+      /** Step the EEG/EOG amplitude scale up (`delta > 0`) or down (`delta < 0`) across fixed presets. */
       stepAmpScale: function (delta) {
         if (!sessionMeta || !delta) return;
         var presets = getFixedAmpPresets();
@@ -2760,21 +2497,24 @@
         }
       },
 
+      /** Apply a new theme ("dark" | "night" | "light") and schedule a full canvas redraw. */
       setTheme: function (theme) {
         themeMode = normTheme(theme);
-        cachedWaveTheme = null;
         scheduleDraw();
       },
 
+      /** Re-measure container dimensions after layout/resize changes and schedule a redraw. */
       resizeAndDraw: function () {
         refreshCanvasMetrics();
         scheduleDraw();
       },
 
+      /** Return true when a caliper measurement is currently drawn on the waveform canvas. */
       hasRuler: function () {
         return Boolean(st.ruler);
       },
 
+      /** Clear the active caliper measurement overlay and schedule a redraw. */
       clearRuler: function () {
         if (st.ruler) {
           st.ruler = null;
@@ -2784,5 +2524,5 @@
     };
   }
 
-  window.OneraWaveforms = { create: createWaveformsController };
-})();
+  global.OneraWaveforms = { create: createWaveformsController };
+})(window);

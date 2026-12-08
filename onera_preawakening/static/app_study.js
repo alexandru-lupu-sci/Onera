@@ -1,0 +1,1229 @@
+/**
+ * @fileoverview Multi-recording Batch Study controller: directory catalog,
+ * global pipeline settings & QC thresholds, sequential SSE batch execution,
+ * Group Figures Studio (6 figure types), combined study export, and single-recording drill-down.
+ */
+(function (global) {
+  "use strict";
+
+  var PA = global.OneraPreAwakening;
+  var C = PA.C;
+  var $ = PA.$;
+  var escHtml = PA.escHtml;
+  var apiJson = PA.apiJson;
+  var state = PA.state;
+  var charts = PA.charts;
+  var widgets = PA.widgets;
+
+  /** Show or hide the drill-down banner and lock directory/combobox navigation during drill-down. */
+  function updateDrilldownBanner() {
+    var banner = $("drilldown_banner");
+    if (!banner) return;
+    var inDrilldown = Boolean(state.appMode === "single" && state.drilldownRecKey);
+    if (inDrilldown) {
+      var label = state.drilldownRecLabel || state.drilldownRecKey;
+      var awNum = (state.activeSegmentIdx || 0) + 1;
+      $("drilldown_banner_label").innerHTML =
+        "<strong>Batch Export Drill-Down:</strong> " + escHtml(label) +
+        " (Awakening #" + awNum + ") &mdash; Changes here apply only to this recording in the final Batch Export";
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+    var recTrig = $("rec_combobox") && $("rec_combobox").querySelector(".onera-combobox-trigger");
+    if (recTrig) recTrig.disabled = inDrilldown || !(state.recordingsList && state.recordingsList.length);
+    if ($("data_dir_input")) $("data_dir_input").disabled = inDrilldown;
+    if ($("markers_dir_input")) $("markers_dir_input").disabled = inDrilldown;
+    if ($("scan_dirs_btn")) $("scan_dirs_btn").disabled = inDrilldown;
+    PA.syncParticipantNavButtons();
+  }
+
+  /** Snapshot Zone A reference, channel exclusion/interpolation, and filter inputs for API submission. */
+  function buildPreprocessUiPayload() {
+    return {
+      ref_channels: widgets.refChannelsMs ? widgets.refChannelsMs.getSelected() : [],
+      bad_channels: widgets.badChannelsMs ? widgets.badChannelsMs.getSelected() : [],
+      interp_channels: widgets.interpChannelsMs ? widgets.interpChannelsMs.getSelected() : [],
+      l_freq: Number($("l_freq_input") && $("l_freq_input").value),
+      h_freq: Number($("h_freq_input") && $("h_freq_input").value),
+      notch_freq: Number($("notch_freq_input") && $("notch_freq_input").value)
+    };
+  }
+
+  /** Switch between `"single"` and `"batch"` views, auto-committing active drill-down overrides. */
+  function switchAppMode(mode, skipFetch) {
+    var targetMode = mode === "batch" ? "batch" : "single";
+    if (targetMode === "batch" && state.drilldownRecKey && !skipFetch) {
+      commitStudyDrilldown();
+      return;
+    }
+    var prevMode = state.appMode;
+    state.appMode = targetMode;
+    PA.setSegmentedValue($("app_mode_seg"), targetMode);
+    if ($("mode_desc_bar")) {
+      $("mode_desc_bar").innerHTML = targetMode === "batch"
+        ? "<strong>Batch Export:</strong> Process multiple participants and nights at once and export one combined study workbook."
+        : "<strong>Single Recording:</strong> Inspect, clean, and analyze one participant's night in detail.";
+    }
+    if ($("single_recording_view")) $("single_recording_view").classList.toggle("hidden", targetMode !== "single");
+    if ($("batch_study_view")) $("batch_study_view").classList.toggle("hidden", targetMode !== "batch");
+    updateDrilldownBanner();
+
+    if (targetMode === "batch" && !skipFetch) {
+      if (prevMode === "single" && state.overview && !state.drilldownRecKey) {
+        apiJson("/api/preprocess/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildPreprocessUiPayload())
+        }).catch(function () {}).finally(function () {
+          loadStudyCatalog();
+        });
+      } else {
+        loadStudyCatalog();
+      }
+    } else if (targetMode === "single" && !skipFetch && state.needsSingleRefreshFromGlobal) {
+      state.needsSingleRefreshFromGlobal = false;
+      apiJson("/api/state").then(function (initSt) {
+        if (initSt.scanned) PA.renderOverview(initSt);
+        if (initSt.artifact_config) {
+          var ac = initSt.artifact_config;
+          if ($("flat_slider") && ac.flat_uv != null) { $("flat_slider").value = ac.flat_uv; $("flat_val").textContent = ac.flat_uv + " µV"; }
+          if ($("ptp_slider") && ac.ptp_uv != null) { $("ptp_slider").value = ac.ptp_uv; $("ptp_val").textContent = ac.ptp_uv + " µV"; }
+          if ($("step_slider") && ac.step_uv_ms != null) { $("step_slider").value = ac.step_uv_ms; $("step_val").textContent = ac.step_uv_ms + " µV/ms"; }
+          if ($("emg_slider") && ac.emg_uv != null) { $("emg_slider").value = ac.emg_uv; $("emg_val").textContent = ac.emg_uv + " µV"; }
+        }
+        if ($("epoch_len_slider") && initSt.epoch_len != null) {
+          $("epoch_len_slider").value = initSt.epoch_len;
+          $("epoch_len_val").textContent = initSt.epoch_len + " s";
+        }
+      }).catch(function () {});
+    }
+  }
+
+  /** Refresh selected recording count badge and disable Batch Run when 0 files or job active. */
+  function syncStudySelectedPill() {
+    if (!$("study_selected_pill")) return;
+    var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
+    var nSel = recs.filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); }).length;
+    $("study_selected_pill").textContent = nSel + " / " + recs.length + " selected";
+    if ($("study_run_btn")) {
+      $("study_run_btn").disabled = nSel === 0 || Boolean(state.activeStudyES);
+    }
+  }
+
+  /** Render global targeting, reference, filter, and artifact summary pills in Batch view. */
+  function renderStudyGlobalSummary(gs) {
+    var wrap = $("study_global_summary_pills");
+    if (!wrap || !gs) return;
+    var refTxt = (gs.ref_channels && gs.ref_channels.length) ? gs.ref_channels.join("-") : "None";
+    var exclTxt = (gs.bad_channels && gs.bad_channels.length) ? gs.bad_channels.join(", ") : "None";
+    var interpTxt = (gs.interp_channels && gs.interp_channels.length) ? gs.interp_channels.join(", ") : "None";
+    var ac = gs.artifact_config || {};
+    wrap.innerHTML =
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Marker:</span> <strong>" + escHtml(gs.awake_marker || "Start_DreamReport") + "</strong> (" + (gs.window_min || 10) + " min" + (gs.snap_to_wake ? ", Align Wake" : "") + ")</span>" +
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Ref:</span> <strong>" + escHtml(refTxt) + "</strong></span>" +
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Filter:</span> <strong>" + (gs.l_freq || 0.3) + "&ndash;" + (gs.h_freq || 45) + " Hz</strong> (Notch " + (gs.notch_freq ? (gs.notch_freq + " Hz") : "Off") + ")</span>" +
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Bad Ch:</span> Excl <code>" + escHtml(exclTxt) + "</code> · Interp <code>" + escHtml(interpTxt) + "</code></span>" +
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Artifacts (" + (gs.epoch_len || 4) + "s):</span> EMG " + (ac.emg_uv != null ? ac.emg_uv : 100) + "µV · Step " + (ac.step_uv_ms != null ? ac.step_uv_ms : 50) + " · PTP " + (ac.ptp_uv != null ? ac.ptp_uv : 400) + "µV · Flat " + (ac.flat_uv != null ? ac.flat_uv : 0.5) + "µV</span>";
+  }
+
+  /** Render the filterable Batch recording checklist table with participant, night, and override badges. */
+  function renderStudyChecklist() {
+    var cat = state.studyCatalog;
+    var wrap = $("study_checklist_wrap");
+    var emptyEl = $("study_checklist_empty");
+    if (!wrap || !emptyEl) return;
+
+    var recs = (cat && cat.recordings) || [];
+    if (!recs.length) {
+      wrap.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      syncStudySelectedPill();
+      return;
+    }
+    emptyEl.classList.add("hidden");
+
+    var q = ($("study_search_input") && $("study_search_input").value || "").trim().toLowerCase();
+    var filtered = recs.filter(function (r) {
+      if (!q) return true;
+      var hay = [r.label, r.recording_key, r.participant, r.night, r.raw_name || ""].join(" ").toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+
+    var wrapOuter = document.createElement("div");
+    wrapOuter.className = "data-table-wrap";
+    var table = document.createElement("table");
+    table.className = "onera-table";
+    table.innerHTML =
+      "<thead><tr>" +
+      "<th class='col-use'>Use</th>" +
+      "<th>Recording / File</th>" +
+      "<th>Participant</th>" +
+      "<th>Night / Condition</th>" +
+      "<th>Paired Raw EEG</th>" +
+      "<th>Awakenings</th>" +
+      "<th>Overrides</th>" +
+      "</tr></thead><tbody></tbody>";
+
+    var tbody = table.querySelector("tbody");
+    filtered.forEach(function (r) {
+      var tr = document.createElement("tr");
+      var tdChk = document.createElement("td");
+      var chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = Boolean(state.studyCheckedMap[r.recording_key]);
+      chk.onchange = function () {
+        state.studyCheckedMap[r.recording_key] = chk.checked;
+        syncStudySelectedPill();
+      };
+      tdChk.appendChild(chk);
+
+      var tdRec = document.createElement("td");
+      tdRec.innerHTML = "<strong>" + escHtml(r.label) + "</strong>" +
+        (r.raw_name ? ("<div class='hint-line is-flush'>" + escHtml(r.raw_name) + "</div>") : "");
+
+      var tdPart = document.createElement("td");
+      tdPart.innerHTML = (r.participant && r.participant !== "—")
+        ? ("<span class='study-tag-pill'>" + escHtml(r.participant) + "</span>")
+        : PA.mutedDashHtml();
+
+      var tdNight = document.createElement("td");
+      tdNight.innerHTML = (r.night && r.night !== "—")
+        ? ("<span class='study-tag-pill'>" + escHtml(r.night) + "</span>")
+        : PA.mutedDashHtml();
+
+      var tdRaw = document.createElement("td");
+      tdRaw.innerHTML = r.has_raw
+        ? "<span class='study-status-pill is-ok'>Matched</span>"
+        : "<span class='study-status-pill is-error'>Missing Raw</span>";
+
+      var tdAw = document.createElement("td");
+      tdAw.textContent = String(r.n_awakenings != null ? r.n_awakenings : 0);
+
+      var tdOv = document.createElement("td");
+      tdOv.innerHTML = r.has_overrides
+        ? ("<span class='meta-pill is-sky'>" + escHtml(r.overrides_applied) + "</span>")
+        : PA.mutedDashHtml();
+
+      tr.appendChild(tdChk);
+      tr.appendChild(tdRec);
+      tr.appendChild(tdPart);
+      tr.appendChild(tdNight);
+      tr.appendChild(tdRaw);
+      tr.appendChild(tdAw);
+      tr.appendChild(tdOv);
+      tbody.appendChild(tr);
+    });
+
+    wrapOuter.appendChild(table);
+    wrap.innerHTML = "";
+    wrap.appendChild(wrapOuter);
+    syncStudySelectedPill();
+  }
+
+  /** Reject bare filesystem roots (`C:\\`, `/`, `~`, `.`) to avoid expensive unintended auto-scans. */
+  function isNonRootFolderPath(p) {
+    var s = String(p || "").trim();
+    if (!s) return false;
+    return ["C:\\", "C:/", "/", "~", "."].indexOf(s) < 0;
+  }
+
+  /** Fetch `/api/study/catalog`, preserve checked boxes, and auto-scan valid prefilled paths once. */
+  function loadStudyCatalog() {
+    return apiJson("/api/study/catalog").then(function (cat) {
+      state.studyCatalog = cat;
+      if (cat.data_dir && $("study_data_dir_input")) $("study_data_dir_input").value = cat.data_dir;
+      if (cat.markers_dir && $("study_markers_dir_input")) $("study_markers_dir_input").value = cat.markers_dir;
+      if (cat.qc_config) {
+        if ($("study_qc_pct_input") && cat.qc_config.min_clean_pct != null) $("study_qc_pct_input").value = cat.qc_config.min_clean_pct;
+        if ($("study_qc_ep_input") && cat.qc_config.min_clean_epochs != null) $("study_qc_ep_input").value = cat.qc_config.min_clean_epochs;
+      }
+      var prevMap = state.studyCheckedMap || {};
+      var nextMap = {};
+      (cat.recordings || []).forEach(function (r) {
+        nextMap[r.recording_key] = Object.prototype.hasOwnProperty.call(prevMap, r.recording_key)
+          ? prevMap[r.recording_key]
+          : Boolean(r.checked !== false);
+      });
+      state.studyCheckedMap = nextMap;
+      renderStudyGlobalSummary(cat.global_summary);
+      renderStudyChecklist();
+      if (cat.has_results) {
+        fetchStudyResult();
+      } else if (!cat.scanned && !state.autoScannedStudyOnce) {
+        var candDir = ($("study_data_dir_input") && $("study_data_dir_input").value) || ($("data_dir_input") && $("data_dir_input").value) || "";
+        if (isNonRootFolderPath(candDir)) {
+          state.autoScannedStudyOnce = true;
+          if ($("study_data_dir_input") && !$("study_data_dir_input").value.trim()) {
+            $("study_data_dir_input").value = candDir.trim();
+          }
+          scanStudyDirectories();
+        }
+      }
+    }).catch(function () {});
+  }
+
+  /** Scan Batch raw/marker folders via `/api/scan`, refresh overview, and reload study catalog. */
+  function scanStudyDirectories() {
+    var dataDir = ($("study_data_dir_input") && $("study_data_dir_input").value.trim()) || "";
+    var markersDir = ($("study_markers_dir_input") && $("study_markers_dir_input").value.trim()) || "";
+    $("study_scan_dirs_btn").disabled = true;
+    apiJson("/api/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data_dir: dataDir, markers_dir: markersDir })
+    }).then(function (ov) {
+      PA.renderOverview(ov);
+      state.studyCheckedMap = {};
+      return loadStudyCatalog();
+    }).catch(function (err) {
+      $("study_run_callout").className = "onera-callout is-danger";
+      $("study_run_callout").textContent = "❌ Directory scan failed: " + err.message;
+      $("study_run_callout").classList.remove("hidden");
+    }).finally(function () {
+      $("study_scan_dirs_btn").disabled = false;
+    });
+  }
+
+  /** Fetch `/api/study/result` and refresh QC Matrix, Group Figures, and Export preview tabs. */
+  function fetchStudyResult() {
+    return apiJson("/api/study/result").then(function (res) {
+      state.studyResult = res;
+      renderStudyMatrix(res);
+      renderStudyExport(res);
+      syncStudySubTabs();
+      if (state.studySubtab === "figures" && res && res.rows && res.rows.length) {
+        scheduleGroupFigures(20);
+      }
+      return res;
+    }).catch(function () {});
+  }
+
+  /** Toggle visibility across Batch sub-tabs (`qc`, `figures`, `export`) and refresh charts. */
+  function syncStudySubTabs() {
+    var hasRes = Boolean(state.studyResult && state.studyResult.rows && state.studyResult.rows.length);
+    if ($("study_results_subtabs")) $("study_results_subtabs").classList.toggle("hidden", !hasRes);
+    if (!hasRes) {
+      if ($("study_matrix_card")) $("study_matrix_card").classList.add("hidden");
+      if ($("study_group_figures_card")) $("study_group_figures_card").classList.add("hidden");
+      if ($("study_export_card")) $("study_export_card").classList.add("hidden");
+      return;
+    }
+    var tab = state.studySubtab || "qc";
+    PA.setSegmentedValue($("study_subtab_seg"), tab);
+    if ($("study_matrix_card")) $("study_matrix_card").classList.toggle("hidden", tab !== "qc");
+    if ($("study_group_figures_card")) $("study_group_figures_card").classList.toggle("hidden", tab !== "figures");
+    if ($("study_export_card")) $("study_export_card").classList.toggle("hidden", tab !== "export");
+    if (tab === "figures") {
+      scheduleGroupFigures(15);
+    }
+  }
+
+  /** Toggle the Group Figures Studio loading spinner and status caption. */
+  function setGroupFigureLoading(isLoading, msg) {
+    var c = $("gf_results_content"), ov = $("gf_loading_overlay"), tx = $("gf_loading_text");
+    if (c) c.classList.toggle("is-loading", Boolean(isLoading));
+    if (ov) ov.classList.toggle("hidden", !isLoading);
+    if (msg && tx) tx.textContent = msg;
+  }
+
+  /** Assemble `/api/study/group-figures/compute` payload from current Group Figures controls. */
+  function buildGroupFigureRequest() {
+    var params = {};
+    if (state.gfFigure === "psd") {
+      params.roi = state.gfPsdRoi || "All EEG";
+      if (params.roi === "Custom" && widgets.gfChanMs) params.channels = widgets.gfChanMs.getSelected();
+    } else if (state.gfFigure === "topomap") {
+      params.show_diff = Boolean(state.gfTopoDiff);
+    } else if (state.gfFigure === "trajectory") {
+      params.metric = state.gfTrajMetric || "SWA";
+    } else if (state.gfFigure === "spectrogram") {
+      params.cmap = state.gfSpecCmap || "RdBu_r";
+      params.show_diff = Boolean(state.gfSpecDiff);
+    } else if (state.gfFigure === "biomarker") {
+      params.biomarker = state.gfBiomarker || "rem_density_per_min";
+    } else if (state.gfFigure === "wpli") {
+      params.band = state.gfWpliBand || "Alpha";
+      params.show_diff = Boolean(state.gfWpliDiff);
+    }
+    return {
+      figure: state.gfFigure || "psd",
+      group_by: state.gfGroupBy || "event",
+      stage_filter: state.gfStageFilter || "all",
+      exclude_flagged: Boolean(state.gfExcludeFlagged),
+      error_bar: state.gfErrMode || "sem",
+      cond_a: state.gfCondA || null,
+      cond_b: state.gfCondB || null,
+      params: params
+    };
+  }
+
+  /** Activate selected Group Figure pill and show only figure-specific sub-controls. */
+  function syncGroupFigureSubcontrols() {
+    var fig = state.gfFigure || "psd";
+    document.querySelectorAll("#gf_figure_pills .gf-pill-btn").forEach(function (b) {
+      b.classList.toggle("is-active", b.dataset.fig === fig);
+    });
+    ["psd", "topomap", "trajectory", "spectrogram", "biomarker", "wpli"].forEach(function (k) {
+      var el = $("gf_ctrl_" + k);
+      if (el) el.classList.toggle("hidden", k !== fig);
+    });
+    if ($("gf_psd_custom_wrap")) {
+      $("gf_psd_custom_wrap").classList.toggle("hidden", state.gfPsdRoi !== "Custom");
+    }
+  }
+
+  /** Debounce sequence-guarded grand-average figure requests against the Batch cache. */
+  function scheduleGroupFigures(delayMs) {
+    clearTimeout(state.gfTimer);
+    syncGroupFigureSubcontrols();
+    state.gfTimer = setTimeout(function () {
+      if (!state.studyResult || !state.studyResult.rows || !state.studyResult.rows.length) return;
+      var seq = ++state.gfReqSeq;
+      setGroupFigureLoading(true, "Computing Grand-Average Figures...");
+      apiJson("/api/study/group-figures/compute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildGroupFigureRequest())
+      }).then(function (res) {
+        if (seq !== state.gfReqSeq) return;
+        setGroupFigureLoading(false);
+        renderGroupFigurePayload(res);
+      }).catch(function (err) {
+        if (seq !== state.gfReqSeq) return;
+        setGroupFigureLoading(false);
+        $("gf_empty_callout").textContent = "⚠️ " + (err.message || "Failed to compute group figures.");
+        $("gf_empty_callout").classList.remove("hidden");
+        $("gf_results_content").classList.add("hidden");
+      });
+    }, delayMs || 0);
+  }
+
+  /** Populate contrast selectors, render active Group Figure canvas, and update stats table. */
+  function renderGroupFigurePayload(res) {
+    state.gfLastPayload = res || null;
+    if (!res || res.status !== "ok") {
+      $("gf_empty_callout").textContent = (res && res.message) || "No group data matched the current filters.";
+      $("gf_empty_callout").classList.remove("hidden");
+      $("gf_results_content").classList.add("hidden");
+      return;
+    }
+    $("gf_empty_callout").classList.add("hidden");
+    $("gf_results_content").classList.remove("hidden");
+
+    // Populate Condition A / B contrast selectors
+    var conds = res.conditions || [];
+    var cWrap = $("gf_contrast_wrap");
+    if (cWrap) {
+      if (conds.length >= 2) {
+        cWrap.classList.remove("hidden");
+        var selA = $("gf_cond_a_select"), selB = $("gf_cond_b_select");
+        if (selA && selB) {
+          selA.innerHTML = ""; selB.innerHTML = "";
+          conds.forEach(function (c) {
+            var o1 = document.createElement("option"); o1.value = c; o1.textContent = c; selA.appendChild(o1);
+            var o2 = document.createElement("option"); o2.value = c; o2.textContent = c; selB.appendChild(o2);
+          });
+          state.gfCondA = conds.indexOf(state.gfCondA) >= 0 ? state.gfCondA : conds[0];
+          state.gfCondB = (conds.indexOf(state.gfCondB) >= 0 && state.gfCondB !== state.gfCondA) ? state.gfCondB : (conds[1] !== state.gfCondA ? conds[1] : conds[0]);
+          selA.value = state.gfCondA;
+          selB.value = state.gfCondB;
+        }
+      } else {
+        cWrap.classList.add("hidden");
+      }
+    }
+
+    if (res.available_channels && widgets.gfChanMs) {
+      var prevSel = widgets.gfChanMs.getSelected();
+      widgets.gfChanMs.setOptions(res.available_channels, prevSel.length ? prevSel : res.available_channels.slice(0, 4));
+    }
+
+    var fig = res.figure || state.gfFigure || "psd";
+    var canvases = {
+      psd: "gf_psd_canvas",
+      topomap: "gf_topo_canvas",
+      trajectory: "gf_traj_canvas",
+      spectrogram: "gf_spec_canvas",
+      biomarker: "gf_bio_canvas",
+      wpli: "gf_wpli_canvas"
+    };
+    Object.keys(canvases).forEach(function (k) {
+      var el = $(canvases[k]);
+      if (el) el.classList.toggle("hidden", k !== fig);
+    });
+
+    var wrap = $("gf_canvas_wrap");
+    if (wrap) {
+      wrap.className = "canvas-wrap";
+      wrap.style.height = "";
+      if (fig === "psd") wrap.classList.add("h-gf-tall");
+      else if (fig === "topomap") {
+        var nR = (res.plot_data && res.plot_data.rows) ? res.plot_data.rows.length : 1;
+        wrap.style.height = Math.max(250, nR * 175 + 40) + "px";
+      } else if (fig === "spectrogram") {
+        var nP = (res.plot_data && res.plot_data.panels) ? res.plot_data.panels.length : 1;
+        wrap.style.height = Math.max(300, nP * 210 + 20) + "px";
+      } else if (fig === "wpli") {
+        wrap.classList.add("h-gf-wpli");
+      } else {
+        wrap.classList.add("h-gf-tall");
+      }
+    }
+
+    var apGrid = $("gf_ap_summary_grid");
+    if (apGrid) {
+      if (fig === "psd" && res.aperiodic_summary && res.aperiodic_summary.length) {
+        apGrid.classList.remove("hidden");
+        PA.renderKpiCards(apGrid, res.aperiodic_summary.map(function (a) {
+          return {
+            lbl: "1/f — " + a.condition,
+            val: (a.exponent_mean != null ? a.exponent_mean : "—") + (a.exponent_err != null ? (" ± " + a.exponent_err) : ""),
+            sub: "Offset: " + (a.offset_mean != null ? a.offset_mean : "—") + " · n=" + a.n_participants + " subj (" + a.n_awakenings + " aw)"
+          };
+        }));
+      } else {
+        apGrid.classList.add("hidden");
+        apGrid.innerHTML = "";
+      }
+    }
+
+    var pill = $("gf_sample_pill");
+    if (pill && res.stats_table && res.stats_table.rows) {
+      pill.textContent = conds.length + " condition(s) · " + (state.gfErrMode === "ci95" ? "±95% CI" : "±SEM");
+      pill.classList.remove("hidden");
+    }
+
+    if (fig === "trajectory" && res.metric) {
+      state.gfTrajMetric = res.metric;
+      var gfSel = $("gf_traj_metric_select");
+      if (gfSel && Array.prototype.some.call(gfSel.options, function (o) { return o.value === res.metric; })) {
+        gfSel.value = res.metric;
+      }
+    }
+    var titles = {
+      psd: "Grand-Average PSD & 1/f (" + (res.roi || "All EEG") + ")",
+      topomap: "Group Scalp Topographies" + (res.contrast ? (" + " + res.contrast[0] + " − " + res.contrast[1]) : ""),
+      trajectory: "Group Pre-Awakening Trajectory — " + (res.metric || state.gfTrajMetric),
+      spectrogram: "Group Time-Frequency Spectrogram" + (res.contrast ? (" + " + res.contrast[0] + " − " + res.contrast[1]) : ""),
+      biomarker: "Biomarker Comparison — " + ((res.plot_data && res.plot_data.biomarker_label) || state.gfBiomarker),
+      wpli: "Group dwPLI² Connectivity — " + (res.band || state.gfWpliBand)
+    };
+    if ($("gf_plot_title")) $("gf_plot_title").textContent = titles[fig] || "Group Figure";
+
+    if (fig === "psd" && charts.gfPsd) {
+      charts.gfPsd.setShowBands(Boolean(state.gfPsdShowBands));
+      charts.gfPsd.setMultiData(res.curves || [], res.bands || [], { err_label: res.err_label || "±SEM" });
+    } else if (fig === "topomap" && charts.gfTopo) {
+      charts.gfTopo.setData(res.plot_data);
+    } else if (fig === "trajectory" && charts.gfTraj) {
+      charts.gfTraj.setData(res.plot_data, null);
+    } else if (fig === "spectrogram" && charts.gfSpec) {
+      charts.gfSpec.setData(res.plot_data);
+    } else if (fig === "biomarker" && charts.gfBio) {
+      charts.gfBio.setData(res.plot_data, Boolean(state.gfPairedLines));
+    } else if (fig === "wpli" && charts.gfWpli) {
+      charts.gfWpli.setMultiData((res.plot_data && res.plot_data.panels) || []);
+    }
+
+    PA.renderDataTable($("gf_stats_table_wrap"), res.stats_table || { columns: [], rows: [] }, { paginate: false });
+  }
+
+  /** Download participant-level Group Figure statistics in `csv` or `xlsx` format. */
+  function downloadGroupFigureStats(fmt) {
+    var body = buildGroupFigureRequest();
+    body.fmt = fmt || "csv";
+    C.downloadPostFile(
+      "/api/study/group-figures/export-stats",
+      body,
+      "onera_group_stats." + (fmt || "csv"),
+      "Stats export failed"
+    ).catch(function (err) {
+      alert(err.message);
+    });
+  }
+
+  /** Validate selection and launch background sequential `/api/study/run` batch processing. */
+  function startStudyBatch() {
+    var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
+    var chosen = recs
+      .filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); })
+      .map(function (r) { return r.recording_key; });
+    if (!chosen.length) {
+      $("study_run_callout").className = "onera-callout is-warn";
+      $("study_run_callout").textContent = "Select at least one recording before running batch analysis.";
+      $("study_run_callout").classList.remove("hidden");
+      return;
+    }
+
+    if (state.activeStudyES) {
+      try { state.activeStudyES.close(); } catch (e) {}
+      state.activeStudyES = null;
+    }
+    state.lastStudyCompletedCount = -1;
+
+    var minPct = Number($("study_qc_pct_input") && $("study_qc_pct_input").value);
+    var minEp = Number($("study_qc_ep_input") && $("study_qc_ep_input").value);
+    if (!Number.isFinite(minPct)) minPct = 20;
+    if (!Number.isFinite(minEp)) minEp = 3;
+
+    $("study_run_callout").classList.add("hidden");
+    $("study_progress_card").classList.remove("hidden");
+    $("study_progress_title").textContent = "Running Batch Export...";
+    $("study_progress_fill").style.width = "3%";
+    $("study_progress_pct").textContent = "3%";
+    $("study_progress_subtitle").textContent = "Initializing sequential batch queue (" + chosen.length + " recordings)...";
+    $("study_run_btn").disabled = true;
+    $("study_cancel_btn").classList.remove("hidden");
+    $("study_cancel_btn").disabled = false;
+
+    apiJson("/api/study/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recording_keys: chosen,
+        min_clean_pct: minPct,
+        min_clean_epochs: Math.round(minEp)
+      })
+    }).then(function (res) {
+      subscribeStudyProgress(res.job_id);
+    }).catch(function (err) {
+      $("study_progress_card").classList.add("hidden");
+      $("study_cancel_btn").classList.add("hidden");
+      $("study_run_btn").disabled = false;
+      $("study_run_callout").className = "onera-callout is-danger";
+      $("study_run_callout").textContent = "❌ Could not start Batch Export: " + err.message;
+      $("study_run_callout").classList.remove("hidden");
+    });
+  }
+
+  /** Stream `/api/study/progress/{jobId}` SSE updates and live-refresh QC matrix per recording. */
+  function subscribeStudyProgress(jobId) {
+    var es = new EventSource("/api/study/progress/" + encodeURIComponent(jobId));
+    state.activeStudyES = es;
+    es.onmessage = function (ev) {
+      var job = JSON.parse(ev.data || "{}");
+      $("study_progress_pct").textContent = (job.pct || 0) + "%";
+      $("study_progress_fill").style.width = (job.pct || 0) + "%";
+      if (job.subtitle) $("study_progress_subtitle").textContent = job.subtitle;
+
+      if (typeof job.completed_count === "number" && job.completed_count !== state.lastStudyCompletedCount) {
+        state.lastStudyCompletedCount = job.completed_count;
+        fetchStudyResult();
+      }
+
+      if (job.status === "done" || job.status === "cancelled" || job.status === "error") {
+        es.close();
+        state.activeStudyES = null;
+        $("study_progress_card").classList.add("hidden");
+        $("study_cancel_btn").classList.add("hidden");
+        syncStudySelectedPill();
+        fetchStudyResult();
+
+        var c = $("study_run_callout");
+        if (job.status === "error") {
+          c.className = "onera-callout is-danger";
+          c.textContent = "❌ Batch Export failed: " + (job.error || "Unknown error");
+          c.classList.remove("hidden");
+        } else if (job.status === "cancelled") {
+          c.className = "onera-callout is-warn";
+          c.textContent = "⏹ Batch Export cancelled safely. Partial completed recordings remain inspectable below.";
+          c.classList.remove("hidden");
+        } else {
+          c.classList.add("hidden");
+        }
+      }
+    };
+    es.onerror = function () {
+      if (es.readyState === EventSource.CLOSED) {
+        state.activeStudyES = null;
+        $("study_cancel_btn").classList.add("hidden");
+        syncStudySelectedPill();
+      }
+    };
+  }
+
+  /** Request cooperative cancellation of the active Batch study queue. */
+  function cancelStudyBatch() {
+    $("study_cancel_btn").disabled = true;
+    apiJson("/api/study/cancel", { method: "POST" }).catch(function () {});
+  }
+
+  /** Render the per-recording QC Matrix table with clickable flagged/OK awakening chips. */
+  function renderStudyMatrix(res) {
+    var card = $("study_matrix_card");
+    if (!card || !res || !res.rows || !res.rows.length) {
+      if (card) card.classList.add("hidden");
+      return;
+    }
+    card.classList.toggle("hidden", (state.studySubtab || "qc") !== "qc");
+
+    var sc = res.summary_counts || {};
+    $("study_matrix_summary_pills").innerHTML =
+      "<span class='meta-pill'><strong>Total:</strong> " + (sc.total || 0) + "</span>" +
+      "<span class='meta-pill is-sage'><strong>Clean OK:</strong> " + (sc.ok || 0) + "</span>" +
+      "<span class='meta-pill " + ((sc.flagged || 0) > 0 ? "is-coral" : "") + "'><strong>Flagged QC:</strong> " + (sc.flagged || 0) + "</span>" +
+      "<span class='meta-pill " + ((sc.error || 0) > 0 ? "is-coral" : "") + "'><strong>Errors:</strong> " + (sc.error || 0) + "</span>" +
+      "<span class='meta-pill is-sky'><strong>Overrides:</strong> " + (sc.with_overrides || 0) + "</span>";
+
+    var filter = state.studyMatrixFilter || "all";
+    var rows = res.rows.filter(function (row) {
+      if (filter === "flagged") return row.status === "flagged" || row.status === "error";
+      return true;
+    });
+
+    var wrapOuter = document.createElement("div");
+    wrapOuter.className = "data-table-wrap";
+    var table = document.createElement("table");
+    table.className = "onera-table";
+    table.innerHTML =
+      "<thead><tr>" +
+      "<th>Recording</th>" +
+      "<th>Participant / Night</th>" +
+      "<th>Whole-Night (TST · SE%)</th>" +
+      "<th>Overall Clean %</th>" +
+      "<th>Awakenings QC</th>" +
+      "<th>Overrides</th>" +
+      "<th>Status</th>" +
+      "</tr></thead><tbody></tbody>";
+
+    var tbody = table.querySelector("tbody");
+    rows.forEach(function (r) {
+      var tr = document.createElement("tr");
+      tr.className = "is-clickable";
+      if (r.status === "error") tr.classList.add("qc-row-error");
+      else if (r.status === "flagged") tr.classList.add("qc-row-flagged");
+      tr.onclick = function () { enterStudyDrilldown(r.recording_key, null); };
+
+      var tdRec = document.createElement("td");
+      tdRec.innerHTML = "<strong>" + escHtml(r.label || r.recording_key) + "</strong>";
+
+      var tdPn = document.createElement("td");
+      tdPn.textContent = (r.participant || "—") + " · " + (r.night || "—");
+
+      var tdWn = document.createElement("td");
+      var tst = r.tst_min != null ? (Number(r.tst_min).toFixed(1) + " min") : "—";
+      var se = r.se_pct != null ? (Number(r.se_pct).toFixed(1) + "%") : "—";
+      tdWn.textContent = tst + " · " + se;
+
+      var tdClean = document.createElement("td");
+      tdClean.innerHTML = r.overall_clean_pct != null
+        ? ("<strong>" + Number(r.overall_clean_pct).toFixed(1) + "%</strong>")
+        : "—";
+
+      var tdChips = document.createElement("td");
+      var chipsWrap = document.createElement("div");
+      chipsWrap.className = "qc-chips-wrap";
+      (r.awakenings_qc || []).forEach(function (aw) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "qc-chip " + (aw.flagged ? "is-flagged" : "is-ok");
+        btn.textContent = "A#" + aw.awakening_num;
+        btn.title = "A#" + aw.awakening_num + ": " + aw.clean_pct + "% clean (" +
+          aw.n_clean + "/" + aw.n_total + " epochs)" +
+          (aw.flagged && aw.flag_reason ? (" — " + aw.flag_reason) : "") +
+          " — Click to inspect";
+        btn.onclick = function (ev) {
+          ev.stopPropagation();
+          enterStudyDrilldown(r.recording_key, aw.index);
+        };
+        chipsWrap.appendChild(btn);
+      });
+      if (!r.awakenings_qc || !r.awakenings_qc.length) {
+        chipsWrap.innerHTML = PA.mutedDashHtml();
+      }
+      tdChips.appendChild(chipsWrap);
+
+      var tdOv = document.createElement("td");
+      tdOv.innerHTML = r.has_overrides
+        ? ("<span class='meta-pill is-sky'>" + escHtml(r.overrides_applied) + "</span>")
+        : PA.mutedDashHtml();
+
+      var tdStatus = document.createElement("td");
+      var stClass = r.status === "ok" ? "is-ok" : (r.status === "error" ? "is-error" : (r.status === "flagged" ? "is-flagged" : "is-pending"));
+      var stLabel = r.status === "ok"
+        ? "Clean OK"
+        : (r.status === "error"
+          ? ("Error: " + (r.error_msg || "Failed"))
+          : (r.status === "flagged"
+            ? (r.n_flagged + " Flagged")
+            : "Pending"));
+      var pill = document.createElement("span");
+      pill.className = "study-status-pill " + stClass;
+      pill.textContent = stLabel;
+      if (r.error_msg) pill.title = r.error_msg;
+      tdStatus.appendChild(pill);
+
+      tr.appendChild(tdRec);
+      tr.appendChild(tdPn);
+      tr.appendChild(tdWn);
+      tr.appendChild(tdClean);
+      tr.appendChild(tdChips);
+      tr.appendChild(tdOv);
+      tr.appendChild(tdStatus);
+      tbody.appendChild(tr);
+    });
+
+    wrapOuter.appendChild(table);
+    var wrap = $("study_matrix_wrap");
+    wrap.innerHTML = "";
+    wrap.appendChild(wrapOuter);
+  }
+
+  /** Collect checked combined study sheet keys from the export selector checkboxes. */
+  function getSelectedStudySheets() {
+    var out = [];
+    document.querySelectorAll(".study-sheet-chk").forEach(function (c) {
+      if (c.checked) out.push(c.value);
+    });
+    return out;
+  }
+
+  /** Keep study export filename suffix (`_Master` vs `_Wide`) and extension synced to format. */
+  function syncStudyExportFilenameExtension() {
+    var fmtEl = $("study_export_format_select");
+    var fnEl = $("study_export_filename_input");
+    if ($("study_export_wide_scope_wrap") && fmtEl) {
+      $("study_export_wide_scope_wrap").classList.toggle("hidden", fmtEl.value !== "xlsx_wide");
+    }
+    if (!fmtEl || !fnEl) return;
+    var val = (fnEl.value || "onera_study_master").trim();
+    var dot = val.lastIndexOf(".");
+    var stem = dot > 0 ? val.slice(0, dot) : val;
+    if (fmtEl.value === "xlsx_wide") {
+      stem = stem.replace(/_Master$/i, "_Wide");
+    } else {
+      stem = stem.replace(/_Wide$/i, "_Master");
+    }
+    var targetExt = "xlsx";
+    if (fmtEl.value === "csv") {
+      targetExt = getSelectedStudySheets().length > 1 ? "zip" : "csv";
+    }
+    fnEl.value = stem + "." + targetExt;
+  }
+
+  /** Render Batch Export sheet preview tabs and paginated table preview. */
+  function renderStudyExport(res) {
+    var card = $("study_export_card");
+    if (!card || !res || !res.rows || !res.rows.length) {
+      if (card) card.classList.add("hidden");
+      return;
+    }
+    card.classList.toggle("hidden", (state.studySubtab || "qc") !== "export");
+
+    if (res.default_dir && $("study_export_dir_input") && !$("study_export_dir_input").value.trim()) {
+      $("study_export_dir_input").value = res.default_dir;
+    }
+    if (res.default_filename && $("study_export_filename_input") && !$("study_export_filename_input").value.trim()) {
+      $("study_export_filename_input").value = res.default_filename;
+    }
+
+    var sheets = res.sheets || [];
+    var tabsEl = $("study_sheet_tabs");
+    var wrapEl = $("study_sheet_preview_wrap");
+    if (!sheets.length) {
+      tabsEl.classList.add("hidden");
+      wrapEl.innerHTML = "<p class='hint-line'>Run batch analysis to populate preview sheets.</p>";
+      return;
+    }
+
+    if (!state.studyActiveSheetKey || !sheets.some(function (s) { return s.key === state.studyActiveSheetKey; })) {
+      state.studyActiveSheetKey = sheets[0].key;
+    }
+
+    tabsEl.classList.remove("hidden");
+    tabsEl.innerHTML = "";
+    sheets.forEach(function (sh) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "sheet-tab-btn" + (sh.key === state.studyActiveSheetKey ? " is-active" : "");
+      b.textContent = sh.label + " (" + sh.n_rows + ")";
+      b.onclick = function () {
+        state.studyActiveSheetKey = sh.key;
+        renderStudyExport(state.studyResult);
+      };
+      tabsEl.appendChild(b);
+    });
+
+    var activeSh = sheets.find(function (s) { return s.key === state.studyActiveSheetKey; }) || sheets[0];
+    PA.renderDataTable(wrapEl, activeSh.table, { paginate: true, pageSize: 25 });
+  }
+
+  /** Download the combined study workbook (`xlsx`, `xlsx_wide`, or `csv`/`zip`). */
+  function downloadStudyFile() {
+    var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
+    var payload = {
+      fmt: fmt,
+      filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
+      sheets: getSelectedStudySheets(),
+      wide_scope: state.studyExportWideScope || "summary"
+    };
+    C.downloadPostFile(
+      "/api/study/export/download",
+      payload,
+      "onera_study_master." + fmt,
+      "Study export failed"
+    ).catch(function (err) {
+      alert(err.message);
+    });
+  }
+
+  /** Save the combined study workbook directly to the configured destination directory on disk. */
+  function saveStudyFile() {
+    var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
+    apiJson("/api/study/export/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fmt: fmt,
+        save_dir: ($("study_export_dir_input") && $("study_export_dir_input").value) || "",
+        filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
+        sheets: getSelectedStudySheets(),
+        wide_scope: state.studyExportWideScope || "summary"
+      })
+    }).then(function (res) {
+      var st = $("study_export_save_callout");
+      st.className = "onera-callout is-success";
+      st.textContent = "✅ Saved " + res.n_rows + " total rows across selected sheets to: " + res.target_path;
+      st.classList.remove("hidden");
+    }).catch(function (err) {
+      var st = $("study_export_save_callout");
+      st.className = "onera-callout is-danger";
+      st.textContent = "❌ Failed to save study workbook: " + err.message;
+      st.classList.remove("hidden");
+    });
+  }
+
+  /** Switch temporarily to Single-Recording view on `recKey` to tune per-recording overrides. */
+  function enterStudyDrilldown(recKey, segIdx) {
+    state.drilldownOpenArtifacts = segIdx != null;
+    apiJson("/api/study/drilldown/enter", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recording_key: recKey,
+        segment_idx: segIdx != null ? Number(segIdx) : null
+      })
+    }).then(function (res) {
+      state.drilldownRecKey = res.recording_key;
+      state.drilldownRecLabel = res.recording_label || res.recording_key;
+      state.activeSegmentIdx = res.target_segment_idx || 0;
+      switchAppMode("single", true);
+      PA.setPipelineCollapsed(false);
+      if (res.overview) PA.renderOverview(res.overview);
+      updateDrilldownBanner();
+
+      if (res.job_id) {
+        PA.subscribePreprocessProgress(res.job_id);
+      } else {
+        PA.hidePostPreprocessSections();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }).catch(function (err) {
+      var c = $("study_run_callout");
+      c.className = "onera-callout is-danger";
+      c.textContent = "❌ Could not open recording drill-down: " + err.message;
+      c.classList.remove("hidden");
+    });
+  }
+
+  /** Persist drill-down UI overrides, recompute the recording, and return to Batch view. */
+  function commitStudyDrilldown() {
+    if (state.committingDrilldown) return;
+    state.committingDrilldown = true;
+    var backBtn = $("drilldown_back_btn");
+    var resetBtn = $("drilldown_reset_btn");
+    var prevBackText = backBtn ? backBtn.textContent : "← Back to Batch Export";
+    if (backBtn) {
+      backBtn.disabled = true;
+      backBtn.textContent = "Saving & Recalculating...";
+    }
+    if (resetBtn) resetBtn.disabled = true;
+
+    var uiState = buildPreprocessUiPayload();
+    if ($("epoch_len_slider")) uiState.epoch_len = Number($("epoch_len_slider").value);
+    if ($("flat_slider")) uiState.flat_uv = Number($("flat_slider").value);
+    if ($("ptp_slider")) uiState.ptp_uv = Number($("ptp_slider").value);
+    if ($("step_slider")) uiState.step_uv_ms = Number($("step_slider").value);
+    if ($("emg_slider")) uiState.emg_uv = Number($("emg_slider").value);
+    if ($("rem_ch1_select") && $("rem_ch1_select").value) uiState.rem_eog_ch1 = $("rem_ch1_select").value;
+    if ($("rem_ch2_select") && $("rem_ch2_select").value) uiState.rem_eog_ch2 = $("rem_ch2_select").value;
+    if ($("rem_min_amp_input")) uiState.rem_min_amp_uv = Number($("rem_min_amp_input").value);
+    if ($("rem_dur_min_input")) uiState.rem_dur_min = Number($("rem_dur_min_input").value);
+    if ($("rem_dur_max_input")) uiState.rem_dur_max = Number($("rem_dur_max_input").value);
+    if ($("rem_scope_seg")) uiState.rem_only = PA.getSegmentedValue($("rem_scope_seg"), "rem") !== "full";
+    if ($("phys_ecg_select") && $("phys_ecg_select").value) uiState.phys_ecg_ch = $("phys_ecg_select").value;
+    if ($("phys_emg_select") && $("phys_emg_select").value) uiState.phys_emg_ch = $("phys_emg_select").value;
+    if ($("phys_resp_select") && $("phys_resp_select").value) uiState.phys_resp_ch = $("phys_resp_select").value;
+
+    apiJson("/api/study/drilldown/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(uiState)
+    }).then(function (res) {
+      state.drilldownRecKey = null;
+      state.drilldownRecLabel = "";
+      state.drilldownOpenArtifacts = false;
+      state.needsSingleRefreshFromGlobal = true;
+      state.studyResult = res;
+      switchAppMode("batch", true);
+      loadStudyCatalog().then(function () {
+        renderStudyMatrix(res);
+        renderStudyExport(res);
+        syncStudySubTabs();
+      });
+    }).catch(function (err) {
+      alert("Failed to commit overrides back to Batch Export: " + err.message);
+    }).finally(function () {
+      state.committingDrilldown = false;
+      if (backBtn) {
+        backBtn.disabled = false;
+        backBtn.textContent = prevBackText;
+      }
+      if (resetBtn) resetBtn.disabled = false;
+    });
+  }
+
+  /** Discard per-recording overrides and restore global Batch pipeline settings in drill-down. */
+  function resetStudyDrilldown() {
+    if (!state.drilldownRecKey) return;
+    apiJson("/api/study/drilldown/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ recording_key: state.drilldownRecKey })
+    }).then(function (res) {
+      state.drilldownOpenArtifacts = true;
+      state.activeSegmentIdx = res.target_segment_idx || 0;
+      PA.setPipelineCollapsed(false);
+      if (res.overview) PA.renderOverview(res.overview);
+      updateDrilldownBanner();
+      if (res.job_id) {
+        PA.subscribePreprocessProgress(res.job_id);
+      } else {
+        PA.hidePostPreprocessSections();
+      }
+    }).catch(function (err) {
+      alert("Failed to reset recording to Global settings: " + err.message);
+    });
+  }
+
+  /** Wire all Batch Study, QC Matrix, Group Figures Studio, Export, and Drill-Down DOM controls. */
+  function bindStudyControls() {
+    // Batch Export & Drill-Down
+    PA.wireSegmentedControl($("app_mode_seg"), function (val) {
+      switchAppMode(val, false);
+    });
+    if ($("drilldown_reset_btn")) $("drilldown_reset_btn").onclick = resetStudyDrilldown;
+    if ($("drilldown_back_btn")) $("drilldown_back_btn").onclick = commitStudyDrilldown;
+    if ($("study_scan_dirs_btn")) $("study_scan_dirs_btn").onclick = scanStudyDirectories;
+    ["study_data_dir_input", "study_markers_dir_input"].forEach(function (id) {
+      if ($(id)) {
+        $(id).addEventListener("keydown", function (e) {
+          if (e.key === "Enter") scanStudyDirectories();
+        });
+      }
+    });
+    if ($("study_search_input")) $("study_search_input").oninput = renderStudyChecklist;
+    if ($("study_select_all_btn")) {
+      $("study_select_all_btn").onclick = function () {
+        var q = ($("study_search_input") && $("study_search_input").value || "").trim().toLowerCase();
+        var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
+        recs.forEach(function (r) {
+          var hay = [r.label, r.recording_key, r.participant, r.night, r.raw_name || ""].join(" ").toLowerCase();
+          if (!q || hay.indexOf(q) >= 0) state.studyCheckedMap[r.recording_key] = true;
+        });
+        renderStudyChecklist();
+      };
+    }
+    if ($("study_deselect_all_btn")) {
+      $("study_deselect_all_btn").onclick = function () {
+        var q = ($("study_search_input") && $("study_search_input").value || "").trim().toLowerCase();
+        var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
+        recs.forEach(function (r) {
+          var hay = [r.label, r.recording_key, r.participant, r.night, r.raw_name || ""].join(" ").toLowerCase();
+          if (!q || hay.indexOf(q) >= 0) state.studyCheckedMap[r.recording_key] = false;
+        });
+        renderStudyChecklist();
+      };
+    }
+    if ($("study_edit_global_btn")) {
+      $("study_edit_global_btn").onclick = function () {
+        switchAppMode("single", false);
+        PA.setPipelineCollapsed(false);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    }
+    if ($("study_run_btn")) $("study_run_btn").onclick = startStudyBatch;
+    if ($("study_cancel_btn")) $("study_cancel_btn").onclick = cancelStudyBatch;
+    PA.wireSegmentedControl($("study_matrix_filter_seg"), function (val) {
+      state.studyMatrixFilter = val || "all";
+      if (state.studyResult) renderStudyMatrix(state.studyResult);
+    });
+    if ($("study_exp_all_btn")) {
+      $("study_exp_all_btn").onclick = function () {
+        document.querySelectorAll(".study-sheet-chk").forEach(function (c) { c.checked = true; });
+        syncStudyExportFilenameExtension();
+      };
+    }
+    if ($("study_exp_core_btn")) {
+      $("study_exp_core_btn").onclick = function () {
+        var core = { qc: true, macro: true, stages: true, bandpower: true };
+        document.querySelectorAll(".study-sheet-chk").forEach(function (c) { c.checked = Boolean(core[c.value]); });
+        syncStudyExportFilenameExtension();
+      };
+    }
+    document.querySelectorAll(".study-sheet-chk").forEach(function (c) {
+      c.onchange = syncStudyExportFilenameExtension;
+    });
+    if ($("study_export_format_select")) $("study_export_format_select").onchange = syncStudyExportFilenameExtension;
+    if ($("study_export_download_btn")) $("study_export_download_btn").onclick = downloadStudyFile;
+    if ($("study_export_save_btn")) $("study_export_save_btn").onclick = saveStudyFile;
+
+    // Batch Study Sub-Tabs & Group Figures Studio
+    if ($("study_subtab_seg")) {
+      PA.wireSegmentedControl($("study_subtab_seg"), function (val) {
+        state.studySubtab = val || "qc";
+        syncStudySubTabs();
+      });
+    }
+    if ($("gf_groupby_select")) {
+      $("gf_groupby_select").onchange = function () {
+        state.gfGroupBy = $("gf_groupby_select").value || "event";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_stage_filter_select")) {
+      $("gf_stage_filter_select").onchange = function () {
+        state.gfStageFilter = $("gf_stage_filter_select").value || "all";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_err_seg")) {
+      PA.wireSegmentedControl($("gf_err_seg"), function (val) {
+        state.gfErrMode = val === "ci95" ? "ci95" : "sem";
+        scheduleGroupFigures(10);
+      });
+    }
+    if ($("gf_exclude_flagged_chk")) {
+      $("gf_exclude_flagged_chk").onchange = function () {
+        state.gfExcludeFlagged = Boolean($("gf_exclude_flagged_chk").checked);
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_cond_a_select")) {
+      $("gf_cond_a_select").onchange = function () {
+        state.gfCondA = $("gf_cond_a_select").value;
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_cond_b_select")) {
+      $("gf_cond_b_select").onchange = function () {
+        state.gfCondB = $("gf_cond_b_select").value;
+        scheduleGroupFigures(10);
+      };
+    }
+    document.querySelectorAll("#gf_figure_pills .gf-pill-btn").forEach(function (btn) {
+      btn.onclick = function () {
+        state.gfFigure = btn.dataset.fig || "psd";
+        scheduleGroupFigures(10);
+      };
+    });
+    if ($("gf_psd_roi_select")) {
+      $("gf_psd_roi_select").onchange = function () {
+        state.gfPsdRoi = $("gf_psd_roi_select").value || "All EEG";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_psd_bands_chk")) {
+      $("gf_psd_bands_chk").onchange = function () {
+        state.gfPsdShowBands = Boolean($("gf_psd_bands_chk").checked);
+        if (charts.gfPsd) charts.gfPsd.setShowBands(state.gfPsdShowBands);
+      };
+    }
+    if ($("gf_topo_diff_chk")) {
+      $("gf_topo_diff_chk").onchange = function () {
+        state.gfTopoDiff = Boolean($("gf_topo_diff_chk").checked);
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_traj_metric_select")) {
+      $("gf_traj_metric_select").onchange = function () {
+        state.gfTrajMetric = $("gf_traj_metric_select").value || "SWA";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_spec_cmap_select")) {
+      $("gf_spec_cmap_select").onchange = function () {
+        state.gfSpecCmap = $("gf_spec_cmap_select").value || "RdBu_r";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_spec_diff_chk")) {
+      $("gf_spec_diff_chk").onchange = function () {
+        state.gfSpecDiff = Boolean($("gf_spec_diff_chk").checked);
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_biomarker_select")) {
+      $("gf_biomarker_select").onchange = function () {
+        state.gfBiomarker = $("gf_biomarker_select").value || "rem_density_per_min";
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("gf_paired_lines_chk")) {
+      $("gf_paired_lines_chk").onchange = function () {
+        state.gfPairedLines = Boolean($("gf_paired_lines_chk").checked);
+        if (charts.gfBio) charts.gfBio.setShowPaired(state.gfPairedLines);
+      };
+    }
+    if ($("gf_wpli_band_seg")) {
+      PA.wireSegmentedControl($("gf_wpli_band_seg"), function (val) {
+        state.gfWpliBand = val || "Alpha";
+        scheduleGroupFigures(10);
+      });
+    }
+    if ($("gf_wpli_diff_chk")) {
+      $("gf_wpli_diff_chk").onchange = function () {
+        state.gfWpliDiff = Boolean($("gf_wpli_diff_chk").checked);
+        scheduleGroupFigures(10);
+      };
+    }
+    if ($("download_gf_stats_csv_btn")) {
+      $("download_gf_stats_csv_btn").onclick = function () { downloadGroupFigureStats("csv"); };
+    }
+    if ($("download_gf_stats_xlsx_btn")) {
+      $("download_gf_stats_xlsx_btn").onclick = function () { downloadGroupFigureStats("xlsx"); };
+    }
+  }
+
+  PA.updateDrilldownBanner = updateDrilldownBanner;
+  PA.buildPreprocessUiPayload = buildPreprocessUiPayload;
+  PA.switchAppMode = switchAppMode;
+  PA.syncStudySelectedPill = syncStudySelectedPill;
+  PA.renderStudyGlobalSummary = renderStudyGlobalSummary;
+  PA.renderStudyChecklist = renderStudyChecklist;
+  PA.isNonRootFolderPath = isNonRootFolderPath;
+  PA.loadStudyCatalog = loadStudyCatalog;
+  PA.scanStudyDirectories = scanStudyDirectories;
+  PA.fetchStudyResult = fetchStudyResult;
+  PA.syncStudySubTabs = syncStudySubTabs;
+  PA.setGroupFigureLoading = setGroupFigureLoading;
+  PA.buildGroupFigureRequest = buildGroupFigureRequest;
+  PA.syncGroupFigureSubcontrols = syncGroupFigureSubcontrols;
+  PA.scheduleGroupFigures = scheduleGroupFigures;
+  PA.renderGroupFigurePayload = renderGroupFigurePayload;
+  PA.downloadGroupFigureStats = downloadGroupFigureStats;
+  PA.startStudyBatch = startStudyBatch;
+  PA.subscribeStudyProgress = subscribeStudyProgress;
+  PA.cancelStudyBatch = cancelStudyBatch;
+  PA.renderStudyMatrix = renderStudyMatrix;
+  PA.getSelectedStudySheets = getSelectedStudySheets;
+  PA.syncStudyExportFilenameExtension = syncStudyExportFilenameExtension;
+  PA.renderStudyExport = renderStudyExport;
+  PA.downloadStudyFile = downloadStudyFile;
+  PA.saveStudyFile = saveStudyFile;
+  PA.enterStudyDrilldown = enterStudyDrilldown;
+  PA.commitStudyDrilldown = commitStudyDrilldown;
+  PA.resetStudyDrilldown = resetStudyDrilldown;
+  PA.bindStudyControls = bindStudyControls;
+})(window);

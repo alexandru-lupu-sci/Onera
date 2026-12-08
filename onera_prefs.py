@@ -14,7 +14,15 @@ _LOCK = threading.Lock()
 
 
 def load_prefs(prefs_path: Path = PREFS_FILE) -> dict[str, Any]:
-    """Read persisted preferences from disk; return {} if missing or invalid."""
+    """Read persisted preferences from disk.
+
+    Args:
+        prefs_path: Path to the JSON preferences file (defaults to ``PREFS_FILE``).
+
+    Returns:
+        Two-level ``{section: {key: value}}`` mapping, or ``{}`` if the file is
+        missing, unreadable, or not a JSON object.
+    """
     try:
         if not prefs_path.is_file():
             return {}
@@ -31,7 +39,17 @@ def get_pref(
     *,
     prefs_path: Path = PREFS_FILE,
 ) -> str:
-    """Return a single string preference value safely."""
+    """Return a single non-empty string preference value safely.
+
+    Args:
+        section: Top-level section name (e.g., ``"hub"`` or ``"scorer"``).
+        key: Preference key within ``section``.
+        default: Fallback value returned when missing, non-string, or blank.
+        prefs_path: Path to the JSON preferences file.
+
+    Returns:
+        The stored string value (untrimmed, verified non-blank), or ``default``.
+    """
     data = load_prefs(prefs_path)
     sec = data.get(section)
     if not isinstance(sec, dict):
@@ -48,7 +66,18 @@ def set_prefs(
     *,
     prefs_path: Path = PREFS_FILE,
 ) -> None:
-    """Merge updates into *section* and write atomically; never raises."""
+    """Merge ``updates`` into ``section`` and atomically persist to disk.
+
+    Args:
+        section: Top-level section name in the preferences JSON.
+        updates: Mapping of keys to update. ``None`` values and blank strings are
+            skipped; non-empty string values are whitespace-trimmed.
+        prefs_path: Destination JSON preferences file path.
+
+    Notes:
+        Writes through a sibling temporary file and ``os.replace`` under ``_LOCK``
+        so concurrent Onera apps never corrupt the file; never raises on I/O errors.
+    """
     if not updates:
         return
     try:

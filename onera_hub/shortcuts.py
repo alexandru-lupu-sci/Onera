@@ -10,6 +10,15 @@ from typing import Any
 
 
 def _create_windows_shortcut(repo_root: Path) -> dict[str, Any]:
+    """Create ``Desktop\\Onera.lnk`` via PowerShell ``WScript.Shell`` (15 s timeout).
+
+    Prefers ``.venv\\Scripts\\pythonw.exe`` over ``sys.executable`` so launching
+    from the Desktop does not flash a console window.
+
+    Returns:
+        Result dict ``{"ok", "guidance", "path", "message"}``.
+    """
+    # Prefer pythonw.exe so Desktop launches open the GUI without a console window.
     pythonw = repo_root / ".venv" / "Scripts" / "pythonw.exe"
     target = pythonw if pythonw.is_file() else Path(sys.executable)
     hub_script = repo_root / "apps" / "Onera_Hub.py"
@@ -19,6 +28,7 @@ def _create_windows_shortcut(repo_root: Path) -> dict[str, Any]:
         "$ErrorActionPreference = 'Stop';"
         "$ws = New-Object -ComObject WScript.Shell;"
         "$desktop = [Environment]::GetFolderPath('Desktop');"
+        # Fallback handles redirected or OneDrive-backed Desktop folders.
         "if (-not $desktop) { $desktop = $ws.SpecialFolders('Desktop') };"
         "if (-not $desktop) { throw 'Could not locate Desktop folder.' };"
         "$lnkPath = Join-Path $desktop 'Onera.lnk';"
@@ -77,7 +87,7 @@ def _create_windows_shortcut(repo_root: Path) -> dict[str, Any]:
 
 
 def _apply_macos_icon(icon_path: Path, target_path: Path) -> None:
-    """Apply a custom Finder icon to a .command file or alias using JXA AppKit."""
+    """Best-effort apply a custom Finder icon to a ``.command`` file or alias via JXA AppKit (10 s timeout)."""
     jxa = (
         'ObjC.import("AppKit");'
         "function run(argv) {"
@@ -100,6 +110,12 @@ def _apply_macos_icon(icon_path: Path, target_path: Path) -> None:
 
 
 def _create_macos_shortcut(repo_root: Path) -> dict[str, Any]:
+    """Ensure ``macOS/Onera.command`` is executable and symlink it to ``~/Desktop/Onera.command``.
+
+    Returns:
+        Result dict ``{"ok", "guidance", "path", "message"}``; sets ``guidance=True``
+        with manual alias instructions if the launcher is missing or TCC blocks Desktop writes.
+    """
     target = repo_root / "macOS" / "Onera.command"
     if not target.is_file():
         return {
@@ -130,12 +146,14 @@ def _create_macos_shortcut(repo_root: Path) -> dict[str, Any]:
 
     link_path = desktop_dir / "Onera.command"
     try:
+        # Path.exists() is False for broken symlinks, so check is_symlink() too before linking.
         if link_path.is_symlink() or link_path.exists():
             link_path.unlink()
         link_path.symlink_to(target)
         if icon_path.is_file():
             _apply_macos_icon(icon_path, link_path)
     except OSError:
+        # OSError on Desktop write typically indicates macOS TCC privacy permission denial.
         return {
             "ok": False,
             "guidance": True,
@@ -152,6 +170,11 @@ def _create_macos_shortcut(repo_root: Path) -> dict[str, Any]:
 
 
 def _create_linux_shortcut(repo_root: Path) -> dict[str, Any]:
+    """Write an executable ``~/Desktop/Onera.desktop`` FreeDesktop launcher entry.
+
+    Returns:
+        Result dict ``{"ok", "guidance", "path", "message"}``.
+    """
     desktop_dir = Path.home() / "Desktop"
     if not desktop_dir.is_dir():
         return {
@@ -175,6 +198,7 @@ def _create_linux_shortcut(repo_root: Path) -> dict[str, Any]:
     )
     try:
         desktop_file.write_text(content, encoding="utf-8")
+        # Linux desktop environments require +x on .desktop files to allow direct execution.
         desktop_file.chmod(0o755)
     except OSError as exc:
         return {
@@ -193,7 +217,14 @@ def _create_linux_shortcut(repo_root: Path) -> dict[str, Any]:
 
 
 def create_desktop_shortcut(repo_root: Path) -> dict[str, Any]:
-    """Create a single clean Onera Desktop shortcut for the current OS."""
+    """Create an OS-appropriate Onera Desktop shortcut (``.lnk``, ``.command`` symlink, or ``.desktop``).
+
+    Args:
+        repo_root: Repository root ``Path`` used to locate launchers and icon assets.
+
+    Returns:
+        Result dict ``{"ok": bool, "guidance": bool, "path": str | None, "message": str}``.
+    """
     if os.name == "nt":
         return _create_windows_shortcut(repo_root)
     if sys.platform == "darwin":

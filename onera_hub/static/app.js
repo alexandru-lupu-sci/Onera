@@ -1,25 +1,16 @@
-/* Onera Hub Frontend Controller */
+/* Onera Hub Frontend Controller.
+ * Depends on window.OneraCommon (/shared/ui_common.js). Renders unidirectional state
+ * from GET /api/state and SSE /api/events, and delegates external links via the backend. */
 (function () {
   "use strict";
 
-  var THEME_ORDER = ["light", "night", "dark"];
+  var C = window.OneraCommon;
+  var $ = C.$;
+  var apiJson = C.apiJson;
   var currentTheme = "light";
   var eventSource = null;
   var reconnectTimer = null;
   var latestState = null;
-
-  function $(id) { return document.getElementById(id); }
-
-  function apiJson(url, opts) {
-    return fetch(url, opts).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) {
-          throw new Error((data && data.detail) || ("Request failed (" + res.status + ")"));
-        }
-        return data;
-      });
-    });
-  }
 
   var THEME_ICONS = {
     light: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>',
@@ -27,16 +18,17 @@
     dark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
   };
 
+  /**
+   * Apply the active theme and update `#theme_toggle_btn` to display the next theme option.
+   * @param {"light"|"night"|"dark"} theme Target theme identifier.
+   * @param {boolean} persist Whether to persist the selection to localStorage.
+   */
   function applyTheme(theme, persist) {
-    currentTheme = THEME_ORDER.indexOf(theme) >= 0 ? theme : "light";
-    document.documentElement.dataset.theme = currentTheme;
-    document.documentElement.classList.toggle("dark", currentTheme === "dark");
-    document.documentElement.classList.toggle("night", currentTheme === "night");
-    if (persist) {
-      try { localStorage.setItem("onera-theme-v2", currentTheme); } catch (e) {}
-    }
+    // Pass fromHub=true so Hub does not echo its own theme change back through pywebview.
+    currentTheme = C.applyThemeDom(theme, persist, true);
     var btn = $("theme_toggle_btn");
     if (btn) {
+      // Toggle button previews the *next* theme in the cycle rather than the active one.
       if (currentTheme === "light") {
         btn.innerHTML = THEME_ICONS.light + "<span>Night</span>";
         btn.title = "Theme: Light · Click for Night";
@@ -50,6 +42,10 @@
     }
   }
 
+  /**
+   * Render status pills, error callouts, and launch/stop button states for each app card.
+   * @param {Object} state Hub state payload from `/api/state` or `/api/events`.
+   */
   function renderApps(state) {
     var apps = (state && state.apps) || [];
     var nativeMode = Boolean(state && state.native_mode);
@@ -107,7 +103,7 @@
 
       if (btnBrowser) {
         btnBrowser.disabled = updating || app.status === "starting";
-        btnBrowser.textContent = (canStop && nativeMode) ? "Browser" : "Open in Browser";
+        btnBrowser.textContent = "Open in Browser";
         btnBrowser.title = "Open in Browser";
       }
 
@@ -118,6 +114,10 @@
     });
   }
 
+  /**
+   * Render the Hub version badge, update-check status pill, release notes link, and progress bar.
+   * @param {Object} state Hub state payload.
+   */
   function renderUpdatePanel(state) {
     var ver = (state && state.version) || "1.0.0";
     var chk = (state && state.update_check) || {};
@@ -200,6 +200,11 @@
     }
   }
 
+  /**
+   * Format an ISO-8601 release timestamp into a short localized date (fallback `YYYY-MM-DD`).
+   * @param {string} isoStr ISO-8601 date string.
+   * @returns {string}
+   */
   function formatReleaseDate(isoStr) {
     if (!isoStr) return "";
     var dt = new Date(isoStr);
@@ -215,6 +220,11 @@
     }
   }
 
+  /**
+   * Sync the offline revert banner title, saved timestamp, and button state to the selected backup.
+   * @param {Array<Object>} backups Ordered list of local backup metadata objects (newest first).
+   * @param {boolean} isBusy True while an update/restore job is running or restarting.
+   */
   function updateRevertBannerText(backups, isBusy) {
     var titleEl = $("revert_banner_title");
     var metaEl = $("revert_banner_meta");
@@ -237,6 +247,10 @@
     }
   }
 
+  /**
+   * Populate the Switch Version modal's offline backup selector and GitHub release list.
+   * @param {Object} state Hub state payload.
+   */
   function renderVersionsModal(state) {
     if (!state) return;
     var ver = state.version || "1.0.0";
@@ -267,6 +281,7 @@
       } else {
         revertBanner.classList.remove("hidden");
         if (selectEl) {
+          // Preserve the user's selected backup across background SSE state pushes.
           var prevVal = selectEl.value;
           selectEl.innerHTML = "";
           backups.forEach(function (b) {
@@ -366,6 +381,7 @@
         subRow.appendChild(dateEl);
       }
 
+      // Defense-in-depth scheme/origin check before binding a GitHub release link.
       if (rel.html_url && rel.html_url.indexOf("https://github.com/") === 0) {
         var notesA = document.createElement("a");
         notesA.className = "release-notes-link";
@@ -397,9 +413,14 @@
     });
   }
 
+  /**
+   * Cache `state`, adopt child-initiated theme changes, and re-render all Hub panels.
+   * @param {Object} state Hub state snapshot.
+   */
   function renderState(state) {
     if (!state) return;
     latestState = state;
+    // Adopt theme changes initiated inside open child app windows.
     if (state.theme && state.theme !== currentTheme) {
       applyTheme(state.theme, true);
     }
@@ -408,6 +429,9 @@
     renderVersionsModal(state);
   }
 
+  /**
+   * Open the `/api/events` SSE stream and schedule 1.5 s reconnects on transient drops.
+   */
   function connectEvents() {
     if (eventSource) {
       try { eventSource.close(); } catch (e) {}
@@ -435,10 +459,19 @@
     };
   }
 
+  /**
+   * Fetch a fresh Hub state snapshot via `GET /api/state` and render it (errors swallowed).
+   * @returns {Promise<void>}
+   */
   function fetchState() {
     return apiJson("/api/state").then(renderState).catch(function () {});
   }
 
+  /**
+   * Request child app launch or focus via `POST /api/apps/{appId}/launch`.
+   * @param {string} appId Target app identifier (`"scorer"` or `"preawakening"`).
+   * @param {"app"|"browser"} mode Launch mode.
+   */
   function launchApp(appId, mode) {
     apiJson("/api/apps/" + encodeURIComponent(appId) + "/launch", {
       method: "POST",
@@ -449,6 +482,10 @@
     }).catch(function () {});
   }
 
+  /**
+   * Request child app termination via `POST /api/apps/{appId}/stop`.
+   * @param {string} appId Target app identifier.
+   */
   function stopApp(appId) {
     apiJson("/api/apps/" + encodeURIComponent(appId) + "/stop", {
       method: "POST"
@@ -457,6 +494,10 @@
     }).catch(function () {});
   }
 
+  /**
+   * Start an update, repair/reinstall, or version switch via `POST /api/update/start`.
+   * @param {Object|boolean} opts Options `{force?, branch?, version?}` or boolean shorthand for `force`.
+   */
   function startUpdate(opts) {
     var payload = opts && typeof opts === "object"
       ? {
@@ -475,6 +516,10 @@
     }).catch(function () {});
   }
 
+  /**
+   * Close the Switch Version modal and start an offline backup restore via `POST /api/update/restore`.
+   * @param {string} [filename] Backup ZIP filename in `.onera_backups/`, or `""` for newest.
+   */
   function startRestoreBackup(filename) {
     closeVersionsModal();
     apiJson("/api/update/restore", {
@@ -486,12 +531,18 @@
     }).catch(function () {});
   }
 
+  /**
+   * Refresh the published GitHub releases list via `POST /api/releases/refresh`.
+   */
   function refreshReleases() {
     apiJson("/api/releases/refresh", { method: "POST" })
       .then(function () { fetchState(); })
       .catch(function () { fetchState(); });
   }
 
+  /**
+   * Open `#versions_modal` and trigger a release refresh if not yet loaded or offline.
+   */
   function openVersionsModal() {
     var modal = $("versions_modal");
     if (!modal) return;
@@ -504,32 +555,38 @@
     }
   }
 
+  /**
+   * Hide `#versions_modal`.
+   */
   function closeVersionsModal() {
     var modal = $("versions_modal");
     if (modal) modal.classList.add("hidden");
   }
 
+  /**
+   * Open `#guide_modal`.
+   */
   function openGuideModal() {
     var modal = $("guide_modal");
     if (modal) modal.classList.remove("hidden");
   }
 
+  /**
+   * Hide `#guide_modal`.
+   */
   function closeGuideModal() {
     var modal = $("guide_modal");
     if (modal) modal.classList.add("hidden");
   }
 
+  /**
+   * Initialize theme, bind all DOM/keyboard/external-link listeners, hydrate state, and start SSE.
+   */
   function init() {
-    try {
-      var saved = localStorage.getItem("onera-theme-v2");
-      if (THEME_ORDER.indexOf(saved) >= 0) applyTheme(saved, false);
-      else applyTheme("light", false);
-    } catch (e) {
-      applyTheme("light", false);
-    }
+    applyTheme(C.detectInitialTheme(), false);
 
     $("theme_toggle_btn").addEventListener("click", function () {
-      var next = THEME_ORDER[(THEME_ORDER.indexOf(currentTheme) + 1) % THEME_ORDER.length];
+      var next = C.nextTheme(currentTheme);
       applyTheme(next, true);
       apiJson("/api/theme", {
         method: "POST",
@@ -622,6 +679,7 @@
 
     window.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape") return;
+      // Dismiss only the topmost open modal per Escape keypress.
       if ($("versions_modal") && !$("versions_modal").classList.contains("hidden")) {
         ev.preventDefault();
         closeVersionsModal();

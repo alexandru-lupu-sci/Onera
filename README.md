@@ -1,6 +1,6 @@
 # Onera EEG Analysis Suite
 
-**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and more! (Interactive ERPs comming soon!)
+**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and more! (Interactive ERPs coming soon!)
 Built for researchers and students using EEG; it is very interactive and intuitive - fast reliable sleep scoring and complex analysis now accessible to everyone!
 Using validated peer-reviewed state-of-the-art Python libraries like MNE-Python and YASA.
 Runs locally (100% private) on Windows and macOS with a simple launcher. Open-source and completely free to use!
@@ -16,9 +16,9 @@ Runs locally (100% private) on Windows and macOS with a simple launcher. Open-so
 Launching Onera opens **Onera Hub**, a central launcher where you can open all available tools in its own desktop window or in your web browser, create a Desktop shortcut, and update the suite when a new version is released.
 
 ### **Onera SleepScorer** — Interactive & intuitive automated/manual sleep scoring matching or surpassing top sleep scorers
-- **Automated Sleep Scoring** with *YASA's machine learning model* adapted to be interactive with **Human-in-the-Process capability**. Set the confidence treshold for YASA; all epochs falling under it will be flagged for you to review and manually edit if needed.
+- **Automated Sleep Scoring** with *YASA's machine learning model* adapted to be interactive with **Human-in-the-Process capability**. Set the confidence threshold for YASA; all epochs falling under it will be flagged for you to review and manually edit if needed.
     - **Multiple Electrode Consensus:** Similar to researchers comparing their scored night, ask YASA to compare its results across multiple electrodes.
- - **Two-Scorer Consensus:** Upload two sleep scored files, you and collegue made, of the same night, quickly compare differences and edit the file! You can ask YASA what it thinks too!
+ - **Two-Scorer Consensus:** Upload two sleep scored files, you and colleague made, of the same night, quickly compare differences and edit the file! You can check YASA's probabilities too as a 3rd opinion.
   - **Manual Sleep Scoring**: Score nights manually in a fast and interactive way - progressively creating the hypnogram of the night.
    - **Many supported input and output File Formats:**
      - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
@@ -39,10 +39,8 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
    - **Hemispheric Asymmetry & Anterior-Posterior Gradients**
    - **Scalp Topography (Topomaps):** 
      - Mean topomap of the entire selected window
-     - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparaison**.
+     - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparison**.
    - **Master Data Export:** Export one single .csv/.xlsx with all relevant data across the entire night and multiple participants.
-
-### **Coming soon: ERPs Analysis ...**
 
 For signal-processing definitions, scoring details and other methodological details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
@@ -53,12 +51,12 @@ For signal-processing definitions, scoring details and other methodological deta
 1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check `Unblock`box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
 
 2. **Installation according to your computer's OS:**
-   - **Windows:** Open the `Windows` folder and double click`Onera.bat`. Wait for the environment to install. (This is also how you will launch Onera when you want to use it).
+   - **Windows:** Open the `Windows` folder and double click `Onera.bat`. Wait for the environment to install. (This is also how you will launch Onera when you want to use it).
    - **macOS:** Open the `macOS` folder, **Right-click** `Onera.command` -> **Open** (first launch only, to clear macOS Gatekeeper), then confirm **Open**.
  
     On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local folder inside `Onera`. The process might take some time, please don't close anything - **Onera Hub** - the launcher - will automatically open.
 
-3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for a easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
+3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for an easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
 ---
 
@@ -85,7 +83,7 @@ If you prefer to run Onera from a Git clone using [`uv`](https://docs.astral.sh/
 4. To update a source checkout or run the built-in updater CLI:
    ```bash
    git pull && uv sync
-   uv run python scripts/update_onera.py --check
+   uv run python scripts/update_onera.py --check-only
    ```
 
 </details>

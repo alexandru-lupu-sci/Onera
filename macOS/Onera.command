@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
+# Onera macOS/POSIX launcher: bootstraps uv and .venv on first run, then starts Onera Hub.
 
+# Pause before closing the Terminal window so users can read error output.
 pause_before_exit() {
   echo ""
   read -r -p "Press Enter to close this window..." _
@@ -82,6 +84,7 @@ main() {
 
   ".venv/bin/python" apps/Onera_Hub.py "$@"
   STATUS=$?
+  # Treat exit code 130 (SIGINT / Ctrl-C) as a normal user-requested exit.
   if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 130 ]; then
     echo ""
     echo "[ERROR] Onera exited with an error (code $STATUS)."

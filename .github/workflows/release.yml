@@ -67,6 +67,13 @@ jobs:
             apps/Onera_Hub.py \
             apps/Onera_SleepScorer.py \
             apps/Onera_PreAwakening.py \
+            onera_common/__init__.py \
+            onera_common/paths.py \
+            onera_common/server.py \
+            onera_common/updates.py \
+            onera_common/eeg_shared.py \
+            onera_common/static/base.css \
+            onera_common/static/ui_common.js \
             onera_hub/__init__.py \
             onera_hub/backend.py \
             onera_hub/manager.py \

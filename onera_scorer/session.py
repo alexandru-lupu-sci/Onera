@@ -1,16 +1,19 @@
-"""Thread-safe session state, single-session cache, background scoring runner, and binary waveform encoder."""
+"""Thread-safe session state, single-session RAM cache, background job runner, binary packet framing, and exports.
+
+Channel-level Int16 waveform quantization lives in ``scoring_pipeline.py``; this
+module owns edit/undo history, lazy channel caching, packet assembly, and export
+orchestration for SleepScorer.
+"""
 
 from __future__ import annotations
 
 import datetime
-import html as html_lib
 import json
+import math
 import struct
-import sys
 import threading
 import time
 import uuid
-from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
@@ -18,66 +21,78 @@ import numpy as np
 import pandas as pd
 from scipy import signal as scipy_signal
 
+from onera_common.paths import default_start_dir as _default_start_dir
+from onera_common.paths import normalize_user_path as _normalize_user_path
 from onera_prefs import get_pref, set_prefs
 
-# Import eeg_io before mne so MNE_USE_NUMBA=false is applied first.
 from .hypnogram_export import build_hypnogram_image_filename, render_hypnogram_image
+# Import eeg_io before scoring_pipeline (which imports mne) so MNE_USE_NUMBA=false is applied first.
 from .eeg_io import (
     EMG_BINS_PER_EP,
     MAX_SMOOTH_PTS_PER_EP,
     SMOOTH_RESAMPLE_PTS,
-    STAGE_ORDER,
-    WAVE_PALETTE,
-    align_proba_df,
     build_export_content,
     build_hypnogram_events,
     build_scored_epochs_df,
     build_sidecar_payload,
     classify_sleep_channels,
     compute_channel_defaults,
-    compute_inter_rater_metrics,
     compute_wake_overrides,
     detect_vhdr_metadata,
     discover_saved_scorings,
     extract_recording_events,
     extract_vmrk_events,
-    fast_resample_to_100,
     format_epoch_overlay,
     format_hms,
     get_recording_stem,
     normalize_export_fmt_key,
     normalize_stage,
-    parse_scoring_upload,
     prepare_display_waveforms,
     read_raw_eeg,
     resolve_export_filename,
-    resolve_preset_channels,
     scan_recordings,
 )
-import mne
+from .scoring_pipeline import (
+    assemble_referenced_channels,
+    build_auto_base_df,
+    build_channel_meta_entry,
+    build_consensus_base_df,
+    build_manual_base_df,
+    encode_channel_waveforms_int16,
+    parse_scoring_mode,
+    reconcile_auto_resume_edits,
+    resolve_channel_plan,
+    run_yasa_consensus_passes,
+    stream_missing_raw_channels,
+)
 
 
-def _default_start_dir() -> str:
-    """Return universal default directory across Windows ('C:\\') and macOS/Linux ('~')."""
-    if sys.platform == "win32":
-        return "C:\\"
-    return "~"
-
-
-def _normalize_user_path(raw_str: str | None, fallback: str = ".") -> Path:
-    """Strip surrounding copy-paste quotes and expand user '~' for cross-OS POSIX/Windows paths."""
-    cleaned = str(raw_str or "").strip()
-    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
-        cleaned = cleaned[1:-1].strip()
-    if not cleaned:
-        cleaned = fallback
-    return Path(cleaned).expanduser()
+def _effective_meas_date(raw_hdr) -> datetime.datetime | None:
+    """Shift ``meas_date`` by ``raw_hdr.first_time`` so sample 0 matches cropped ``.fif`` clock time (fallback unshifted)."""
+    mdate = raw_hdr.info.get("meas_date")
+    first_t = float(getattr(raw_hdr, "first_time", 0.0) or 0.0)
+    if mdate is not None and abs(first_t) > 1e-6:
+        try:
+            return mdate + datetime.timedelta(seconds=first_t)
+        except Exception:
+            return mdate
+    return mdate
 
 
 class SessionManager:
-    """Manages active recording metadata, caches, scoring jobs, edits, and exports."""
+    """Manages active recording metadata, RAM caches, scoring jobs, edits/undo, and exports.
+
+    Concurrency & isolation:
+        ``_lock`` (``RLock``) protects recording metadata, ``data_cache``,
+        ``scored_bundle``, and edit/undo stores; ``_jobs_lock`` (``Lock``)
+        protects ``jobs`` so status/SSE polling never blocks behind scoring.
+        ``data_cache`` caches one recording keyed by ``file_key``; per-session
+        edits isolate via ``session_key = "{recording_id}__{scoring_mode}"``.
+    """
 
     def __init__(self) -> None:
+        """Initialize locks, caches, and saved folder prefs; auto-scan & select first recording if present."""
+        # Keep _jobs_lock separate from _lock so /api/score/status and SSE progress polls never block on scoring.
         self._lock = threading.RLock()
         self._jobs_lock = threading.Lock()
         default_dir = _default_start_dir()
@@ -131,6 +146,7 @@ class SessionManager:
                 pass
 
     def _clear_data_cache_locked(self) -> None:
+        """Clear cached raw/YASA/display arrays (caller must hold ``self._lock`` and refresh ``file_key``)."""
         self.data_cache["channels"].clear()  # type: ignore[union-attr]
         self.data_cache["yasa_passes"].clear()  # type: ignore[union-attr]
         self.data_cache["disp_channels"].clear()  # type: ignore[union-attr]
@@ -139,6 +155,7 @@ class SessionManager:
         self.data_cache["wave_cache"] = None
 
     def get_initial_state(self) -> dict[str, object]:
+        """Return thread-safe UI bootstrap snapshot (dirs, recording catalog, selection, active session flag)."""
         with self._lock:
             has_bundle = self.scored_bundle is not None and not self.scored_bundle["base_epochs_df"].empty  # type: ignore[union-attr]
             return {
@@ -152,6 +169,7 @@ class SessionManager:
             }
 
     def scan_directories(self, data_dir_str: str, output_dir_str: str, persist: bool = True) -> dict[str, object]:
+        """Normalize ``data_dir``/``output_dir``, scan recordings, update catalog, and optionally persist prefs."""
         data_dir = _normalize_user_path(data_dir_str, ".")
         output_dir = _normalize_user_path(output_dir_str, str(data_dir)) if str(output_dir_str or "").strip() else data_dir
 
@@ -189,6 +207,7 @@ class SessionManager:
         }
 
     def _refresh_discovered_scorings(self, rec: dict[str, object]) -> list[dict[str, object]]:
+        """Discover saved scorings for ``rec``, cache ``{disc_id: Path}``, and return public metadata without ``_path``."""
         with self._lock:
             output_dir = _normalize_user_path(self.output_dir, ".")
         items = discover_saved_scorings(
@@ -207,6 +226,7 @@ class SessionManager:
         return public_items
 
     def _serialize_selected_recording(self, rec: dict[str, object]) -> dict[str, object]:
+        """Serialize internal recording info (``duration_sec`` [s], ``n_epochs_est`` [30 s], ``sfreq_detected`` [Hz])."""
         return {
             "recording_key": rec["recording_key"],
             "recording_id": rec["recording_id"],
@@ -224,6 +244,7 @@ class SessionManager:
         }
 
     def select_recording(self, rec_key: str) -> dict[str, object]:
+        """Read recording header (``preload=False``), resolve ``sfreq`` (Hz) and ``meas_date``, and extract events/defaults."""
         with self._lock:
             eeg_path = self.recording_catalog.get(rec_key)
             data_dir = Path(self.data_dir)
@@ -247,12 +268,15 @@ class SessionManager:
         duration_sec = float(raw_hdr.n_times / mne_sf) if mne_sf > 0 else 0.0
         if eeg_path.suffix.lower() == ".vhdr":
             vhdr_meta = detect_vhdr_metadata(eeg_path)
-            detected_fs = int(vhdr_meta["sfreq"]) if vhdr_meta.get("sfreq") else int(round(mne_sf))
+            raw_sf_meta = vhdr_meta.get("sfreq")
+            sf_cand = float(raw_sf_meta) if raw_sf_meta else mne_sf  # type: ignore[arg-type]
         else:
-            detected_fs = int(round(mne_sf)) if mne_sf > 0 else 500
-        meas_date = raw_hdr.info.get("meas_date")
+            # Guard against corrupted or zero header sampling rates with a 500 Hz fallback.
+            sf_cand = mne_sf if mne_sf > 0 else 500.0
+        detected_fs: int | float = int(round(sf_cand)) if abs(sf_cand - round(sf_cand)) < 1e-6 else round(sf_cand, 4)
+        meas_date = _effective_meas_date(raw_hdr)
 
-        df_vmrk, _ = extract_recording_events(eeg_path, raw_hdr, detected_fs)
+        df_vmrk, _ = extract_recording_events(eeg_path, raw_hdr, mne_sf if mne_sf > 0 else float(detected_fs))
         marker_labels: list[str] = []
         if not df_vmrk.empty:
             non_stage = df_vmrk[
@@ -264,6 +288,7 @@ class SessionManager:
                 if str(m).strip() != ""
             )
             if meas_date is None:
+                # Fall back to BrainVision New Segment Date (YYYYMMDDHHMMSS prefix) when MNE omits meas_date.
                 new_segs = df_vmrk[df_vmrk["Type"].str.contains("New Segment", case=False, na=False)]
                 if not new_segs.empty:
                     d_str = str(new_segs.iloc[0].get("Date", "")).strip()
@@ -293,7 +318,7 @@ class SessionManager:
         return self._serialize_selected_recording(rec_info)
 
     def ensure_display_channel(self, ch_name: str) -> dict[str, object] | None:
-        """Lazily load, re-reference, filter, and cache a display channel at native sampling rate."""
+        """Lazily load, re-reference, filter, and cache a display channel at the session display sampling rate."""
         if not ch_name:
             return None
         with self._lock:
@@ -316,18 +341,9 @@ class SessionManager:
                 w1, y1 = disp_cache[ck]
                 if ck not in disp_finite:
                     disp_finite[ck] = bool(np.isfinite(w1).all())
-                # Reserve at least +-300 uV Int16 range for EEG/EOG so UI amplitude zoom never clips.
-                enc = max(float(y1), 300.0) if ctype in ("eeg", "eog") else max(float(y1), 1e-12)
-                return {
-                    "name": ch_name,
-                    "type": ctype,
-                    "unit": "(µV)" if ctype in ("eeg", "eog", "emg", "ecg") else "(raw)",
-                    "color": WAVE_PALETTE.get(ctype, "#5c6b7a"),
-                    "ylim": float(y1),
-                    "encodeMax": float(enc),
-                    "wave": w1,
-                    "all_finite": bool(disp_finite[ck]),
-                }
+                return build_channel_meta_entry(
+                    ch_name, ctype, float(y1), wave=w1, all_finite=bool(disp_finite[ck])
+                )
 
             base_chs = list(bundle.get("display_chs") or [])  # type: ignore[arg-type]
             if ch_name in base_chs:
@@ -344,17 +360,7 @@ class SessionManager:
                     if fk is not None and self.data_cache.get("file_key") == fk:
                         disp_cache[b_ck] = (w1, b_ylim)
                         disp_finite[b_ck] = is_fin
-                    enc = max(b_ylim, 300.0) if b_type in ("eeg", "eog") else max(b_ylim, 1e-12)
-                    return {
-                        "name": ch_name,
-                        "type": b_type,
-                        "unit": "(µV)" if b_type in ("eeg", "eog", "emg", "ecg") else "(raw)",
-                        "color": WAVE_PALETTE.get(b_type, "#5c6b7a"),
-                        "ylim": b_ylim,
-                        "encodeMax": float(enc),
-                        "wave": w1,
-                        "all_finite": is_fin,
-                    }
+                    return build_channel_meta_entry(ch_name, b_type, b_ylim, wave=w1, all_finite=is_fin)
 
             eeg_path_str = bundle.get("committed_eeg_path")
             if not eeg_path_str:
@@ -369,7 +375,7 @@ class SessionManager:
                 self.data_cache["file_key"] = fk
                 self.data_cache["sfreq"] = float(hdr.info["sfreq"])
                 self.data_cache["n_times"] = int(hdr.n_times)
-                self.data_cache["meas_date"] = hdr.info.get("meas_date")
+                self.data_cache["meas_date"] = _effective_meas_date(hdr)
                 self.data_cache["all_ch_names"] = list(hdr.ch_names)
 
             raw_sf = float(bundle.get("committed_raw_sfreq") or self.data_cache.get("sfreq") or disp_sf)  # type: ignore[arg-type]
@@ -382,32 +388,16 @@ class SessionManager:
             need_raw = [ch_name] + (refs if ctype == "eeg" else [])
             need_raw = list(dict.fromkeys(c for c in need_raw if not all_names or c in all_names))
             # Stream 10-min float32 chunks directly to avoid MNE preload float64 RAM spikes.
-            miss = [c for c in need_raw if c not in raw_channels]
-            if miss:
-                raw = read_raw_eeg(eeg_path, preload=False)
-                buf = np.empty((len(miss), n_times), dtype=np.float32)
-                chunk = max(1, int(round(600.0 * raw_sf)))
-                for s in range(0, n_times, chunk):
-                    e = min(s + chunk, n_times)
-                    buf[:, s:e] = raw.get_data(picks=miss, start=s, stop=e).astype(np.float32, copy=False)
-                for mi, mch in enumerate(miss):
-                    raw_channels[mch] = buf[mi]
+            stream_missing_raw_channels(eeg_path, raw_channels, need_raw, n_times, raw_sf)
 
             if ch_name not in raw_channels:
                 return None
 
-            src = raw_channels[ch_name]
-            data_1 = np.empty((1, n_times), dtype=np.float32)
-            loaded_refs = [rc for rc in refs if rc in raw_channels]
-            if ctype == "eeg" and loaded_refs:
-                ref_acc = np.zeros(n_times, dtype=np.float64)
-                for rc in loaded_refs:
-                    ref_acc += raw_channels[rc]
-                ref_sig = (ref_acc / float(len(loaded_refs))).astype(np.float32)
-                np.subtract(src, ref_sig, out=data_1[0])
-            else:
-                data_1[0] = src
+            data_1, _ = assemble_referenced_channels(
+                raw_channels, [ch_name], refs, n_times, type_overrides={ch_name: ctype}
+            )
 
+            # Polyphase-resample lazy channels to disp_sfreq so all visible traces stay sample-aligned.
             if abs(disp_sf - raw_sf) > 0.05 and raw_sf > 0.0:
                 if abs(disp_sf - round(disp_sf)) < 1e-3 and abs(raw_sf - round(raw_sf)) < 1e-3:
                     frac = Fraction(int(round(disp_sf)), int(round(raw_sf)))
@@ -423,17 +413,7 @@ class SessionManager:
             is_fin = bool(np.isfinite(w1).all())
             disp_cache[ck] = (w1, y1)
             disp_finite[ck] = is_fin
-            enc = max(y1, 300.0) if ctype in ("eeg", "eog") else max(y1, 1e-12)
-            return {
-                "name": ch_name,
-                "type": ctype,
-                "unit": "(µV)" if ctype in ("eeg", "eog", "emg", "ecg") else "(raw)",
-                "color": WAVE_PALETTE.get(ctype, "#5c6b7a"),
-                "ylim": y1,
-                "encodeMax": float(enc),
-                "wave": w1,
-                "all_finite": is_fin,
-            }
+            return build_channel_meta_entry(ch_name, ctype, y1, wave=w1, all_finite=is_fin)
 
     def start_scoring_job(
         self,
@@ -445,6 +425,7 @@ class SessionManager:
         scorer2_bytes: bytes | None = None,
         scorer2_filename: str | None = None,
     ) -> str:
+        """Validate config/uploads, register a background scoring job, and return its 12-char hex ``job_id``."""
         with self._lock:
             rec = dict(self.selected_recording) if self.selected_recording else None
             output_dir = _normalize_user_path(self.output_dir, ".")
@@ -501,6 +482,7 @@ class SessionManager:
 
         job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
+            # Prune older completed jobs once >= 16 entries accumulate while keeping recent jobs pollable.
             if len(self.jobs) >= 16:
                 stale = [
                     jid
@@ -538,11 +520,13 @@ class SessionManager:
         return job_id
 
     def get_job_status(self, job_id: str) -> dict[str, object] | None:
+        """Return a shallow copy of the job status dict for ``job_id`` under ``_jobs_lock``, or ``None``."""
         with self._jobs_lock:
             job = self.jobs.get(job_id)
             return dict(job) if job is not None else None
 
     def has_active_jobs(self) -> bool:
+        """Return ``True`` if any scoring job is not yet ``"done"`` or ``"error"``."""
         with self._jobs_lock:
             return any(
                 job.get("status") not in ("done", "error")
@@ -550,6 +534,7 @@ class SessionManager:
             )
 
     def _update_job(self, job_id: str, **fields: object) -> None:
+        """Thread-safely update fields on ``self.jobs[job_id]`` under ``_jobs_lock``."""
         with self._jobs_lock:
             job = self.jobs.get(job_id)
             if job is not None:
@@ -568,6 +553,7 @@ class SessionManager:
         scorer2_bytes: bytes | None = None,
         scorer2_filename: str | None = None,
     ) -> None:
+        """Execute end-to-end scoring under ``_lock``: stream raw data, run YASA/SOS filters, build bundle."""
         t_init_start = time.perf_counter()
         prog = [0]
 
@@ -577,14 +563,13 @@ class SessionManager:
             self._update_job(job_id, pct=tgt, subtitle=subtitle)
 
         try:
-            mode = str(config.get("mode") or "auto").lower()
-            is_consensus_run = mode == "consensus"
-            consensus_with_yasa = is_consensus_run and bool(config.get("consensus_with_yasa", False))
-            is_resume_run = mode == "resume"
-            resume_with_yasa = is_resume_run and bool(config.get("resume_with_yasa", False))
-            is_yasa_run = (mode == "auto") or resume_with_yasa or consensus_with_yasa
-            is_manual_run = (mode == "manual") or (is_resume_run and not resume_with_yasa)
-            scoring_mode = "consensus" if is_consensus_run else ("manual" if is_manual_run else "auto")
+            mode_info = parse_scoring_mode(config)
+            is_consensus_run = bool(mode_info["is_consensus_run"])
+            consensus_with_yasa = bool(mode_info["consensus_with_yasa"])
+            is_resume_run = bool(mode_info["is_resume_run"])
+            is_yasa_run = bool(mode_info["is_yasa_run"])
+            is_manual_run = bool(mode_info["is_manual_run"])
+            scoring_mode = str(mode_info["scoring_mode"])
 
             eeg_path: Path = rec["eeg_path"]  # type: ignore[assignment]
             recording_id = str(rec["recording_id"])
@@ -596,6 +581,7 @@ class SessionManager:
                 # Single-session header & 10-minute chunked disk streaming (0% -> 50%)
                 t0 = time.perf_counter()
                 rec_stat = eeg_path.stat()
+                # Key RAM cache by (path, mtime_ns, size) so edited/replaced files invalidate automatically.
                 file_key = f"{eeg_path}|{rec_stat.st_mtime_ns}|{rec_stat.st_size}"
                 if self.data_cache["file_key"] != file_key:
                     self._clear_data_cache_locked()
@@ -603,7 +589,7 @@ class SessionManager:
                     self.data_cache["file_key"] = file_key
                     self.data_cache["sfreq"] = float(raw_hdr.info["sfreq"])
                     self.data_cache["n_times"] = int(raw_hdr.n_times)
-                    self.data_cache["meas_date"] = raw_hdr.info.get("meas_date")
+                    self.data_cache["meas_date"] = _effective_meas_date(raw_hdr)
                     self.data_cache["all_ch_names"] = list(raw_hdr.ch_names)
 
                 raw_sf = float(self.data_cache["sfreq"])  # type: ignore[arg-type]
@@ -612,115 +598,37 @@ class SessionManager:
                 all_ch_names = list(self.data_cache["all_ch_names"])  # type: ignore[arg-type]
                 fs_val = config.get("fs")
                 fs_marker = float(fs_val) if fs_val else raw_sf  # type: ignore[arg-type]
-                ref_chs = [c for c in (config.get("refs") or []) if c in all_ch_names]  # type: ignore[union-attr]
-                ref_key = tuple(sorted(ref_chs))
-                eog_ch: str | None = None
-                emg_ch: str | None = None
 
-                if not is_yasa_run:
-                    raw_vis_chs = config.get("visual_chs") or config.get("manual_chs") or []
-                    display_chs = list(
-                        dict.fromkeys(
-                            c
-                            for c in raw_vis_chs  # type: ignore[union-attr]
-                            if c in all_ch_names and c not in ref_chs
-                        )
-                    )
-                    if not display_chs:
-                        ch_order_rank = {"eog": 0, "eeg": 1, "emg": 2, "ecg": 3, "resp": 4, "misc": 5}
-                        non_ref_fallback = [c for c in all_ch_names if c not in ref_chs][:4] or list(all_ch_names[:4])
-                        man_types_preview = classify_sleep_channels(non_ref_fallback, ref_chs=ref_chs)
-                        display_chs = sorted(
-                            list(dict.fromkeys(non_ref_fallback)),
-                            key=lambda c: ch_order_rank.get(man_types_preview.get(c, "eeg"), 5),
-                        )
-                    if not display_chs:
-                        raise ValueError("No valid display channels selected.")
-                    pick_chs = list(dict.fromkeys(display_chs + ref_chs))
-                else:
-                    primary_eeg = str(config.get("primary_eeg") or "")
-                    raw_eog = config.get("eog")
-                    raw_emg = config.get("emg")
-                    eog_ch = None if raw_eog in (None, "", "(None)") else str(raw_eog)
-                    emg_ch = None if raw_emg in (None, "", "(None)") else str(raw_emg)
-                    if eog_ch not in all_ch_names:
-                        eog_ch = None
-                    if emg_ch not in all_ch_names:
-                        emg_ch = None
-
-                    if bool(config.get("multi_electrode", False)):
-                        active_eegs = resolve_preset_channels(
-                            str(config.get("electrode_preset") or ""),
-                            all_ch_names,
-                            primary_eeg,
-                            custom_eegs=list(config.get("custom_eegs") or []),  # type: ignore[arg-type]
-                        )
-                    else:
-                        active_eegs = [primary_eeg]
-
-                    active_eegs = [c for c in active_eegs if c not in ref_chs and c in all_ch_names]
-                    if not active_eegs:
-                        raise ValueError("No valid EEG channels available after excluding references.")
-
-                    yasa_chs = list(
-                        dict.fromkeys(
-                            c for c in active_eegs + [eog_ch, emg_ch] if c and c in all_ch_names
-                        )
-                    )
-                    requested_vis = list(
-                        dict.fromkeys(
-                            c
-                            for c in (config.get("visual_chs") or config.get("manual_chs") or [])  # type: ignore[union-attr]
-                            if c in all_ch_names and c not in ref_chs
-                        )
-                    )
-                    needed_chs = list(dict.fromkeys(yasa_chs + requested_vis))
-                    pick_chs = list(dict.fromkeys(needed_chs + ref_chs))
+                plan = resolve_channel_plan(config, all_ch_names, is_yasa_run)
+                ref_chs: list[str] = plan["ref_chs"]  # type: ignore[assignment]
+                ref_key: tuple[str, ...] = plan["ref_key"]  # type: ignore[assignment]
+                eog_ch: str | None = plan["eog_ch"]  # type: ignore[assignment]
+                emg_ch: str | None = plan["emg_ch"]  # type: ignore[assignment]
+                active_eegs: list[str] = plan["active_eegs"]  # type: ignore[assignment]
+                yasa_chs: list[str] = plan["yasa_chs"]  # type: ignore[assignment]
+                needed_chs: list[str] = plan["needed_chs"]  # type: ignore[assignment]
+                display_chs: list[str] = plan["display_chs"]  # type: ignore[assignment]
+                disp_picks: list[int] = plan["disp_picks"]  # type: ignore[assignment]
+                pick_chs: list[str] = plan["pick_chs"]  # type: ignore[assignment]
+                auto_type_overrides: dict[str, str] = plan["auto_type_overrides"]  # type: ignore[assignment]
+                needed_types_preview: list[str] = plan["needed_types_preview"]  # type: ignore[assignment]
+                wave_cache_key = plan["wave_cache_key"]
 
                 raw_channels: dict = self.data_cache["channels"]  # type: ignore[assignment]
-                missing_chs = [c for c in pick_chs if c not in raw_channels]
-                if missing_chs:
-                    raw = read_raw_eeg(eeg_path, preload=False)
-                    buf = np.empty((len(missing_chs), n_times), dtype=np.float32)
-                    chunk_samps = max(1, int(round(600.0 * raw_sf)))
-                    total_mins = max(1, int(round(n_times / (raw_sf * 60.0))))
-                    for s in range(0, n_times, chunk_samps):
-                        e = min(s + chunk_samps, n_times)
-                        buf[:, s:e] = raw.get_data(picks=missing_chs, start=s, stop=e).astype(
-                            np.float32, copy=False
-                        )
-                        pct = int(round(50.0 * e / max(1, n_times)))
-                        if pct - prog[0] >= 5 or e >= n_times:
-                            cur_min = int(round(e / (raw_sf * 60.0)))
-                            _advance_bar(pct, f"Reading {len(missing_chs)} ch ({cur_min}/{total_mins} min)...")
-                    for mi, mch in enumerate(missing_chs):
-                        raw_channels[mch] = buf[mi]
-                else:
+                total_mins = max(1, int(round(n_times / (raw_sf * 60.0))))
+
+                def _on_stream_chunk(end_idx: int, tot_samps: int, n_miss: int, _chunk_samps: int) -> None:
+                    pct = int(round(50.0 * end_idx / max(1, tot_samps)))
+                    if pct - prog[0] >= 5 or end_idx >= tot_samps:
+                        cur_min = int(round(end_idx / (raw_sf * 60.0)))
+                        _advance_bar(pct, f"Reading {n_miss} ch ({cur_min}/{total_mins} min)...")
+
+                loaded_missing = stream_missing_raw_channels(
+                    eeg_path, raw_channels, pick_chs, n_times, raw_sf, on_chunk=_on_stream_chunk
+                )
+                if not loaded_missing:
                     _advance_bar(50, "Loaded raw channels from cache")
                 t_load = time.perf_counter() - t0
-
-                def _assemble_referenced(
-                    ch_list: list[str], type_overrides: dict[str, str] | None = None
-                ) -> tuple[np.ndarray, list[str]]:
-                    types_map = classify_sleep_channels(ch_list, ref_chs=ref_chs)
-                    if type_overrides:
-                        types_map.update(type_overrides)
-                    ch_types_out = [types_map.get(c, "eeg") for c in ch_list]
-                    ref_sig = None
-                    if ref_chs:
-                        # Accumulate reference mean in float64 to avoid precision loss, then subtract from EEG only.
-                        ref_acc = np.zeros(n_times, dtype=np.float64)
-                        for rc in ref_chs:
-                            ref_acc += raw_channels[rc]
-                        ref_sig = (ref_acc / float(len(ref_chs))).astype(np.float32)
-                    out = np.empty((len(ch_list), n_times), dtype=np.float32)
-                    for ci, (ch, ct) in enumerate(zip(ch_list, ch_types_out)):
-                        src = raw_channels[ch]
-                        if ref_sig is not None and ct == "eeg":
-                            np.subtract(src, ref_sig, out=out[ci])
-                        else:
-                            out[ci] = src
-                    return out, ch_types_out
 
                 def _on_filt_ch(ci: int, n_tot: int, cname: str) -> None:
                     _advance_bar(
@@ -736,13 +644,11 @@ class SessionManager:
                     (str(p[0]), str(p[1])) for p in ignore_pairs_raw if isinstance(p, (list, tuple)) and len(p) >= 2  # type: ignore[union-attr]
                 ]
 
-                auto_type_overrides: dict[str, str] = {}
                 resume_meta: dict[str, object] | None = None
                 resume_base_ma: list[int] = []
                 resume_init_edits: dict[int, str] | None = None
                 consensus_meta: dict[str, object] | None = None
 
-                # Compute waveforms + optional YASA predictions
                 raw_yasa_stages: list[str] = []
                 agreement_pcts: list[float] = []
                 confidence_pcts: list[float] = []
@@ -751,21 +657,24 @@ class SessionManager:
                 vote_summaries: list[str] = []
                 avg_proba: np.ndarray | None = None
 
+                wave_cache_hit = (
+                    self.data_cache["wave_cache_key"] == wave_cache_key
+                    and self.data_cache["wave_cache"] is not None
+                )
+
                 if not is_yasa_run:
                     t_res0 = time.perf_counter()
-                    n_epochs = int(n_times // int(round(30.0 * raw_sf)))
+                    # Add +1e-9 s tolerance so IEEE-754 undershoot does not drop an exact final 30 s epoch.
+                    n_epochs = int(math.floor((n_times / raw_sf) / 30.0 + 1e-9))
                     if n_epochs <= 0:
                         raise ValueError("Recording is shorter than one 30-second epoch.")
 
-                    wave_cache_key = ("manual", tuple(display_chs), ref_key)
-                    wave_cache_hit = (
-                        self.data_cache["wave_cache_key"] == wave_cache_key
-                        and self.data_cache["wave_cache"] is not None
-                    )
                     disp_data_v = None
                     disp_types_in = None
                     if not wave_cache_hit:
-                        disp_data_v, disp_types_in = _assemble_referenced(display_chs)
+                        disp_data_v, disp_types_in = assemble_referenced_channels(
+                            raw_channels, display_chs, ref_chs, n_times
+                        )
                     _advance_bar(
                         65, "Re-referenced channels" if not wave_cache_hit else "Reusing cached waveforms"
                     )
@@ -789,131 +698,39 @@ class SessionManager:
                     t_filter = time.perf_counter() - t_flt0
                     active_eegs = [c for c, t in zip(display_chs, disp_types) if t == "eeg"] or list(display_chs)
                 else:
-                    auto_type_overrides = {c: "eeg" for c in active_eegs}
-                    if eog_ch:
-                        auto_type_overrides[eog_ch] = "eog"
-                    if emg_ch:
-                        auto_type_overrides[emg_ch] = "emg"
-
-                    needed_types_map = classify_sleep_channels(needed_chs, ref_chs=ref_chs)
-                    needed_types_map.update(auto_type_overrides)
-                    needed_types_preview = [needed_types_map.get(c, "eeg") for c in needed_chs]
-                    ch_order_rank = {"eog": 0, "eeg": 1, "emg": 2, "ecg": 3, "resp": 4, "misc": 5}
-                    if requested_vis:
-                        disp_picks = [needed_chs.index(c) for c in requested_vis if c in needed_chs]
-                    else:
-                        disp_picks = sorted(
-                            range(len(needed_chs)),
-                            key=lambda i: ch_order_rank.get(needed_types_preview[i], 5),
-                        )
-                    if not disp_picks:
-                        disp_picks = list(range(min(3, len(needed_chs))))
-                    display_chs = [needed_chs[i] for i in disp_picks]
-
-                    disp_types_preview = tuple(needed_types_preview[i] for i in disp_picks)
-                    wave_cache_key = ("auto", tuple(display_chs), disp_types_preview, ref_key)
-                    wave_cache_hit = (
-                        self.data_cache["wave_cache_key"] == wave_cache_key
-                        and self.data_cache["wave_cache"] is not None
-                    )
                     yasa_passes: dict = self.data_cache["yasa_passes"]  # type: ignore[assignment]
-                    missing_yasa_eegs = [
-                        e for e in active_eegs if (e, eog_ch, emg_ch, ref_key) not in yasa_passes
-                    ]
-
-                    t_res0 = time.perf_counter()
-                    disp_data_v = None
-                    needed_types = needed_types_preview
-                    raw_100 = None
-                    if not wave_cache_hit or missing_yasa_eegs:
-                        needed_data_v, needed_types = _assemble_referenced(needed_chs, type_overrides=auto_type_overrides)
-                        if not wave_cache_hit:
-                            disp_data_v = needed_data_v[disp_picks]
-                        if missing_yasa_eegs:
-                            _advance_bar(58, "Preparing 100 Hz copy for YASA...")
-                            n_yasa = len(yasa_chs)
-                            # YASA requires 100 Hz float64 RawArray inputs while display waveforms stay at native rate.
-                            data_100, _ = fast_resample_to_100(needed_data_v[:n_yasa], raw_sf)
-
-                            info_100 = mne.create_info(
-                                ch_names=yasa_chs, sfreq=100.0, ch_types=needed_types[:n_yasa]
-                            )
-                            if raw_meas_date is not None:
-                                info_100.set_meas_date(raw_meas_date)  # type: ignore[arg-type]
-                            raw_100 = mne.io.RawArray(
-                                data_100.astype(np.float64, copy=False), info_100, verbose="ERROR"
-                            )
-                            del data_100
-                        del needed_data_v
-                    _advance_bar(
-                        65,
-                        "Prepared 100 Hz copy for YASA (native display rate)"
-                        if (not wave_cache_hit or missing_yasa_eegs)
-                        else "Reusing cached YASA & waveforms",
+                    yasa_res = run_yasa_consensus_passes(
+                        raw_channels=raw_channels,
+                        needed_chs=needed_chs,
+                        yasa_chs=yasa_chs,
+                        active_eegs=active_eegs,
+                        eog_ch=eog_ch,
+                        emg_ch=emg_ch,
+                        ref_chs=ref_chs,
+                        ref_key=ref_key,
+                        auto_type_overrides=auto_type_overrides,
+                        needed_types_preview=needed_types_preview,
+                        disp_picks=disp_picks,
+                        wave_cache_hit=wave_cache_hit,
+                        n_times=n_times,
+                        raw_sf=raw_sf,
+                        raw_meas_date=raw_meas_date,
+                        yasa_passes=yasa_passes,
+                        progress_cb=_advance_bar,
+                        get_pct=lambda: prog[0],
                     )
-                    t_resample = time.perf_counter() - t_res0
-
-                    t_yasa0 = time.perf_counter()
-                    pass_probas = []
-                    pass_preds = []
-                    n_passes_tot = len(active_eegs)
-                    if missing_yasa_eegs:
-                        # Lazy import keeps Manual/Consensus startup fast when YASA is not needed.
-                        import yasa
-                    for pi, eeg_ch in enumerate(active_eegs):
-                        # Cache each single-derivation pass so threshold/preset tweaks reuse predictions.
-                        y_key = (eeg_ch, eog_ch, emg_ch, ref_key)
-                        cached_pass = yasa_passes.get(y_key)
-                        if cached_pass is not None:
-                            p_arr, p_list = cached_pass
-                            _advance_bar(
-                                65 + int(round(25.0 * (pi + 1) / n_passes_tot)),
-                                f"YASA pass {pi + 1}/{n_passes_tot} ({eeg_ch}) [cached]",
-                            )
-                        else:
-                            _advance_bar(prog[0], f"YASA scoring {pi + 1}/{n_passes_tot}: {eeg_ch}...")
-                            sls = yasa.SleepStaging(raw_100, eeg_name=eeg_ch, eog_name=eog_ch, emg_name=emg_ch)
-                            hyp = sls.predict()
-                            p_arr = align_proba_df(hyp.proba)
-                            p_list = [normalize_stage(s) for s in hyp.hypno.tolist()]
-                            yasa_passes[y_key] = (p_arr, p_list)
-                            _advance_bar(
-                                65 + int(round(25.0 * (pi + 1) / n_passes_tot)),
-                                f"Scored YASA pass {pi + 1}/{n_passes_tot}: {eeg_ch}",
-                            )
-                        pass_probas.append(p_arr)
-                        pass_preds.append(p_list)
-                    if raw_100 is not None:
-                        del raw_100
-                    t_yasa = time.perf_counter() - t_yasa0
-
-                    # Soft-vote consensus averages class probabilities across active EEG passes;
-                    # top2_idx handles tied probabilities safely when computing runner-up margin.
-                    n_epochs = min(p.shape[0] for p in pass_probas)
-                    proba_stack = np.stack([p[:n_epochs] for p in pass_probas], axis=0)
-                    avg_proba = np.mean(proba_stack, axis=0)
-                    n_passes = proba_stack.shape[0]
-
-                    for ep in range(n_epochs):
-                        ep_probs = avg_proba[ep]
-                        votes = [pass_preds[m][ep] for m in range(n_passes)]
-                        chosen = STAGE_ORDER[int(np.argmax(ep_probs))]
-                        chosen_idx = STAGE_ORDER.index(chosen)
-                        agree = 100.0 * (votes.count(chosen) / float(n_passes))
-                        conf = 100.0 * float(ep_probs[chosen_idx])
-                        sorted_idxs = np.argsort(ep_probs)[::-1]
-                        top2_idx = sorted_idxs[1] if sorted_idxs[0] == chosen_idx else sorted_idxs[0]
-                        runner = STAGE_ORDER[int(top2_idx)]
-                        margin = 100.0 * float(ep_probs[chosen_idx] - ep_probs[top2_idx])
-                        vote_counts = Counter(votes).most_common()
-                        vote_str = " | ".join(f"{k}:{v}" for k, v in vote_counts)
-
-                        raw_yasa_stages.append(chosen)
-                        agreement_pcts.append(round(agree, 1))
-                        confidence_pcts.append(round(conf, 1))
-                        runner_ups.append(runner)
-                        margin_pcts.append(round(margin, 1))
-                        vote_summaries.append(vote_str)
+                    n_epochs = int(yasa_res["n_epochs"])  # type: ignore[arg-type]
+                    disp_data_v = yasa_res["disp_data_v"]  # type: ignore[assignment]
+                    needed_types: list[str] = yasa_res["needed_types"]  # type: ignore[assignment]
+                    t_resample = float(yasa_res["t_resample"])  # type: ignore[arg-type]
+                    t_yasa = float(yasa_res["t_yasa"])  # type: ignore[arg-type]
+                    raw_yasa_stages = yasa_res["raw_yasa_stages"]  # type: ignore[assignment]
+                    agreement_pcts = yasa_res["agreement_pcts"]  # type: ignore[assignment]
+                    confidence_pcts = yasa_res["confidence_pcts"]  # type: ignore[assignment]
+                    runner_ups = yasa_res["runner_ups"]  # type: ignore[assignment]
+                    margin_pcts = yasa_res["margin_pcts"]  # type: ignore[assignment]
+                    vote_summaries = yasa_res["vote_summaries"]  # type: ignore[assignment]
+                    avg_proba = yasa_res["avg_proba"]  # type: ignore[assignment]
 
                     t_flt0 = time.perf_counter()
                     if wave_cache_hit:
@@ -929,411 +746,139 @@ class SessionManager:
                         self.data_cache["wave_cache"] = (wave_uv, disp_sfreq, ep_samps, disp_types, ch_ylims)
                     t_filter = time.perf_counter() - t_flt0
 
+                df_vmrk_eff = df_vmrk
+                # Non-.vhdr annotations are extracted on raw_sf; rescale 1-indexed positions if user overrides fs_marker.
+                if (
+                    eeg_path.suffix.lower() != ".vhdr"
+                    and raw_sf > 0
+                    and abs(fs_marker - raw_sf) > 1e-6
+                    and not df_vmrk.empty
+                ):
+                    df_vmrk_eff = df_vmrk.copy()
+                    scale = fs_marker / raw_sf
+                    df_vmrk_eff["Position"] = (
+                        ((df_vmrk_eff["Position"].astype(float) - 1.0) * scale)
+                        .round()
+                        .astype(int)
+                        .clip(lower=0)
+                        + 1
+                    )
+                    if "Length" in df_vmrk_eff.columns:
+                        df_vmrk_eff["Length"] = (
+                            (df_vmrk_eff["Length"].astype(float) * scale)
+                            .round()
+                            .astype(int)
+                            .clip(lower=1)
+                        )
+
                 epoch_len_samples, pos_starts, override_sources, wake_override_df = compute_wake_overrides(
-                    df_vmrk, n_epochs, fs_marker, lightsoff_label, ignore_pairs
+                    df_vmrk_eff, n_epochs, fs_marker, lightsoff_label, ignore_pairs
                 )
-                epoch_events, plot_events = extract_vmrk_events(df_vmrk, n_epochs, fs_marker, meas_date)  # type: ignore[arg-type]
+                epoch_events, plot_events = extract_vmrk_events(df_vmrk_eff, n_epochs, fs_marker, meas_date)  # type: ignore[arg-type]
+                eff_meas_date = meas_date if meas_date is not None else raw_meas_date
                 time_starts = [format_hms(ep * 30) for ep in range(n_epochs)]
                 time_ends = [format_hms((ep + 1) * 30) for ep in range(n_epochs)]
 
                 if is_consensus_run:
-                    s1_stages, s1_ma, s1_meta, _, _ = parse_scoring_upload(
-                        str(scorer1_filename),
-                        scorer1_bytes or b"",
-                        n_epochs,
-                        fs_marker,
-                        output_dir,
-                        eeg_path,
-                        lookup_sidecar=False,
+                    (
+                        base_df,
+                        consensus_meta,
+                        resume_base_ma,
+                        is_flagged,
+                        init_active,
+                        init_selected,
+                    ) = build_consensus_base_df(
+                        config=config,
+                        n_epochs=n_epochs,
+                        fs_marker=fs_marker,
+                        output_dir=output_dir,
+                        eeg_path=eeg_path,
+                        scorer1_filename=scorer1_filename,
+                        scorer1_bytes=scorer1_bytes,
+                        scorer2_filename=scorer2_filename,
+                        scorer2_bytes=scorer2_bytes,
+                        time_starts=time_starts,
+                        time_ends=time_ends,
+                        pos_starts=pos_starts,
+                        epoch_len_samples=epoch_len_samples,
+                        override_sources=override_sources,
+                        consensus_with_yasa=consensus_with_yasa,
+                        raw_yasa_stages=raw_yasa_stages,
+                        confidence_pcts=confidence_pcts,
+                        agreement_pcts=agreement_pcts,
+                        runner_ups=runner_ups,
+                        margin_pcts=margin_pcts,
+                        vote_summaries=vote_summaries,
+                        avg_proba=avg_proba,
+                        thresh=thresh,
+                        meas_date=eff_meas_date,
                     )
-                    s2_stages, s2_ma, s2_meta, _, _ = parse_scoring_upload(
-                        str(scorer2_filename),
-                        scorer2_bytes or b"",
-                        n_epochs,
-                        fs_marker,
-                        output_dir,
-                        eeg_path,
-                        lookup_sidecar=False,
-                    )
-                    s1_label = str(config.get("scorer1_label") or "").strip()[:32] or "Scorer 1"
-                    s2_label = str(config.get("scorer2_label") or "").strip()[:32] or "Scorer 2"
-                    flag_ma_diffs = bool(config.get("flag_ma_diffs", False))
-                    auto_resolve_yasa = bool(config.get("auto_resolve_yasa", False)) and consensus_with_yasa
-                    irr = compute_inter_rater_metrics(s1_stages, s2_stages, s1_ma, s2_ma)
-
-                    # Initialize consensus +MA as the union of both scorers; stage conflicts default to Scorer 1 unless resolved.
-                    resume_base_ma = sorted(s1_ma | s2_ma)
-                    auto_stages: list[str] = []
-                    is_flagged: list[bool] = []
-                    flag_reasons: list[str] = []
-                    base_status: list[str] = []
-                    base_hover: list[str] = []
-                    stage_diff_list: list[bool] = []
-                    ma_diff_list: list[bool] = []
-                    yasa_resolved_list: list[bool] = []
-                    s1_ma_list: list[bool] = []
-                    s2_ma_list: list[bool] = []
-
-                    for i in range(n_epochs):
-                        s1_st = s1_stages[i]
-                        s2_st = s2_stages[i]
-                        s1_has_ma = i in s1_ma
-                        s2_has_ma = i in s2_ma
-                        st_diff = s1_st != s2_st
-                        ma_diff = s1_has_ma != s2_has_ma
-                        s1_ma_list.append(s1_has_ma)
-                        s2_ma_list.append(s2_has_ma)
-                        stage_diff_list.append(st_diff)
-                        ma_diff_list.append(ma_diff)
-
-                        y_st = raw_yasa_stages[i] if consensus_with_yasa else ""
-                        y_conf = float(confidence_pcts[i]) if consensus_with_yasa else float("nan")
-                        y_tie_break = False
-
-                        # YASA auto tie-break only settles a disagreement when confident AND matching Scorer 1 or 2.
-                        if not st_diff:
-                            init_st = s1_st
-                        elif (
-                            auto_resolve_yasa
-                            and np.isfinite(y_conf)
-                            and y_conf >= thresh
-                            and y_st in (s1_st, s2_st)
-                            and y_st != "UNS"
-                        ):
-                            init_st = y_st
-                            y_tie_break = True
-                        else:
-                            init_st = s1_st
-
-                        yasa_resolved_list.append(y_tie_break)
-                        flagged_i = (st_diff and not y_tie_break) or (flag_ma_diffs and ma_diff)
-                        reasons_c: list[str] = []
-                        if st_diff and y_tie_break:
-                            win_lbl = s1_label if init_st == s1_st else s2_label
-                            st_lbl = "YASA Tie-Break"
-                            reasons_c.append(f"YASA Tie-Break → {win_lbl} ({y_conf:.1f}%)")
-                            if flag_ma_diffs and ma_diff:
-                                reasons_c.append("+MA diff")
-                        elif st_diff:
-                            st_lbl = "Disagreement"
-                            reasons_c.append(f"{s1_label}: {s1_st} vs {s2_label}: {s2_st}")
-                            if consensus_with_yasa and np.isfinite(y_conf):
-                                if auto_resolve_yasa and y_conf < thresh:
-                                    reasons_c.append(f"YASA: {y_st} ({y_conf:.1f}% < {thresh:.0f}%)")
-                                elif auto_resolve_yasa and y_st not in (s1_st, s2_st):
-                                    reasons_c.append(f"YASA disagrees: {y_st} ({y_conf:.1f}%)")
-                                else:
-                                    reasons_c.append(f"YASA: {y_st} ({y_conf:.1f}%)")
-                            if ma_diff:
-                                reasons_c.append("+MA diff")
-                        elif flag_ma_diffs and ma_diff:
-                            st_lbl = "+MA Diff"
-                            ma_holder = s1_label if s1_has_ma else s2_label
-                            reasons_c.append(f"Stage Agreed ({s1_st}); +MA by {ma_holder}")
-                        else:
-                            st_lbl = "Agreed"
-                            reasons_c.append(f"Agreed ({s1_st})")
-                            if ma_diff:
-                                ma_holder = s1_label if s1_has_ma else s2_label
-                                reasons_c.append(f"+MA kept ({ma_holder})")
-
-                        if override_sources[i]:
-                            reasons_c.append(override_sources[i])
-                        reason_str = "; ".join(reasons_c)
-                        _, hv_html = format_epoch_overlay(
-                            idx=i,
-                            auto_stage=init_st,
-                            final_stage=init_st,
-                            is_manual_edit=False,
-                            has_ma=False,
-                            base_status=st_lbl,
-                            base_hover="",
-                            time_start=time_starts[i],
-                            time_end=time_ends[i],
-                            conf_pct=y_conf,
-                            agr_pct=float(agreement_pcts[i]) if consensus_with_yasa else float("nan"),
-                            flag_reason=reason_str,
-                            is_manual_mode=False,
-                            is_consensus_mode=True,
-                            s1_label=s1_label,
-                            s2_label=s2_label,
-                            s1_stage=s1_st,
-                            s2_stage=s2_st,
-                            s1_ma=s1_has_ma,
-                            s2_ma=s2_has_ma,
-                            has_yasa=consensus_with_yasa,
-                            yasa_stage=y_st,
-                        )
-                        auto_stages.append(init_st)
-                        is_flagged.append(flagged_i)
-                        flag_reasons.append(reason_str)
-                        base_status.append(st_lbl)
-                        base_hover.append(hv_html)
-
-                    nan_col = np.full(n_epochs, np.nan, dtype=float)
-                    base_df = pd.DataFrame({
-                        "Epoch": np.arange(n_epochs, dtype=int),
-                        "Epoch_Num": np.arange(1, n_epochs + 1, dtype=int),
-                        "Time_Start": time_starts,
-                        "Time_End": time_ends,
-                        "Position_Sample": pos_starts,
-                        "Length_Samples": epoch_len_samples,
-                        "Raw_YASA_Stage": raw_yasa_stages if consensus_with_yasa else [""] * n_epochs,
-                        "Auto_Stage": auto_stages,
-                        "Override_Source": override_sources,
-                        "Confidence_Pct": confidence_pcts if consensus_with_yasa else nan_col,
-                        "Agreement_Pct": agreement_pcts if consensus_with_yasa else nan_col.copy(),
-                        "RunnerUp_Stage": runner_ups if consensus_with_yasa else [""] * n_epochs,
-                        "Margin_Pct": margin_pcts if consensus_with_yasa else nan_col.copy(),
-                        "Prob_W": np.round(avg_proba[:, 0] * 100.0, 1) if avg_proba is not None else nan_col.copy(),
-                        "Prob_N1": np.round(avg_proba[:, 1] * 100.0, 1) if avg_proba is not None else nan_col.copy(),
-                        "Prob_N2": np.round(avg_proba[:, 2] * 100.0, 1) if avg_proba is not None else nan_col.copy(),
-                        "Prob_N3": np.round(avg_proba[:, 3] * 100.0, 1) if avg_proba is not None else nan_col.copy(),
-                        "Prob_REM": np.round(avg_proba[:, 4] * 100.0, 1) if avg_proba is not None else nan_col.copy(),
-                        "Pass_Votes": vote_summaries if consensus_with_yasa else [""] * n_epochs,
-                        "Scorer1_Stage": s1_stages,
-                        "Scorer2_Stage": s2_stages,
-                        "Scorer1_MA": s1_ma_list,
-                        "Scorer2_MA": s2_ma_list,
-                        "Stage_Diff": stage_diff_list,
-                        "MA_Diff": ma_diff_list,
-                        "YASA_Resolved": yasa_resolved_list,
-                        "Is_Flagged": is_flagged,
-                        "Flag_Reason": flag_reasons,
-                        "Base_Status": base_status,
-                        "Base_Hover": base_hover,
-                    })
-                    consensus_meta = {
-                        "scorer1_label": s1_label,
-                        "scorer2_label": s2_label,
-                        "scorer1_file": s1_meta,
-                        "scorer2_file": s2_meta,
-                        "flag_ma_diffs": flag_ma_diffs,
-                        "has_yasa": consensus_with_yasa,
-                        "auto_resolve_yasa": auto_resolve_yasa,
-                        "n_yasa_resolved": sum(1 for yr in yasa_resolved_list if yr),
-                        "irr": irr,
-                        "stage_diff_indices": [i for i, d in enumerate(stage_diff_list) if d],
-                        "ma_diff_indices": [i for i, d in enumerate(ma_diff_list) if d],
-                        "yasa_resolved_indices": [i for i, r in enumerate(yasa_resolved_list) if r],
-                    }
-                    init_active = next((i for i, f in enumerate(is_flagged) if f), 0)
-                    init_selected = [init_active]
                 elif is_manual_run:
-                    if is_resume_run:
-                        imp_stages, imp_ma, resume_meta, _, _ = parse_scoring_upload(
-                            str(resume_filename), resume_bytes or b"", n_epochs, fs_marker, output_dir, eeg_path
-                        )
-                        auto_stages = list(imp_stages)
-                        resume_base_ma = sorted(imp_ma)
-                        resume_init_edits = {}
-                    else:
-                        auto_stages = ["W" if override_sources[i] else "UNS" for i in range(n_epochs)]
-
-                    is_flagged = [False] * n_epochs
-                    flag_reasons = []
-                    base_status = []
-                    base_hover = []
-                    for i in range(n_epochs):
-                        ov_src = override_sources[i]
-                        if is_resume_run:
-                            if auto_stages[i] != "UNS":
-                                st_lbl = "Imported"
-                                reason_str = f"Imported ({ov_src})" if ov_src else "Imported"
-                            else:
-                                st_lbl = "Unscored"
-                                reason_str = f"Unscored ({ov_src})" if ov_src else "Unscored"
-                        else:
-                            is_forced = bool(ov_src)
-                            st_lbl = "Wake Override" if is_forced else "Unscored"
-                            reason_str = f"Forced Wake ({ov_src})" if is_forced else "Unscored"
-                        flag_reasons.append(reason_str)
-                        base_status.append(st_lbl)
-                        base_hover.append(
-                            f"<b>Ep #{i + 1}</b> ({time_starts[i]}–{time_ends[i]})<br>"
-                            f"Stage: <b>{auto_stages[i]}</b> ({html_lib.escape(str(st_lbl))})<br>"
-                            f"Note: {html_lib.escape(str(reason_str))}"
-                        )
-
-                    nan_col = np.full(n_epochs, np.nan, dtype=float)
-                    base_df = pd.DataFrame({
-                        "Epoch": np.arange(n_epochs, dtype=int),
-                        "Epoch_Num": np.arange(1, n_epochs + 1, dtype=int),
-                        "Time_Start": time_starts,
-                        "Time_End": time_ends,
-                        "Position_Sample": pos_starts,
-                        "Length_Samples": epoch_len_samples,
-                        "Raw_YASA_Stage": auto_stages,
-                        "Auto_Stage": auto_stages,
-                        "Override_Source": override_sources,
-                        "Confidence_Pct": nan_col,
-                        "Agreement_Pct": nan_col.copy(),
-                        "RunnerUp_Stage": [""] * n_epochs,
-                        "Margin_Pct": nan_col.copy(),
-                        "Prob_W": nan_col.copy(),
-                        "Prob_N1": nan_col.copy(),
-                        "Prob_N2": nan_col.copy(),
-                        "Prob_N3": nan_col.copy(),
-                        "Prob_REM": nan_col.copy(),
-                        "Pass_Votes": [""] * n_epochs,
-                        "Is_Flagged": is_flagged,
-                        "Flag_Reason": flag_reasons,
-                        "Base_Status": base_status,
-                        "Base_Hover": base_hover,
-                    })
-
-                    init_active = next((i for i, st in enumerate(auto_stages) if st == "UNS"), 0)
-                    init_selected = [init_active]
+                    (
+                        base_df,
+                        resume_meta,
+                        resume_base_ma,
+                        resume_init_edits,
+                        is_flagged,
+                        init_active,
+                        init_selected,
+                    ) = build_manual_base_df(
+                        is_resume_run=is_resume_run,
+                        resume_filename=resume_filename,
+                        resume_bytes=resume_bytes,
+                        n_epochs=n_epochs,
+                        fs_marker=fs_marker,
+                        output_dir=output_dir,
+                        eeg_path=eeg_path,
+                        time_starts=time_starts,
+                        time_ends=time_ends,
+                        pos_starts=pos_starts,
+                        epoch_len_samples=epoch_len_samples,
+                        override_sources=override_sources,
+                        meas_date=eff_meas_date,
+                    )
                 else:
-                    auto_stages = ["W" if override_sources[ep] else raw_yasa_stages[ep] for ep in range(n_epochs)]
-                    flag_reasons = []
-                    is_flagged = []
-                    base_status = []
-                    base_hover = []
-
-                    for i in range(n_epochs):
-                        ov_src = override_sources[i]
-                        is_forced = bool(ov_src)
-                        conf_i = confidence_pcts[i]
-                        agr_i = agreement_pcts[i]
-                        auto_i = auto_stages[i]
-                        run_i = runner_ups[i]
-                        mar_i = margin_pcts[i]
-                        low_conf = conf_i < thresh
-                        reasons: list[str] = []
-
-                        if is_forced:
-                            reasons.append(f"Forced Wake ({ov_src})")
-                        else:
-                            if agr_i < 80.0:
-                                reasons.append(f"Low Agreement ({agr_i:.0f}%)")
-                            prev_st = auto_stages[i - 1] if i > 0 else auto_i
-                            next_st = auto_stages[i + 1] if i < n_epochs - 1 else auto_i
-                            if prev_st != auto_i or next_st != auto_i:
-                                reasons.append(f"Transition ({prev_st}→{auto_i}→{next_st})")
-                            if mar_i < 15.0:
-                                reasons.append(f"Narrow Margin ({auto_i} vs {run_i}: Δ{mar_i:.1f}%)")
-                            if (auto_i == "N1" or run_i == "N1") and low_conf:
-                                reasons.append("N1 Uncertainty")
-                            if low_conf and not reasons:
-                                reasons.append(f"Low Prob ({conf_i:.1f}%)")
-
-                        flagged = low_conf and not (excl_wake and is_forced)
-                        reason_str = "; ".join(reasons) if reasons else "High Confidence"
-                        st_lbl = "Wake Override" if is_forced else ("Flagged" if flagged else "Auto")
-                        is_flagged.append(flagged)
-                        flag_reasons.append(reason_str)
-                        base_status.append(st_lbl)
-                        agr_hover = f" | Agree: {agr_i:.0f}%" if len(active_eegs) > 1 else ""
-                        base_hover.append(
-                            f"<b>Ep #{i + 1}</b> ({time_starts[i]}–{time_ends[i]})<br>"
-                            f"Stage: <b>{auto_i}</b> ({html_lib.escape(str(st_lbl))})<br>"
-                            f"Confidence: <b>{conf_i:.1f}%</b>{agr_hover}<br>"
-                            f"Note: {html_lib.escape(str(reason_str))}"
-                        )
-
                     assert avg_proba is not None
-                    base_df = pd.DataFrame({
-                        "Epoch": np.arange(n_epochs, dtype=int),
-                        "Epoch_Num": np.arange(1, n_epochs + 1, dtype=int),
-                        "Time_Start": time_starts,
-                        "Time_End": time_ends,
-                        "Position_Sample": pos_starts,
-                        "Length_Samples": epoch_len_samples,
-                        "Raw_YASA_Stage": raw_yasa_stages,
-                        "Auto_Stage": auto_stages,
-                        "Override_Source": override_sources,
-                        "Confidence_Pct": confidence_pcts,
-                        "Agreement_Pct": agreement_pcts,
-                        "RunnerUp_Stage": runner_ups,
-                        "Margin_Pct": margin_pcts,
-                        "Prob_W": np.round(avg_proba[:, 0] * 100.0, 1),
-                        "Prob_N1": np.round(avg_proba[:, 1] * 100.0, 1),
-                        "Prob_N2": np.round(avg_proba[:, 2] * 100.0, 1),
-                        "Prob_N3": np.round(avg_proba[:, 3] * 100.0, 1),
-                        "Prob_REM": np.round(avg_proba[:, 4] * 100.0, 1),
-                        "Pass_Votes": vote_summaries,
-                        "Is_Flagged": is_flagged,
-                        "Flag_Reason": flag_reasons,
-                        "Base_Status": base_status,
-                        "Base_Hover": base_hover,
-                    })
-
+                    base_df, auto_stages, is_flagged = build_auto_base_df(
+                        n_epochs=n_epochs,
+                        time_starts=time_starts,
+                        time_ends=time_ends,
+                        pos_starts=pos_starts,
+                        epoch_len_samples=epoch_len_samples,
+                        override_sources=override_sources,
+                        raw_yasa_stages=raw_yasa_stages,
+                        confidence_pcts=confidence_pcts,
+                        agreement_pcts=agreement_pcts,
+                        runner_ups=runner_ups,
+                        margin_pcts=margin_pcts,
+                        vote_summaries=vote_summaries,
+                        avg_proba=avg_proba,
+                        active_eegs=active_eegs,
+                        thresh=thresh,
+                        excl_wake=excl_wake,
+                    )
                     if is_resume_run:
-                        imp_stages, imp_ma, resume_meta, sidecar, is_direct_json = parse_scoring_upload(
-                            str(resume_filename), resume_bytes or b"", n_epochs, fs_marker, output_dir, eeg_path
+                        (
+                            resume_meta,
+                            resume_base_ma,
+                            resume_init_edits,
+                            init_active,
+                            init_selected,
+                        ) = reconcile_auto_resume_edits(
+                            resume_filename=resume_filename,
+                            resume_bytes=resume_bytes,
+                            n_epochs=n_epochs,
+                            fs_marker=fs_marker,
+                            output_dir=output_dir,
+                            eeg_path=eeg_path,
+                            auto_stages=auto_stages,
+                            is_flagged=is_flagged,
+                            active_eegs=active_eegs,
+                            eog_ch=eog_ch,
+                            emg_ch=emg_ch,
+                            ref_chs=ref_chs,
+                            meas_date=eff_meas_date,
                         )
-                        warn_parts = [str(resume_meta["warning"])] if resume_meta.get("warning") else []
-                        if is_direct_json and sidecar is not None:
-                            if sidecar.get("scoring_mode") == "manual" and sidecar.get("final_stages") is not None:
-                                resume_init_edits = {
-                                    i: str(s) for i, s in enumerate(sidecar["final_stages"]) if s != "UNS"  # type: ignore[arg-type]
-                                }
-                                resume_init_edits.update(dict(sidecar["manual_edits"]))  # type: ignore[arg-type]
-                            else:
-                                resume_init_edits = dict(sidecar["manual_edits"])  # type: ignore[arg-type]
-                            resume_base_ma = sorted(imp_ma)
-                        else:
-                            if sidecar is not None:
-                                if sidecar.get("scoring_mode") == "manual" and sidecar.get("final_stages") is not None:
-                                    resume_init_edits = {
-                                        i: str(s) for i, s in enumerate(sidecar["final_stages"]) if s != "UNS"  # type: ignore[arg-type]
-                                    }
-                                    resume_init_edits.update(dict(sidecar["manual_edits"]))  # type: ignore[arg-type]
-                                else:
-                                    resume_init_edits = dict(sidecar["manual_edits"])  # type: ignore[arg-type]
-                                for i, imp_st in enumerate(imp_stages):
-                                    if imp_st == "UNS":
-                                        continue
-                                    if i in resume_init_edits and imp_st != resume_init_edits[i]:
-                                        resume_init_edits[i] = imp_st
-                                    elif i not in resume_init_edits and imp_st != auto_stages[i]:
-                                        resume_init_edits[i] = imp_st
-                                resume_base_ma = sorted(imp_ma)
-                            else:
-                                resume_init_edits = {
-                                    i: imp_st
-                                    for i, imp_st in enumerate(imp_stages)
-                                    if imp_st != "UNS" and imp_st != auto_stages[i]
-                                }
-                                resume_base_ma = sorted(imp_ma)
-                                txt_clause = (
-                                    ", and .txt unscored 0 rows are treated as W"
-                                    if resume_meta.get("format") == ".txt"
-                                    else ""
-                                )
-                                warn_parts.append(
-                                    "No .onera.json sidecar found: only stages differing from YASA were marked edited "
-                                    f"(previously confirmed same-stage flagged epochs remain flagged{txt_clause})"
-                                )
-
-                        if sidecar is not None and sidecar.get("scoring_mode", "auto") != "manual":
-                            saved_cfg = dict(sidecar.get("yasa_config") or {})  # type: ignore[arg-type]
-                            cfg_diffs: list[str] = []
-                            if sorted(saved_cfg.get("active_eegs") or []) != sorted(active_eegs):
-                                cfg_diffs.append("EEG")
-                            if saved_cfg.get("eog") != eog_ch:
-                                cfg_diffs.append("EOG")
-                            if saved_cfg.get("emg") != emg_ch:
-                                cfg_diffs.append("EMG")
-                            if sorted(saved_cfg.get("refs") or []) != sorted(ref_chs):
-                                cfg_diffs.append("Refs")
-                            if cfg_diffs:
-                                warn_parts.append(
-                                    f"YASA channels/refs differ from saved session ({', '.join(cfg_diffs)})"
-                                )
-
-                        resume_meta["n_overrides"] = len(resume_init_edits or {})
-                        resume_meta["warning"] = "; ".join(warn_parts)
-                        init_active_found = next(
-                            (i for i, f in enumerate(is_flagged) if f and i not in (resume_init_edits or {})),
-                            None,
-                        )
-                        if init_active_found is None:
-                            init_active = next((i for i, f in enumerate(is_flagged) if f), 0)
-                        else:
-                            init_active = init_active_found
-                        init_selected = [init_active]
                     else:
                         init_active = next((i for i, f in enumerate(is_flagged) if f), 0)
                         init_selected = [init_active]
@@ -1364,6 +909,7 @@ class SessionManager:
                     )
                     disp_fin_cache[dck] = bool(np.isfinite(wave_uv[di]).all())
 
+                # Isolate edit/MA/undo state per (recording_id, scoring_mode) so switching modes stays clean.
                 session_key = f"{recording_id}__{scoring_mode}"
                 if is_consensus_run:
                     self.undo_history.pop(session_key, None)
@@ -1384,6 +930,12 @@ class SessionManager:
                         self.ma_flags[session_key] = set(int(i) for i in resume_base_ma)
                     else:
                         self.ma_flags.pop(session_key, None)
+                else:
+                    # Fresh Manual or Auto run must not inherit prior edits/+MA/undo from the same recording.
+                    self.undo_history.pop(session_key, None)
+                    self.manual_edits.pop(session_key, None)
+                    self.ma_reviewed.pop(session_key, None)
+                    self.ma_flags.pop(session_key, None)
 
                 self.scored_bundle = {
                     "session_key": session_key,
@@ -1417,7 +969,7 @@ class SessionManager:
                     "committed_recording_id": recording_id,
                     "committed_recording_label": recording_label or committed_stem,
                     "committed_fs": float(fs_marker),
-                    "committed_vmrk": df_vmrk.copy(),
+                    "committed_vmrk": df_vmrk_eff.copy(),
                     "committed_meas_date": meas_date,
                     "committed_stem": committed_stem,
                     "committed_data_file": committed_data_file,
@@ -1431,6 +983,7 @@ class SessionManager:
             self._update_job(job_id, status="error", error=str(exc), subtitle=f"Error: {exc}")
 
     def _active_context_locked(self) -> tuple[dict[str, object], str, dict[int, str], set[int]]:
+        """Return ``(bundle, session_key, edits, ma_flags)`` or raise ``ValueError`` (requires ``_lock``)."""
         bundle = self.scored_bundle
         if bundle is None or bundle["base_epochs_df"].empty:  # type: ignore[union-attr]
             raise ValueError("No active scoring session.")
@@ -1440,6 +993,7 @@ class SessionManager:
         return bundle, sk, edits, mas
 
     def _get_base_df_cols_locked(self, bundle: dict[str, object]) -> dict[str, list[object]]:
+        """Lazily cache list views of ``base_epochs_df`` columns keyed by ``id(base_df)`` (requires ``_lock``)."""
         base_df: pd.DataFrame = bundle["base_epochs_df"]  # type: ignore[assignment]
         cached = bundle.get("_base_cols_cache")
         if isinstance(cached, dict) and cached.get("_df_id") == id(base_df):
@@ -1482,6 +1036,7 @@ class SessionManager:
         edits: dict[int, str],
         ma_rev: set[int] | None = None,
     ) -> dict[str, object] | None:
+        """Count resolved vs unresolved stage and ``+MA`` conflicts over ``flagged_indices`` (requires ``_lock``)."""
         if bundle.get("scoring_mode") != "consensus":
             return None
         cols = self._get_base_df_cols_locked(bundle)
@@ -1497,6 +1052,7 @@ class SessionManager:
         n_unresolved_stage = 0
         for idx in flagged:
             st_unres = bool(stage_diffs[idx]) and not bool(yasa_resolved[idx]) and (idx not in edits)
+            # Manual stage edit settles both stage and +MA review; +MA toggle alone sets ma_rev only.
             ma_unres = bool(flag_ma_diffs and ma_diffs[idx]) and (idx not in rev_set) and (idx not in edits)
             if st_unres or ma_unres:
                 unresolved_indices.append(idx)
@@ -1514,6 +1070,7 @@ class SessionManager:
         }
 
     def get_serialized_session(self) -> dict[str, object]:
+        """Serialize active scoring session for the frontend (``total_sec`` [s], rates [Hz], 0-based epochs, 1-based events)."""
         with self._lock:
             bundle, sk, edits, mas = self._active_context_locked()
             scored_df = build_scored_epochs_df(bundle, edits, mas)
@@ -1527,24 +1084,16 @@ class SessionManager:
             display_types = list(bundle["display_types"])  # type: ignore[arg-type]
             ch_ylims = list(bundle["ch_ylims"])  # type: ignore[arg-type]
 
-            channel_meta: dict[str, dict[str, object]] = {}
-            for cname, ctype, cyl in zip(display_chs, display_types, ch_ylims):
-                ct = str(ctype).lower()
-                yl = float(cyl)
-                enc = max(yl, 300.0) if ct in ("eeg", "eog") else max(yl, 1e-12)
-                channel_meta[cname] = {
-                    "name": cname,
-                    "type": ct,
-                    "unit": "(µV)" if ct in ("eeg", "eog", "emg", "ecg") else "(raw)",
-                    "color": WAVE_PALETTE.get(ct, "#5c6b7a"),
-                    "ylim": yl,
-                    "encodeMax": float(enc),
-                }
+            channel_meta: dict[str, dict[str, object]] = {
+                cname: build_channel_meta_entry(cname, str(ctype), float(cyl))
+                for cname, ctype, cyl in zip(display_chs, display_types, ch_ylims)
+            }
 
             wake_ov_df: pd.DataFrame = bundle["wake_override_intervals_df"]  # type: ignore[assignment]
             wake_overrides: list[list[float]] = []
             if not wake_ov_df.empty:
                 for _, wr in wake_ov_df.iterrows():
+                    # Convert seconds to the frontend hypnogram's 1-based continuous epoch X-axis.
                     wx0 = (float(wr["t0_sec"]) / 30.0) + 1.0
                     wx1 = (float(wr["t1_sec"]) / 30.0) + 1.0
                     if wx1 > wx0:
@@ -1690,6 +1239,7 @@ class SessionManager:
         mas: set[int],
         indices: list[int],
     ) -> dict[str, object]:
+        """Build incremental patch dicts for 0-based ``indices`` plus updated session counts (requires ``_lock``)."""
         base_df: pd.DataFrame = bundle["base_epochs_df"]  # type: ignore[assignment]
         n_ep = len(base_df)
         scoring_mode = str(bundle.get("scoring_mode", "auto"))
@@ -1780,6 +1330,7 @@ class SessionManager:
         }
 
     def apply_stage_edit(self, epochs: list[int], stage: str) -> dict[str, object]:
+        """Validate ``stage``, record ``"stage"`` undo snapshot, update 0-based ``epochs``, and return patches."""
         canon = normalize_stage(stage)
         if canon not in ("W", "N1", "N2", "N3", "S4", "REM", "ART"):
             raise ValueError(f"Unsupported stage: {stage}")
@@ -1798,6 +1349,7 @@ class SessionManager:
             return self._build_patch_rows_locked(bundle, cur_edits, mas, targets)
 
     def accept_consensus_scorer(self, epochs: list[int], scorer_num: int) -> dict[str, object]:
+        """Consensus-only: adopt Scorer 1 or 2 stage (and ``+MA`` if ``flag_ma_diffs``), mark reviewed, return patches."""
         if scorer_num not in (1, 2):
             raise ValueError(f"Scorer must be 1 or 2, got: {scorer_num}")
         with self._lock:
@@ -1841,6 +1393,7 @@ class SessionManager:
             return self._build_patch_rows_locked(bundle, cur_edits, cur_ma, targets)
 
     def toggle_ma(self, epochs: list[int]) -> dict[str, object]:
+        """Clear ``+MA`` if all target 0-based epochs have it else set all; snapshot undo and return patches."""
         with self._lock:
             bundle, sk, edits, _ = self._active_context_locked()
             n_ep = len(bundle["base_epochs_df"])  # type: ignore[arg-type]
@@ -1872,6 +1425,7 @@ class SessionManager:
             return res
 
     def undo_last_edit(self) -> dict[str, object]:
+        """Pop most recent undo snapshot (``consensus``/``ma_cons``/``ma``/``stage``) and return patches + ``restored_epochs``."""
         with self._lock:
             bundle, sk, _, _ = self._active_context_locked()
             stack = self.undo_history.get(sk)
@@ -1945,6 +1499,7 @@ class SessionManager:
             return res
 
     def clear_all_edits(self) -> dict[str, object]:
+        """Clear edits, undo history, and review flags, restoring baseline ``+MA`` only for consensus/resumed manual."""
         with self._lock:
             bundle, sk, _, _ = self._active_context_locked()
             scoring_mode = str(bundle.get("scoring_mode", "auto"))
@@ -1954,6 +1509,7 @@ class SessionManager:
             self.undo_history.pop(sk, None)
             self.manual_edits.pop(sk, None)
             self.ma_reviewed.pop(sk, None)
+            # Restore baseline +MA only when imported from external scorer/resumed manual files.
             if (scoring_mode == "consensus" or (is_manual_mode and is_res)) and base_ma:
                 self.ma_flags[sk] = set(int(i) for i in base_ma)
             else:
@@ -1966,6 +1522,7 @@ class SessionManager:
     def _get_wave_grid(
         self, ep_samps: int
     ) -> tuple[bool, np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        """Compute and cache interpolation grids (``ep_samps > MAX_SMOOTH_PTS_PER_EP``) and EMG min/max bin edges."""
         with self._lock:
             cached = self._wave_grid_cache.get(ep_samps)
             if cached is not None:
@@ -1977,6 +1534,7 @@ class SessionManager:
         if need_resample:
             x_new = np.linspace(0.0, float(ep_samps), SMOOTH_RESAMPLE_PTS + 1, dtype=np.float64)
             rs_idx0 = np.floor(x_new).astype(np.intp)
+            # Clamp rs_idx1 so x_new[-1] == ep_samps does not read past the (ep_samps + 1)-length segment.
             rs_idx1 = np.minimum(rs_idx0 + 1, ep_samps)
             rs_frac = (x_new - rs_idx0).astype(np.float32)
         emg_edges = (
@@ -1996,7 +1554,7 @@ class SessionManager:
         start_ep: int | None = None,
         end_ep: int | None = None,
     ) -> bytes:
-        """Encode arbitrary or contiguous epoch indices into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        """Encode 0-based ``epoch_indices`` (capped at 32) into ``[uint32 hdr_len][4B JSON][4B Int16 blocks]``."""
         ch_list = [str(c) for c in channels if str(c)]
         if not ch_list:
             raise ValueError("No channels requested.")
@@ -2030,15 +1588,14 @@ class SessionManager:
                         w1, y1 = disp_cache[ck]
                         if ck not in disp_finite:
                             disp_finite[ck] = bool(np.isfinite(w1).all())
-                        enc = max(float(y1), 300.0) if ctype in ("eeg", "eog") else max(float(y1), 1e-12)
-                        resolved_chs[ch_name] = {
-                            "name": ch_name,
-                            "type": ctype,
-                            "ylim": float(y1),
-                            "encodeMax": float(enc),
-                            "wave": w1,
-                            "all_finite": bool(disp_finite[ck]),
-                        }
+                        resolved_chs[ch_name] = build_channel_meta_entry(
+                            ch_name,
+                            ctype,
+                            float(y1),
+                            include_display_fields=False,
+                            wave=w1,
+                            all_finite=bool(disp_finite[ck]),
+                        )
                         continue
                 missing_chs.append(ch_name)
 
@@ -2050,96 +1607,14 @@ class SessionManager:
         dedup_eps = list(dict.fromkeys(int(ep) for ep in epoch_indices if 0 <= int(ep) < n_ep))
         if not dedup_eps:
             raise ValueError("Empty or invalid epoch range.")
+        # Cap per-request batches at 32 epochs to bound server RAM and HTTP payload size.
         if len(dedup_eps) > 32:
             dedup_eps = dedup_eps[:32]
-        n_batch = len(dedup_eps)
-
-        ch_meta_list: list[dict[str, object]] = []
-        ch_bytes_list: list[bytes] = []
-        byte_offset = 0
 
         need_resample, rs_idx0, rs_idx1, rs_frac, emg_edges = self._get_wave_grid(ep_samps)
-        ds_buf = np.empty(EMG_BINS_PER_EP * 2, dtype=np.float32) if emg_edges is not None else None
-
-        for ch_name in ch_list:
-            loaded = resolved_chs.get(ch_name)
-            if loaded is None:
-                continue
-            w1d: np.ndarray = loaded["wave"]  # type: ignore[assignment]
-            ylim = float(loaded["ylim"])  # type: ignore[arg-type]
-            ctype = str(loaded["type"])
-            encode_max = float(loaded["encodeMax"])  # type: ignore[arg-type]
-            all_finite = bool(loaded.get("all_finite", False))
-            w_len = int(w1d.shape[0])
-            scale_q = np.float32(32767.0 / max(1e-12, encode_max))
-
-            # Pack EMG as interleaved [min, max] bins to preserve high-frequency tone; smooth leads include +1 overlap sample for seamless tile joins.
-            is_emg_minmax = ctype == "emg" and emg_edges is not None
-            if is_emg_minmax:
-                assert emg_edges is not None and ds_buf is not None
-                pts_per_ep = EMG_BINS_PER_EP * 2
-                out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
-                for bi, ep in enumerate(dedup_eps):
-                    s0 = ep * ep_samps
-                    s1 = s0 + ep_samps
-                    if w_len == 0 or s0 >= w_len:
-                        seg = np.zeros(ep_samps, dtype=np.float32)
-                    elif s1 <= w_len:
-                        seg = w1d[s0:s1]
-                    else:
-                        seg = np.zeros(ep_samps, dtype=np.float32)
-                        avail = max(0, w_len - s0)
-                        seg[:avail] = w1d[s0 : s0 + avail]
-                    if not all_finite and not np.all(np.isfinite(seg)):
-                        seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
-                    ds_buf[0::2] = np.minimum.reduceat(seg, emg_edges[:-1])
-                    ds_buf[1::2] = np.maximum.reduceat(seg, emg_edges[:-1])
-                    out_q[bi] = np.clip(np.rint(ds_buf * scale_q), -32767.0, 32767.0).astype("<i2")
-            else:
-                pts_per_ep = (SMOOTH_RESAMPLE_PTS + 1) if need_resample else (ep_samps + 1)
-                out_q = np.empty((n_batch, pts_per_ep), dtype="<i2")
-                need_len = ep_samps + 1
-                for bi, ep in enumerate(dedup_eps):
-                    s0 = ep * ep_samps
-                    s1 = s0 + need_len
-                    if w_len == 0 or s0 >= w_len:
-                        seg = np.zeros(need_len, dtype=np.float32)
-                    elif s1 <= w_len:
-                        seg = w1d[s0:s1]
-                    else:
-                        seg = np.zeros(need_len, dtype=np.float32)
-                        avail = max(0, w_len - s0)
-                        seg[:avail] = w1d[s0 : s0 + avail]
-                        if avail > 0 and avail < need_len:
-                            seg[avail:] = seg[avail - 1]
-                    if not all_finite and not np.all(np.isfinite(seg)):
-                        seg = np.nan_to_num(seg, nan=0.0, posinf=0.0, neginf=0.0)
-                    if need_resample:
-                        assert rs_idx0 is not None and rs_idx1 is not None and rs_frac is not None
-                        v0 = seg[rs_idx0]
-                        vals = v0 + (seg[rs_idx1] - v0) * rs_frac
-                    else:
-                        vals = seg
-                    out_q[bi] = np.clip(np.rint(vals * scale_q), -32767.0, 32767.0).astype("<i2")
-
-            raw_bytes = out_q.tobytes()
-            ch_meta_list.append({
-                "name": ch_name,
-                "type": ctype,
-                "ylim": ylim,
-                "encodeMax": encode_max,
-                "isMinMax": is_emg_minmax,
-                "ptsPerEp": pts_per_ep,
-                "byteOffset": byte_offset,
-            })
-            ch_bytes_list.append(raw_bytes)
-            byte_offset += len(raw_bytes)
-            # Keep every channel block 4-byte aligned for clean Int16Array views
-            rem = len(raw_bytes) % 4
-            if rem != 0:
-                pad_n = 4 - rem
-                ch_bytes_list.append(b"\x00" * pad_n)
-                byte_offset += pad_n
+        ch_meta_list, ch_bytes_list = encode_channel_waveforms_int16(
+            ch_list, resolved_chs, dedup_eps, ep_samps, need_resample, rs_idx0, rs_idx1, rs_frac, emg_edges
+        )
 
         hdr_start = dedup_eps[0] if start_ep is None else start_ep
         hdr_end = (dedup_eps[-1] + 1) if end_ep is None else end_ep
@@ -2152,6 +1627,7 @@ class SessionManager:
             },
             separators=(",", ":"),
         ).encode("utf-8")
+        # Pad JSON header with trailing spaces (valid JSON) so Int16 blocks start on a 4-byte boundary.
         pad_hdr = (-len(header_json)) % 4
         if pad_hdr:
             header_json += b" " * pad_hdr
@@ -2159,7 +1635,7 @@ class SessionManager:
         return struct.pack("<I", len(header_json)) + header_json + b"".join(ch_bytes_list)
 
     def build_waveforms_binary(self, start_ep: int, end_ep: int, channels: list[str]) -> bytes:
-        """Encode contiguous [start_ep, end_ep) waveforms into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        """Encode contiguous 0-based ``[start_ep, end_ep)`` (capped at 32 epochs) into binary Int16 packet."""
         with self._lock:
             bundle = self.scored_bundle
             if bundle is None or bundle["base_epochs_df"].empty:  # type: ignore[union-attr]
@@ -2177,12 +1653,13 @@ class SessionManager:
         )
 
     def build_waveforms_binary_epochs(self, epochs: list[int], channels: list[str]) -> bytes:
-        """Encode an arbitrary list of epoch indices into [uint32 hdr_len][padded JSON][4B-aligned Int16 blocks]."""
+        """Encode deduplicated 0-based ``epochs`` (capped at 32) into binary Int16 packet."""
         return self._build_waveforms_binary_for_epochs(epochs, channels)
 
     def _prepare_export(
         self, req: dict[str, object]
     ) -> tuple[str, int, int, str, Path, Path, str, dict[str, object], pd.DataFrame, dict[int, str], set[int], dict[str, object] | None]:
+        """Snapshot active session/dataframe under ``_lock``, resolve filename/dir, and build export content (12-tuple)."""
         with self._lock:
             bundle, sk, edits, mas = self._active_context_locked()
             scored_df = build_scored_epochs_df(bundle, edits, mas)
@@ -2222,6 +1699,7 @@ class SessionManager:
         )
 
     def preview_export(self, req: dict[str, object]) -> dict[str, object]:
+        """Return export stats, unresolved conflict counts, and truncated text preview without disk writes."""
         _, n_rows, n_unscored, preview_str, _, target_path, fname, bundle, _, _, _, cons_counts = self._prepare_export(req)
         fmt_key = normalize_export_fmt_key(str(req.get("fmt_key") or req.get("format") or "markers"))
         cmeta = dict(bundle.get("consensus_meta") or {})  # type: ignore[arg-type]
@@ -2238,6 +1716,7 @@ class SessionManager:
         }
 
     def save_export(self, req: dict[str, object]) -> dict[str, object]:
+        """Write export file (LF), persist ``output_dir`` pref, best-effort save sidecar, and refresh discovered scorings."""
         (
             export_text,
             n_rows,
@@ -2253,10 +1732,12 @@ class SessionManager:
             cons_counts,
         ) = self._prepare_export(req)
         target_dir.mkdir(parents=True, exist_ok=True)
+        # Force newline="" so Windows text mode never converts LF exports into CRLF.
         with open(target_path, "w", encoding="utf-8", newline="") as fh:
             fh.write(export_text)
         set_prefs("scorer", {"output_dir": str(target_dir)})
 
+        # Best-effort sidecar write: never fail an already-written primary export on sidecar I/O errors.
         sidecar_path_str = ""
         try:
             sidecar_payload = build_sidecar_payload(
@@ -2276,6 +1757,7 @@ class SessionManager:
 
         saved_scorings: list[dict[str, object]] | None = None
         with self._lock:
+            self.output_dir = str(target_dir)
             sel_rec = dict(self.selected_recording) if self.selected_recording else None
         if sel_rec is not None:
             saved_scorings = self._refresh_discovered_scorings(sel_rec)
@@ -2300,11 +1782,15 @@ class SessionManager:
         return resp
 
     def download_export(self, req: dict[str, object]) -> tuple[bytes, str]:
+        """Return ``(utf8_bytes, resolved_filename)`` for browser export download."""
         export_text, _, _, _, _, _, fname, _, _, _, _, _ = self._prepare_export(req)
         return export_text.encode("utf-8"), fname
 
     def export_hypnogram_image(self, req: dict[str, object]) -> tuple[bytes, str, str]:
-        """Render the current finalized full-night hypnogram to PNG or SVG."""
+        """Render the finalized full-night hypnogram (30 s epochs) and return ``(bytes, media_type, filename)``.
+
+        SVG output is honored only when ``style == "apa"`` (theme mode always emits PNG).
+        """
         with self._lock:
             bundle, _, edits, mas = self._active_context_locked()
             scored_df = build_scored_epochs_df(bundle, edits, mas)

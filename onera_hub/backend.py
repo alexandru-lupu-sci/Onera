@@ -1,4 +1,4 @@
-"""FastAPI application routes for the unified Onera Hub."""
+"""FastAPI application routes and live SSE state streaming for the unified Onera Hub."""
 
 from __future__ import annotations
 
@@ -6,14 +6,20 @@ import asyncio
 import json
 import queue
 import webbrowser
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
+
+from onera_common.server import (
+    LifecycleManager,
+    NoCacheStaticFiles,
+    favicon_response,
+    mount_shared_static,
+    no_cache_index_response,
+)
 
 from .manager import HubManager, ICON_PATH, REPO_ROOT, VALID_THEMES
 from .shortcuts import create_desktop_shortcut
@@ -21,152 +27,68 @@ from .shortcuts import create_desktop_shortcut
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-class LifecycleManager:
-    """Track connected clients in browser fallback mode for clean auto-exit."""
-
-    def __init__(self) -> None:
-        self.auto_exit_enabled: bool = False
-        self.active_clients: int = 0
-        self.ever_connected: bool = False
-        self.grace_seconds: float = 5.0
-        self.is_shutting_down: bool = False
-        self._shutdown_callback: Callable[[], None] | None = None
-        self._shutdown_task: asyncio.Task[None] | None = None
-        self._shutdown_triggered: bool = False
-
-    def configure(
-        self,
-        shutdown_callback: Callable[[], None] | None,
-        grace_seconds: float = 5.0,
-        enabled: bool = True,
-    ) -> None:
-        self._shutdown_callback = shutdown_callback
-        self.grace_seconds = float(grace_seconds)
-        self.auto_exit_enabled = bool(enabled)
-        self.is_shutting_down = False
-        self._shutdown_triggered = False
-
-    def mark_shutting_down(self) -> None:
-        self.is_shutting_down = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            try:
-                self._shutdown_task.cancel()
-            except Exception:
-                pass
-        self._shutdown_task = None
-
-    def on_connect(self) -> None:
-        self.active_clients += 1
-        self.ever_connected = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            self._shutdown_task.cancel()
-        self._shutdown_task = None
-
-    def on_disconnect(self) -> None:
-        self.active_clients = max(0, self.active_clients - 1)
-        if (
-            self.auto_exit_enabled
-            and self.ever_connected
-            and self.active_clients == 0
-            and not self._shutdown_triggered
-            and not self.is_shutting_down
-        ):
-            if self._shutdown_task is not None and not self._shutdown_task.done():
-                self._shutdown_task.cancel()
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
-
-    async def _grace_shutdown_loop(self) -> None:
-        try:
-            await asyncio.sleep(self.grace_seconds)
-            if (
-                self.active_clients == 0
-                and self.auto_exit_enabled
-                and not self._shutdown_triggered
-                and not self.is_shutting_down
-            ):
-                self._shutdown_triggered = True
-                self.is_shutting_down = True
-                if self._shutdown_callback is not None:
-                    self._shutdown_callback()
-        except asyncio.CancelledError:
-            return
-
-
 class LaunchRequest(BaseModel):
+    """Request payload for ``POST /api/apps/{app_id}/launch`` (``mode``: ``"app"`` or ``"browser"``)."""
+
     mode: str = "app"
 
 
 class ThemeRequest(BaseModel):
+    """Request payload for ``POST /api/theme`` (``theme``: ``"light"``, ``"night"``, or ``"dark"``)."""
+
     theme: str = "light"
 
 
 class UpdateStartRequest(BaseModel):
+    """Request payload for ``POST /api/update/start`` (reinstall/sync, optional ``branch`` or ``version`` tag)."""
+
     force: bool = False
     branch: str = ""
     version: str = ""
 
 
 class RestoreBackupRequest(BaseModel):
+    """Request payload for ``POST /api/update/restore`` (backup ZIP filename, or ``""`` for newest)."""
+
     filename: str = ""
 
 
 class ExternalUrlRequest(BaseModel):
+    """Request payload for ``POST /api/open-external`` (validated ``http://`` or ``https://`` URL)."""
+
     url: str = ""
 
 
 hub_manager = HubManager(REPO_ROOT)
 lifecycle = LifecycleManager()
 
-class NoCacheStaticFiles(StaticFiles):
-    """Serve static assets with strict no-cache headers for WebView2 reliability."""
-
-    async def get_response(self, path: str, scope: Any) -> Response:
-        response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-        return response
-
-
 app = FastAPI(title="Onera — Sleep EEG Suite")
+mount_shared_static(app)
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(
-        STATIC_DIR / "index.html",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    """``GET /``: serve the Hub ``index.html`` with ``no-store`` cache headers."""
+    return no_cache_index_response(STATIC_DIR)
 
 
 @app.get("/favicon.ico")
 def favicon() -> FileResponse:
-    if not ICON_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Favicon not found")
-    return FileResponse(
-        ICON_PATH,
-        media_type="image/x-icon",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    """``GET /favicon.ico``: serve the shared Onera icon from ``ICON_PATH``."""
+    return favicon_response(ICON_PATH)
 
 
 @app.get("/api/state")
 def get_state() -> dict[str, Any]:
+    """``GET /api/state``: return the full Hub state snapshot from ``hub_manager``."""
     return hub_manager.get_state()
 
 
 @app.get("/api/events")
 async def stream_events(request: Request) -> StreamingResponse:
+    """``GET /api/events``: stream live ``event: state`` updates and ~5 s keepalives via SSE."""
+    # Track SSE connections so browser-fallback mode shuts down after the last Hub tab closes.
     lifecycle.on_connect()
     sub_queue = hub_manager.subscribe()
 
@@ -204,9 +126,14 @@ async def stream_events(request: Request) -> StreamingResponse:
 
 @app.post("/api/apps/{app_id}/launch")
 async def launch_app(app_id: str, req: LaunchRequest) -> dict[str, Any]:
+    """``POST /api/apps/{app_id}/launch``: start or focus a child app in ``app`` or ``browser`` mode.
+
+    Returns ``{"action", "state"}``; raises HTTP 400 on invalid mode and HTTP 404 on unknown ``app_id``.
+    """
     if req.mode not in ("app", "browser"):
         raise HTTPException(status_code=400, detail="Invalid launch mode")
     try:
+        # Offload blocking process spawn/window focus so the event loop and SSE keepalives stay responsive.
         return await asyncio.to_thread(hub_manager.launch_app, app_id, req.mode)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -214,6 +141,10 @@ async def launch_app(app_id: str, req: LaunchRequest) -> dict[str, Any]:
 
 @app.post("/api/apps/{app_id}/stop")
 async def stop_app(app_id: str) -> dict[str, Any]:
+    """``POST /api/apps/{app_id}/stop``: terminate a child app and close its native window.
+
+    Returns ``{"action": "stopped", "state"}``; raises HTTP 404 on unknown ``app_id``.
+    """
     try:
         return await asyncio.to_thread(hub_manager.stop_app, app_id)
     except KeyError as exc:
@@ -222,6 +153,7 @@ async def stop_app(app_id: str) -> dict[str, Any]:
 
 @app.post("/api/theme")
 def set_theme(req: ThemeRequest) -> dict[str, Any]:
+    """``POST /api/theme``: validate, persist, and propagate theme changes; raises HTTP 400 if invalid."""
     cleaned = (req.theme or "").strip().lower()
     if cleaned not in VALID_THEMES:
         raise HTTPException(status_code=400, detail="Theme must be light, night, or dark")
@@ -230,32 +162,42 @@ def set_theme(req: ThemeRequest) -> dict[str, Any]:
 
 @app.post("/api/update/check")
 async def check_updates() -> dict[str, Any]:
+    """``POST /api/update/check``: check GitHub for the latest release off the event loop."""
     return await asyncio.to_thread(hub_manager.check_updates_now)
 
 
 @app.post("/api/update/start")
 def start_update(req: UpdateStartRequest) -> dict[str, Any]:
+    """``POST /api/update/start``: launch a background update or version-switch maintenance job."""
     return hub_manager.start_update(force=req.force, branch=req.branch, version=req.version)
 
 
 @app.post("/api/update/restore")
 def restore_backup(req: RestoreBackupRequest) -> dict[str, Any]:
+    """``POST /api/update/restore``: launch an offline rollback job from a local backup ZIP."""
     return hub_manager.start_restore_backup(filename=req.filename)
 
 
 @app.post("/api/releases/refresh")
 async def refresh_releases() -> dict[str, Any]:
+    """``POST /api/releases/refresh``: fetch published GitHub releases and local backups off the event loop."""
     return await asyncio.to_thread(hub_manager.fetch_releases_now)
 
 
 @app.post("/api/shortcut")
 async def create_shortcut() -> dict[str, Any]:
+    """``POST /api/shortcut``: create an OS-appropriate Desktop shortcut for Onera Hub."""
     return await asyncio.to_thread(create_desktop_shortcut, REPO_ROOT)
 
 
 @app.post("/api/open-external")
 def open_external(req: ExternalUrlRequest) -> dict[str, bool]:
+    """``POST /api/open-external``: open a validated ``http://``/``https://`` URL in the system browser.
+
+    Used because pywebview intercepts ``target="_blank"`` links; raises HTTP 400 on disallowed schemes.
+    """
     cleaned = (req.url or "").strip()
+    # Reject file://, javascript:, and custom protocol schemes before delegating to webbrowser.
     if not cleaned.startswith(("https://", "http://")):
         raise HTTPException(status_code=400, detail="Only http/https URLs are permitted")
     webbrowser.open(cleaned)

@@ -6,7 +6,6 @@ import ctypes
 import json
 import os
 import queue
-import socket
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from onera_common.paths import (
+    ICON_PATH,
+    REPO_ROOT,
+    VALID_THEMES,
+    load_saved_theme,
+    save_theme,
+)
+from onera_common.server import pick_free_port
 from scripts.update_onera import (
+    RELEASES_URL,
     check_for_update,
     download_and_apply_update,
     find_uv_executable,
@@ -31,16 +39,13 @@ from scripts.update_onera import (
     restore_from_backup,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-ICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
-PREFS_PATH = REPO_ROOT / ".onera_sessions" / "hub_prefs.json"
-VALID_THEMES = ("light", "night", "dark")
-
 APP_ORDER = ("scorer", "preawakening")
 
 
 @dataclass(frozen=True)
 class AppSpec:
+    """Immutable descriptor for a child Onera application launched by the Hub."""
+
     app_id: str
     name: str
     window_title: str
@@ -69,6 +74,8 @@ APP_SPECS: dict[str, AppSpec] = {
 
 @dataclass
 class ManagedApp:
+    """Mutable runtime state for a managed child app (guarded by ``HubManager._lock``)."""
+
     spec: AppSpec
     status: str = "stopped"  # stopped | starting | running | error
     port: int | None = None
@@ -83,12 +90,6 @@ class ManagedApp:
     generation: int = 0
 
 
-def _pick_free_port(host: str = "127.0.0.1") -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
-
-
 def _resolve_child_python() -> str:
     """Use console python.exe on Windows so child stdout/stderr pipes work under CREATE_NO_WINDOW."""
     exe = Path(sys.executable)
@@ -99,81 +100,93 @@ def _resolve_child_python() -> str:
     return str(exe)
 
 
+def _extract_window_hwnd(window: Any) -> int | None:
+    """Extract a Win32 HWND integer from a pywebview window wrapper, or None."""
+    native = getattr(window, "native", None)
+    handle_obj = getattr(native, "Handle", None) if native is not None else None
+    if handle_obj is None:
+        return None
+    hwnd = int(handle_obj.ToInt64()) if hasattr(handle_obj, "ToInt64") else int(handle_obj)
+    return hwnd if hwnd > 0 else None
+
+
+def _set_winforms_window_icon(native: Any, icon_str: str) -> None:
+    """Set WinForms Form.Icon on the owning UI thread when System.Drawing is available."""
+    try:
+        import clr  # type: ignore[import-not-found]
+
+        clr.AddReference("System")
+        clr.AddReference("System.Drawing")
+        from System import Action  # type: ignore[import-not-found]
+        from System.Drawing import Icon  # type: ignore[import-not-found]
+
+        def _apply() -> None:
+            native.Icon = Icon(icon_str)
+
+        # WinForms controls must be mutated on the UI thread that created the form.
+        if getattr(native, "InvokeRequired", False):
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+def _apply_win32_window_hicons(hwnd: int, icon_str: str) -> None:
+    """Push small (titlebar) and large (taskbar/Alt-Tab) Win32 ``HICON`` handles via ``WM_SETICON``."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.SendMessageW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.SendMessageW.restype = wintypes.LPARAM
+
+    # (msg_idx=0 ICON_SMALL -> SM_CXSMICON=49/SM_CYSMICON=50; msg_idx=1 ICON_BIG -> SM_CXICON=11/SM_CYICON=12).
+    for msg_idx, (sm_w, sm_h) in ((0, (49, 50)), (1, (11, 12))):
+        cx = user32.GetSystemMetrics(sm_w) or (16 if msg_idx == 0 else 32)
+        cy = user32.GetSystemMetrics(sm_h) or (16 if msg_idx == 0 else 32)
+        # IMAGE_ICON=1, LR_LOADFROMFILE=0x00000010, WM_SETICON=0x0080.
+        h_icon = user32.LoadImageW(None, icon_str, 1, cx, cy, 0x00000010)
+        if h_icon:
+            user32.SendMessageW(hwnd, 0x0080, msg_idx, h_icon)
+
+
 def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
-    """Apply the Onera .ico icon via WinForms Form.Icon and Win32 WM_SETICON."""
+    """Apply the Onera ``.ico`` via WinForms ``Form.Icon`` and Win32 ``WM_SETICON``.
+
+    Best-effort no-op on non-Windows hosts, ``None`` windows, or missing icon files.
+    """
     if os.name != "nt" or window is None or not Path(icon_path).is_file():
         return
     try:
         native = getattr(window, "native", None)
         if native is None:
             return
-
         icon_str = str(icon_path)
-        try:
-            import clr  # type: ignore[import-not-found]
-
-            clr.AddReference("System")
-            clr.AddReference("System.Drawing")
-            from System import Action  # type: ignore[import-not-found]
-            from System.Drawing import Icon  # type: ignore[import-not-found]
-
-            def _set_winforms_icon() -> None:
-                native.Icon = Icon(icon_str)
-
-            # WinForms controls must be mutated on the UI thread that created the form.
-            if getattr(native, "InvokeRequired", False):
-                native.Invoke(Action(_set_winforms_icon))
-            else:
-                _set_winforms_icon()
-        except Exception:
-            pass
-
-        handle_obj = getattr(native, "Handle", None)
-        if handle_obj is None:
-            return
-        hwnd = int(handle_obj.ToInt64()) if hasattr(handle_obj, "ToInt64") else int(handle_obj)
-        if hwnd <= 0:
-            return
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-        user32.GetSystemMetrics.restype = ctypes.c_int
-        user32.LoadImageW.argtypes = [
-            wintypes.HINSTANCE,
-            wintypes.LPCWSTR,
-            wintypes.UINT,
-            ctypes.c_int,
-            ctypes.c_int,
-            wintypes.UINT,
-        ]
-        user32.LoadImageW.restype = wintypes.HANDLE
-        user32.SendMessageW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-        ]
-        user32.SendMessageW.restype = wintypes.LPARAM
-
-        cx_sm = user32.GetSystemMetrics(49) or 16
-        cy_sm = user32.GetSystemMetrics(50) or 16
-        cx_big = user32.GetSystemMetrics(11) or 32
-        cy_big = user32.GetSystemMetrics(12) or 32
-
-        # Also push native HICON handles via WM_SETICON (0=small titlebar, 1=large Alt-Tab/taskbar).
-        h_small = user32.LoadImageW(None, icon_str, 1, cx_sm, cy_sm, 0x00000010)
-        if h_small:
-            user32.SendMessageW(hwnd, 0x0080, 0, h_small)
-
-        h_big = user32.LoadImageW(None, icon_str, 1, cx_big, cy_big, 0x00000010)
-        if h_big:
-            user32.SendMessageW(hwnd, 0x0080, 1, h_big)
+        # Set both the managed WinForms Form.Icon and native Win32 small/large HICONs for titlebar + taskbar.
+        _set_winforms_window_icon(native, icon_str)
+        hwnd = _extract_window_hwnd(window)
+        if hwnd is not None:
+            _apply_win32_window_hicons(hwnd, icon_str)
     except Exception:
         pass
 
 
 def focus_native_window(window: Any) -> None:
-    """Restore and bring an existing pywebview window to the foreground."""
+    """Best-effort restore and raise an existing pywebview window to the foreground."""
     if window is None:
         return
     try:
@@ -187,15 +200,12 @@ def focus_native_window(window: Any) -> None:
 
     if os.name == "nt":
         try:
-            native = getattr(window, "native", None)
-            handle_obj = getattr(native, "Handle", None) if native is not None else None
-            if handle_obj is not None:
-                hwnd = int(handle_obj.ToInt64()) if hasattr(handle_obj, "ToInt64") else int(handle_obj)
-                if hwnd > 0:
-                    user32 = ctypes.windll.user32
-                    if user32.IsIconic(hwnd):
-                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                    user32.SetForegroundWindow(hwnd)
+            hwnd = _extract_window_hwnd(window)
+            if hwnd is not None:
+                user32 = ctypes.windll.user32
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
 
@@ -211,15 +221,18 @@ class ChildWindowApi:
     """Bridge exposed as `window.pywebview.api` inside child native app windows."""
 
     def __init__(self, app_id: str, manager: HubManager) -> None:
+        """Bind the JS bridge instance to ``app_id`` and parent ``manager``."""
         self._app_id = app_id
         self._manager = manager
         self._window: Any = None
         self._is_fullscreen = False
 
     def bind_window(self, window: Any) -> None:
+        """Attach the created pywebview ``window`` after ``create_window()`` returns."""
         self._window = window
 
     def set_fullscreen(self, enabled: bool) -> dict[str, bool]:
+        """Idempotently match fullscreen state via ``toggle_fullscreen()``; return ``{"fullscreen": bool}``."""
         target = bool(enabled)
         win = self._window
         if win is not None and target != self._is_fullscreen:
@@ -230,16 +243,12 @@ class ChildWindowApi:
                 pass
         return {"fullscreen": self._is_fullscreen}
 
-    def toggle_fullscreen(self) -> dict[str, bool]:
-        return self.set_fullscreen(not self._is_fullscreen)
-
-    def get_fullscreen(self) -> dict[str, bool]:
-        return {"fullscreen": self._is_fullscreen}
-
     def notify_theme(self, theme: str) -> dict[str, Any]:
+        """Propagate a child-window theme change to ``HubManager`` without echoing back."""
         return self._manager.set_theme(theme, source_app_id=self._app_id)
 
     def open_external(self, url: str) -> dict[str, bool]:
+        """Open a validated ``http://`` or ``https://`` URL in the system browser."""
         cleaned = (url or "").strip()
         if cleaned.startswith(("https://", "http://")):
             webbrowser.open(cleaned)
@@ -248,15 +257,21 @@ class ChildWindowApi:
 
 
 class HubManager:
-    """Central coordinator for Onera's apps, windows, theme, and updates."""
+    """Central coordinator for Onera's apps, windows, theme, and updates.
+
+    Locking hierarchy: ``_lock`` (``RLock``) protects app runtime, theme, and
+    update/release UI state; ``_subscribers_lock`` protects SSE client queues;
+    ``_update_lock`` serializes background update/restore jobs.
+    """
 
     def __init__(self, repo_root: Path = REPO_ROOT) -> None:
+        """Initialize child app entries, load saved theme, and start the process monitor thread."""
         self.repo_root = repo_root
         self._lock = threading.RLock()
         self._apps: dict[str, ManagedApp] = {
             app_id: ManagedApp(spec=spec) for app_id, spec in APP_SPECS.items()
         }
-        self._theme: str = self._load_saved_theme()
+        self._theme: str = load_saved_theme()
         self._native_mode: bool = True
         self._shutting_down: bool = False
         self._hub_window: Any = None
@@ -271,7 +286,7 @@ class HubManager:
             "available": False,
             "current_version": read_local_version(self.repo_root),
             "latest_version": None,
-            "release_url": "https://github.com/alexandru-lupu-sci/Onera/releases",
+            "release_url": RELEASES_URL,
             "release_name": None,
             "download_url": None,
             "asset_label": None,
@@ -295,46 +310,38 @@ class HubManager:
         self._monitor_thread.start()
 
     def set_native_mode(self, native: bool) -> None:
+        """Record whether Hub runs in native pywebview or browser-only mode and broadcast state."""
         with self._lock:
             self._native_mode = bool(native)
         self._broadcast_state()
 
     def set_launch_browser_flag(self, browser_flag: bool) -> None:
+        """Record the ``--browser`` launch flag so post-update relaunches preserve it."""
         with self._lock:
             self._launch_browser_flag = bool(browser_flag)
 
     def set_hub_window(self, window: Any) -> None:
+        """Register the Hub's native pywebview window for clean destruction on exit/restart."""
         with self._lock:
             self._hub_window = window
 
     def set_hub_shutdown_callback(self, cb: Callable[[], None] | None) -> None:
+        """Register the Uvicorn server shutdown callback invoked by ``shutdown_all()``."""
         with self._lock:
             self._hub_shutdown_cb = cb
 
-    def _load_saved_theme(self) -> str:
-        try:
-            if PREFS_PATH.is_file():
-                data = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
-                theme = str(data.get("theme") or "").strip().lower()
-                if theme in VALID_THEMES:
-                    return theme
-        except Exception:
-            pass
-        return "light"
-
-    def _save_theme(self, theme: str) -> None:
-        try:
-            PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            PREFS_PATH.write_text(json.dumps({"theme": theme}, indent=2), encoding="utf-8")
-        except Exception:
-            pass
-
     @property
     def theme(self) -> str:
+        """Return the active theme identifier (``"light"``, ``"night"``, or ``"dark"``)."""
         with self._lock:
             return self._theme
 
     def set_theme(self, theme: str, source_app_id: str | None = None) -> dict[str, Any]:
+        """Validate, persist, and propagate a theme update across Hub and child windows.
+
+        Invalid themes fall back to ``"light"``. Skips pushing JS back to
+        ``source_app_id`` to avoid circular updates, and returns ``{"theme": str}``.
+        """
         cleaned = (theme or "").strip().lower()
         if cleaned not in VALID_THEMES:
             cleaned = "light"
@@ -342,11 +349,12 @@ class HubManager:
         windows_to_sync: list[Any] = []
         with self._lock:
             self._theme = cleaned
-            self._save_theme(cleaned)
+            save_theme(cleaned)
             for app_id, inst in self._apps.items():
                 if app_id != source_app_id and inst.window is not None:
                     windows_to_sync.append(inst.window)
 
+        # Evaluate JS outside self._lock so pywebview UI callbacks re-entering HubManager cannot deadlock.
         js_call = f"window.__oneraApplyTheme && window.__oneraApplyTheme({json.dumps(cleaned)});"
         for win in windows_to_sync:
             try:
@@ -358,6 +366,7 @@ class HubManager:
         return {"theme": cleaned}
 
     def _get_backups_payload(self) -> list[dict[str, Any]]:
+        """Return UI-safe local backup metadata dicts (omitting absolute filesystem paths)."""
         backups: list[dict[str, Any]] = []
         for entry in list_local_backups(self.repo_root):
             backups.append(
@@ -372,6 +381,7 @@ class HubManager:
         return backups
 
     def get_state(self) -> dict[str, Any]:
+        """Thread-safely build the JSON-serializable Hub state snapshot."""
         with self._lock:
             apps_payload = []
             for app_id in APP_ORDER:
@@ -405,21 +415,25 @@ class HubManager:
             }
 
     def subscribe(self) -> queue.Queue[str]:
+        """Register and return a bounded (``maxsize=32``) SSE subscriber queue."""
         q: queue.Queue[str] = queue.Queue(maxsize=32)
         with self._subscribers_lock:
             self._subscribers.add(q)
         return q
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
+        """Remove an SSE subscriber queue."""
         with self._subscribers_lock:
             self._subscribers.discard(q)
 
     def _broadcast_state(self) -> None:
+        """Serialize ``get_state()`` once and push non-blockingly to all SSE subscribers."""
         payload = json.dumps(self.get_state())
         with self._subscribers_lock:
             subs = list(self._subscribers)
         for q in subs:
             try:
+                # Latest-state-wins: drop oldest queued snapshot so slow clients never stall broadcasts.
                 if q.full():
                     try:
                         q.get_nowait()
@@ -429,7 +443,91 @@ class HubManager:
             except Exception:
                 pass
 
+    def _activate_running_app_locked(
+        self, app_id: str, inst: AppRuntime, use_native: bool
+    ) -> dict[str, Any]:
+        """Focus/open a window or browser tab for an already-running ``ManagedApp`` (requires ``_lock``)."""
+        url = f"http://127.0.0.1:{inst.port}/?theme={self._theme}"
+        if use_native:
+            if inst.window is not None:
+                win_ref = inst.window
+                threading.Thread(target=focus_native_window, args=(win_ref,), daemon=True).start()
+                return {"action": "focused", "state": self.get_state()}
+            threading.Thread(
+                target=self._open_native_window,
+                args=(app_id, inst.generation, url),
+                daemon=True,
+            ).start()
+            return {"action": "opened_window", "state": self.get_state()}
+        inst.opened_in_browser = True
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        self._broadcast_state()
+        return {"action": "opened_browser", "state": self.get_state()}
+
+    def _spawn_app_process_locked(
+        self, inst: AppRuntime, use_native: bool
+    ) -> tuple[int, int, subprocess.Popen[str]] | dict[str, Any]:
+        """Allocate a free port, bump ``ManagedApp.generation``, and spawn the child server (requires ``_lock``).
+
+        Returns ``(generation, port, proc)`` on success, or an error response dict
+        ``{"action": "error", "state": ...}`` if process startup fails.
+        """
+        port = pick_free_port("127.0.0.1")
+        inst.generation += 1
+        gen = inst.generation
+        inst.status = "starting"
+        inst.port = port
+        inst.window = None
+        inst.js_api = None
+        inst.opened_in_browser = False
+        inst.pending_mode = "app" if use_native else "browser"
+        inst.error = None
+        inst.logs.clear()
+
+        py_bin = _resolve_child_python()
+        # Hub owns window/browser opening and child process lifecycle, so disable child auto-open/auto-exit.
+        cmd = [
+            py_bin,
+            str(inst.spec.entry_script),
+            *inst.spec.extra_args,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-browser",
+            "--no-auto-exit",
+        ]
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        # Suppress console windows when spawning console python.exe child servers on Windows.
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(self.repo_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            inst.status = "error"
+            inst.port = None
+            inst.error = f"Failed to start {inst.spec.name}: {exc}"
+            self._broadcast_state()
+            return {"action": "error", "state": self.get_state()}
+
+        inst.process = proc
+        return gen, port, proc
+
     def launch_app(self, app_id: str, mode: str = "app") -> dict[str, Any]:
+        """Start, focus, or open ``app_id`` in ``"app"`` or ``"browser"`` mode.
+
+        Returns ``{"action", "state"}``; raises ``KeyError`` if ``app_id`` is unknown.
+        """
         if app_id not in self._apps:
             raise KeyError(f"Unknown app: {app_id}")
         req_mode = "browser" if mode == "browser" else "app"
@@ -445,71 +543,12 @@ class HubManager:
                 return {"action": "starting", "state": self.get_state()}
 
             if inst.status == "running" and inst.process is not None and inst.process.poll() is None:
-                url = f"http://127.0.0.1:{inst.port}/?theme={self._theme}"
-                if use_native:
-                    if inst.window is not None:
-                        win_ref = inst.window
-                        threading.Thread(target=focus_native_window, args=(win_ref,), daemon=True).start()
-                        return {"action": "focused", "state": self.get_state()}
-                    threading.Thread(
-                        target=self._open_native_window,
-                        args=(app_id, inst.generation, url),
-                        daemon=True,
-                    ).start()
-                    return {"action": "opened_window", "state": self.get_state()}
-                inst.opened_in_browser = True
-                threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
-                self._broadcast_state()
-                return {"action": "opened_browser", "state": self.get_state()}
+                return self._activate_running_app_locked(app_id, inst, use_native)
 
-            # Start fresh subprocess
-            port = _pick_free_port("127.0.0.1")
-            inst.generation += 1
-            gen = inst.generation
-            inst.status = "starting"
-            inst.port = port
-            inst.window = None
-            inst.js_api = None
-            inst.opened_in_browser = False
-            inst.pending_mode = "app" if use_native else "browser"
-            inst.error = None
-            inst.logs.clear()
-
-            py_bin = _resolve_child_python()
-            cmd = [
-                py_bin,
-                str(inst.spec.entry_script),
-                *inst.spec.extra_args,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--no-browser",
-                "--no-auto-exit",
-            ]
-            env = os.environ.copy()
-            env["PYTHONUTF8"] = "1"
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(self.repo_root),
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=creationflags,
-                )
-            except Exception as exc:
-                inst.status = "error"
-                inst.port = None
-                inst.error = f"Failed to start {inst.spec.name}: {exc}"
-                self._broadcast_state()
-                return {"action": "error", "state": self.get_state()}
-
-            inst.process = proc
+            spawned = self._spawn_app_process_locked(inst, use_native)
+            if isinstance(spawned, dict):
+                return spawned
+            gen, port, proc = spawned
 
         threading.Thread(target=self._drain_logs, args=(app_id, gen, proc), daemon=True).start()
         threading.Thread(target=self._wait_and_open, args=(app_id, gen, port), daemon=True).start()
@@ -517,6 +556,7 @@ class HubManager:
         return {"action": "starting", "state": self.get_state()}
 
     def _drain_logs(self, app_id: str, gen: int, proc: subprocess.Popen[str]) -> None:
+        """Continuously drain child stdout/stderr into ``ManagedApp.logs`` while ``gen`` matches."""
         stream = proc.stdout
         if stream is None:
             return
@@ -538,6 +578,7 @@ class HubManager:
                 pass
 
     def _wait_and_open(self, app_id: str, gen: int, port: int) -> None:
+        """Probe ``http://127.0.0.1:<port>/`` every 0.25 s (up to 90.0 s), then open window/browser."""
         probe_url = f"http://127.0.0.1:{port}/"
         deadline = time.monotonic() + 90.0
 
@@ -594,6 +635,7 @@ class HubManager:
             webbrowser.open(app_url)
 
     def _handle_startup_timeout(self, app_id: str, gen: int) -> None:
+        """Mark timed-out app as ``"error"``, terminate its process, and broadcast state."""
         with self._lock:
             inst = self._apps[app_id]
             if inst.generation != gen:
@@ -606,16 +648,21 @@ class HubManager:
         self._terminate_process(proc)
         self._broadcast_state()
 
+    def _fallback_to_browser(self, app_id: str, gen: int, app_url: str) -> None:
+        """Open ``app_url`` in the system browser when native pywebview creation fails."""
+        with self._lock:
+            inst = self._apps[app_id]
+            if inst.generation == gen:
+                inst.opened_in_browser = True
+        webbrowser.open(app_url)
+        self._broadcast_state()
+
     def _open_native_window(self, app_id: str, gen: int, app_url: str) -> None:
+        """Create a 1380x860 pywebview window with ``ChildWindowApi``, falling back to browser on error."""
         try:
             import webview
         except Exception:
-            with self._lock:
-                inst = self._apps[app_id]
-                if inst.generation == gen:
-                    inst.opened_in_browser = True
-            webbrowser.open(app_url)
-            self._broadcast_state()
+            self._fallback_to_browser(app_id, gen, app_url)
             return
 
         with self._lock:
@@ -640,26 +687,19 @@ class HubManager:
             )
             api.bind_window(win)
         except Exception:
-            with self._lock:
-                inst = self._apps[app_id]
-                if inst.generation == gen:
-                    inst.opened_in_browser = True
-            webbrowser.open(app_url)
-            self._broadcast_state()
+            self._fallback_to_browser(app_id, gen, app_url)
             return
 
         with self._lock:
             inst = self._apps[app_id]
             if inst.generation != gen or self._shutting_down:
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
+                self._safe_destroy(win)
                 return
             inst.window = win
             inst.js_api = api
 
         try:
+            # Apply icon immediately and on shown/loaded because native handle readiness varies by backend.
             win.events.shown += lambda w=win: apply_window_icon(w, ICON_PATH)
             win.events.loaded += lambda w=win: apply_window_icon(w, ICON_PATH)
             win.events.closed += lambda a=app_id, g=gen, w=win: self._on_child_window_closed(a, g, w)
@@ -670,12 +710,14 @@ class HubManager:
         self._broadcast_state()
 
     def _on_child_window_closed(self, app_id: str, gen: int, win: Any) -> None:
+        """Handle child window closure, stopping the backend process unless also open in browser."""
         should_stop = False
         with self._lock:
             inst = self._apps[app_id]
             if inst.generation == gen and inst.window is win:
                 inst.window = None
                 inst.js_api = None
+                # Keep child running if also opened in a browser tab; otherwise stop off the UI callback thread.
                 should_stop = (not inst.opened_in_browser) and (not self._shutting_down)
         if should_stop:
             threading.Thread(target=self.stop_app, args=(app_id,), daemon=True).start()
@@ -683,6 +725,7 @@ class HubManager:
             self._broadcast_state()
 
     def _terminate_process(self, proc: subprocess.Popen[str] | None) -> None:
+        """Terminate ``proc`` (3.0 s wait), escalating to ``kill()`` (2.0 s wait) if needed."""
         if proc is None:
             return
         try:
@@ -701,6 +744,10 @@ class HubManager:
             pass
 
     def stop_app(self, app_id: str) -> dict[str, Any]:
+        """Stop ``app_id``, destroy any native window, and return ``{"action": "stopped", "state"}``.
+
+        Raises ``KeyError`` if ``app_id`` is unknown.
+        """
         if app_id not in self._apps:
             raise KeyError(f"Unknown app: {app_id}")
 
@@ -718,15 +765,13 @@ class HubManager:
             inst.error = None
 
         if win is not None:
-            try:
-                win.destroy()
-            except Exception:
-                pass
+            self._safe_destroy(win)
         self._terminate_process(proc)
         self._broadcast_state()
         return {"action": "stopped", "state": self.get_state()}
 
     def stop_all_apps(self) -> None:
+        """Concurrently stop all active child apps in daemon threads (joining up to 5.0 s each)."""
         threads = []
         for app_id in APP_ORDER:
             with self._lock:
@@ -740,6 +785,7 @@ class HubManager:
             t.join(timeout=5.0)
 
     def shutdown_all(self) -> None:
+        """Idempotently shut down all child apps and invoke the Hub server exit callback."""
         with self._lock:
             if self._shutting_down:
                 return
@@ -753,6 +799,7 @@ class HubManager:
                 pass
 
     def _monitor_loop(self) -> None:
+        """Daemon loop polling child processes every 1.5 s to report unexpected exits."""
         while True:
             time.sleep(1.5)
             changed = False
@@ -781,12 +828,14 @@ class HubManager:
 
     @staticmethod
     def _safe_destroy(win: Any) -> None:
+        """Best-effort ``win.destroy()`` ignoring errors from already-closed windows."""
         try:
             win.destroy()
         except Exception:
             pass
 
     def check_updates_now(self) -> dict[str, Any]:
+        """Run ``check_for_update`` (3.5 s timeout), broadcasting ``"checking"`` and final state."""
         with self._lock:
             self._update_check["status"] = "checking"
         self._broadcast_state()
@@ -798,9 +847,11 @@ class HubManager:
         return result
 
     def trigger_update_check_async(self) -> None:
+        """Start ``check_updates_now()`` on a background daemon thread."""
         threading.Thread(target=self.check_updates_now, daemon=True).start()
 
     def fetch_releases_now(self) -> dict[str, Any]:
+        """Fetch published GitHub releases (6.0 s timeout) and broadcast updated ``_releases_state``."""
         with self._lock:
             self._releases_state["status"] = "loading"
             self._releases_state["error"] = None
@@ -823,16 +874,25 @@ class HubManager:
         return payload
 
     def trigger_releases_fetch_async(self) -> None:
+        """Start ``fetch_releases_now()`` on a background daemon thread."""
         threading.Thread(target=self.fetch_releases_now, daemon=True).start()
 
-    def start_update(self, force: bool = False, branch: str = "", version: str = "") -> dict[str, Any]:
+    def _start_maintenance_job(
+        self,
+        initial_msg: str,
+        worker_fn: Callable[[], dict[str, Any]],
+        *,
+        force_sync: bool,
+        success_prefix: Callable[[dict[str, Any]], str],
+        error_message: str,
+    ) -> dict[str, Any]:
+        """Non-blockingly acquire ``_update_lock`` and run a serialized maintenance worker.
+
+        Returns ``{"started": True}`` or ``{"started": False, "message": str}`` if busy.
+        """
         if not self._update_lock.acquire(blocking=False):
             return {"started": False, "message": "An update is already in progress."}
 
-        clean_version = str(version or "").strip()
-        initial_msg = (
-            f"Preparing to install {clean_version}..." if clean_version else "Preparing update..."
-        )
         with self._lock:
             self._update_job = {
                 "status": "running",
@@ -842,44 +902,65 @@ class HubManager:
             }
         self._broadcast_state()
         threading.Thread(
-            target=self._run_update_worker,
-            args=(bool(force), str(branch or ""), clean_version),
+            target=self._run_maintenance_worker,
+            args=(worker_fn, force_sync, success_prefix, error_message),
             daemon=True,
         ).start()
         return {"started": True}
 
+    def start_update(self, force: bool = False, branch: str = "", version: str = "") -> dict[str, Any]:
+        """Launch a background GitHub update/version-switch job; returns ``{"started": bool, ...}``."""
+        clean_version = str(version or "").strip()
+        clean_branch = str(branch or "").strip()
+        initial_msg = (
+            f"Preparing to install {clean_version}..." if clean_version else "Preparing update..."
+        )
+        verb = "Switched to" if clean_version else "Updated to"
+        return self._start_maintenance_job(
+            initial_msg,
+            lambda: download_and_apply_update(
+                project_dir=self.repo_root,
+                branch=clean_branch,
+                version=clean_version,
+                force=bool(force),
+                progress_cb=lambda frac, msg: self._set_update_progress(int(round(frac * 100)), msg),
+            ),
+            force_sync=bool(force),
+            success_prefix=lambda res: f"{verb} v{res.get('new_version', '')}",
+            error_message="Update could not be completed.",
+        )
+
     def start_restore_backup(self, filename: str = "") -> dict[str, Any]:
+        """Launch an offline backup restore job (newest if ``filename`` is empty); returns ``{"started": bool, ...}``."""
         backups = list_local_backups(self.repo_root)
         if not backups:
             return {"started": False, "message": "No local backup is available."}
 
         clean_name = str(filename or "").strip()
         if clean_name:
+            # Match against enumerated backups rather than joining user input to prevent path traversal.
             target = next((b for b in backups if b["filename"] == clean_name), None)
             if target is None:
                 return {"started": False, "message": "Selected backup was not found."}
         else:
             target = backups[0]
 
-        if not self._update_lock.acquire(blocking=False):
-            return {"started": False, "message": "An update is already in progress."}
-
-        with self._lock:
-            self._update_job = {
-                "status": "running",
-                "progress": 5,
-                "message": f"Preparing to revert to v{target['version']}...",
-                "error": None,
-            }
-        self._broadcast_state()
-        threading.Thread(
-            target=self._run_restore_worker,
-            args=(Path(target["path"]),),
-            daemon=True,
-        ).start()
-        return {"started": True}
+        backup_path = Path(target["path"])
+        return self._start_maintenance_job(
+            f"Preparing to revert to v{target['version']}...",
+            lambda: restore_from_backup(
+                backup_path=backup_path,
+                project_dir=self.repo_root,
+                create_safety_backup=True,
+                progress_cb=lambda frac, msg: self._set_update_progress(int(round(frac * 100)), msg),
+            ),
+            force_sync=False,
+            success_prefix=lambda res: f"Reverted to v{res.get('new_version', '')}",
+            error_message="Restore could not be completed.",
+        )
 
     def _set_update_progress(self, pct: int, message: str, status: str = "running", error: str | None = None) -> None:
+        """Clamp ``pct`` to ``0..100``, update ``_update_job``, and broadcast state."""
         with self._lock:
             self._update_job = {
                 "status": status,
@@ -889,187 +970,164 @@ class HubManager:
             }
         self._broadcast_state()
 
-    def _run_update_worker(self, force: bool, branch: str, version: str = "") -> None:
+    def _run_maintenance_worker(
+        self,
+        worker_fn: Callable[[], dict[str, Any]],
+        force_sync: bool,
+        success_prefix: Callable[[dict[str, Any]], str],
+        error_message: str,
+    ) -> None:
+        """Stop child apps, execute ``worker_fn``, spawn detached relaunch helper, and exit Hub."""
         try:
             self._set_update_progress(10, "Closing running Onera apps...")
             self.stop_all_apps()
-
-            def _on_prog(frac: float, msg: str) -> None:
-                self._set_update_progress(int(round(frac * 100)), msg)
-
-            result = download_and_apply_update(
-                project_dir=self.repo_root,
-                branch=branch,
-                version=version,
-                force=force,
-                progress_cb=_on_prog,
-            )
+            result = worker_fn()
 
             if result.get("already_up_to_date"):
                 ver = result.get("new_version", "")
                 self._set_update_progress(100, f"Onera is already up to date (v{ver}).", status="idle")
                 return
 
-            new_ver = result.get("new_version", "")
-            need_sync = bool(result.get("deps_changed")) or bool(force)
+            need_sync = bool(result.get("deps_changed")) or bool(force_sync)
             self._set_update_progress(94, "Scheduling clean restart...")
             self._spawn_relaunch_helper(need_sync=need_sync)
 
-            verb = "Switched to" if version.strip() else "Updated to"
-            if need_sync:
-                msg = f"{verb} v{new_ver} — Syncing libraries & restarting Onera..."
-            else:
-                msg = f"{verb} v{new_ver} — Restarting Onera..."
-            self._set_update_progress(100, msg, status="restarting")
+            prefix = success_prefix(result)
+            suffix = "Syncing libraries & restarting Onera..." if need_sync else "Restarting Onera..."
+            self._set_update_progress(100, f"{prefix} — {suffix}", status="restarting")
 
+            # Allow SSE clients time to receive and render the "restarting" state before server teardown.
             time.sleep(1.4)
             self._request_hub_exit()
         except Exception as exc:
-            self._set_update_progress(0, "Update could not be completed.", status="error", error=str(exc))
+            self._set_update_progress(0, error_message, status="error", error=str(exc))
         finally:
             try:
                 self._update_lock.release()
             except RuntimeError:
                 pass
 
-    def _run_restore_worker(self, backup_path: Path) -> None:
-        try:
-            self._set_update_progress(10, "Closing running Onera apps...")
-            self.stop_all_apps()
-
-            def _on_prog(frac: float, msg: str) -> None:
-                self._set_update_progress(int(round(frac * 100)), msg)
-
-            result = restore_from_backup(
-                backup_path=backup_path,
-                project_dir=self.repo_root,
-                create_safety_backup=True,
-                progress_cb=_on_prog,
-            )
-
-            new_ver = result.get("new_version", "")
-            need_sync = bool(result.get("deps_changed"))
-            self._set_update_progress(94, "Scheduling clean restart...")
-            self._spawn_relaunch_helper(need_sync=need_sync)
-
-            if need_sync:
-                msg = f"Reverted to v{new_ver} — Syncing libraries & restarting Onera..."
-            else:
-                msg = f"Reverted to v{new_ver} — Restarting Onera..."
-            self._set_update_progress(100, msg, status="restarting")
-
-            time.sleep(1.4)
-            self._request_hub_exit()
-        except Exception as exc:
-            self._set_update_progress(0, "Restore could not be completed.", status="error", error=str(exc))
-        finally:
-            try:
-                self._update_lock.release()
-            except RuntimeError:
-                pass
-
-    def _spawn_relaunch_helper(self, need_sync: bool) -> None:
-        """Spawn a detached helper that waits for Hub exit before running uv sync and relaunching."""
-        hub_pid = os.getpid()
-        uv_bin = find_uv_executable() or ""
-        hub_script = self.repo_root / "apps" / "Onera_Hub.py"
-        extra_arg = "--browser" if self._launch_browser_flag else ""
-
+    def _resolve_relaunch_python(self) -> str:
+        """Select ``.venv`` Python for post-update Hub relaunch (``pythonw.exe`` native vs ``python.exe`` ``--browser``)."""
         if os.name == "nt":
             py_native = self.repo_root / ".venv" / "Scripts" / "pythonw.exe"
             py_browser = self.repo_root / ".venv" / "Scripts" / "python.exe"
             if self._launch_browser_flag or not py_native.is_file():
-                launch_exe = str(py_browser if py_browser.is_file() else Path(sys.executable))
-            else:
-                launch_exe = str(py_native)
+                return str(py_browser if py_browser.is_file() else Path(sys.executable))
+            return str(py_native)
+        py_venv = self.repo_root / ".venv" / "bin" / "python"
+        return str(py_venv if py_venv.is_file() else Path(sys.executable))
 
-            helper_path = Path(tempfile.gettempdir()) / f"onera_relaunch_{hub_pid}.ps1"
-            ps_lines = [
-                "$ErrorActionPreference = 'SilentlyContinue'",
-                f"$targetPid = {hub_pid}",
-                "$elapsed = 0",
-                "while ($elapsed -lt 200) {",
-                "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
-                "  Start-Sleep -Milliseconds 100",
-                "  $elapsed++",
-                "}",
-                "Start-Sleep -Milliseconds 700",
-                f"Set-Location -LiteralPath {self._ps_quote(str(self.repo_root))}",
-            ]
-            if need_sync and uv_bin:
-                ps_lines.append(f"& {self._ps_quote(uv_bin)} sync | Out-Null")
-
-            if extra_arg:
-                arg_list = f"@({self._ps_quote(str(hub_script))}, {self._ps_quote(extra_arg)})"
-            else:
-                arg_list = f"@({self._ps_quote(str(hub_script))})"
-
-            ps_lines.append(
-                f"Start-Process -FilePath {self._ps_quote(launch_exe)} -ArgumentList {arg_list} "
-                f"-WorkingDirectory {self._ps_quote(str(self.repo_root))}"
-            )
-            ps_lines.append("Remove-Item -LiteralPath $PSCommandPath -Force")
-            helper_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8")
-
-            flags = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-            subprocess.Popen(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-File",
-                    str(helper_path),
-                ],
-                cwd=tempfile.gettempdir(),
-                creationflags=flags,
-                close_fds=True,
-            )
+    def _spawn_windows_relaunch(
+        self, hub_pid: int, uv_bin: str, launch_exe: str, hub_script: Path, extra_arg: str, need_sync: bool
+    ) -> None:
+        """Launch a hidden detached self-deleting PowerShell helper to sync and restart Hub."""
+        helper_path = Path(tempfile.gettempdir()) / f"onera_relaunch_{hub_pid}.ps1"
+        ps_lines = [
+            "$ErrorActionPreference = 'SilentlyContinue'",
+            f"$targetPid = {hub_pid}",
+            "$elapsed = 0",
+            "while ($elapsed -lt 200) {",
+            "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+            "  Start-Sleep -Milliseconds 100",
+            "  $elapsed++",
+            "}",
+            # Allow Windows 0.7s after PID exit to release .venv file/DLL handles before uv sync.
+            "Start-Sleep -Milliseconds 700",
+            f"Set-Location -LiteralPath {self._ps_quote(str(self.repo_root))}",
+        ]
+        if need_sync and uv_bin:
+            ps_lines.append(f"& {self._ps_quote(uv_bin)} sync | Out-Null")
+        if extra_arg:
+            arg_list = f"@({self._ps_quote(str(hub_script))}, {self._ps_quote(extra_arg)})"
         else:
-            py_venv = self.repo_root / ".venv" / "bin" / "python"
-            launch_exe = str(py_venv if py_venv.is_file() else Path(sys.executable))
-            helper_path = Path(tempfile.gettempdir()) / f"onera_relaunch_{hub_pid}.sh"
-            sync_line = f'"{uv_bin}" sync >/dev/null 2>&1 || true' if (need_sync and uv_bin) else ":"
-            arg_part = f'"{extra_arg}"' if extra_arg else ""
-            sh_lines = [
-                "#!/bin/sh",
-                f"PID={hub_pid}",
-                "i=0",
-                'while [ "$i" -lt 200 ] && kill -0 "$PID" 2>/dev/null; do',
-                "  sleep 0.1",
-                "  i=$((i + 1))",
-                "done",
-                "sleep 0.7",
-                f'cd "{self.repo_root}" || exit 1',
-                sync_line,
-                f'"{launch_exe}" "{hub_script}" {arg_part} >/dev/null 2>&1 &',
-                'rm -f "$0"',
-            ]
-            helper_path.write_text("\n".join(sh_lines) + "\n", encoding="utf-8")
-            helper_path.chmod(0o700)
-            subprocess.Popen(
-                ["/bin/sh", str(helper_path)],
-                cwd=tempfile.gettempdir(),
-                start_new_session=True,
-                close_fds=True,
-            )
+            arg_list = f"@({self._ps_quote(str(hub_script))})"
+        ps_lines.append(
+            f"Start-Process -FilePath {self._ps_quote(launch_exe)} -ArgumentList {arg_list} "
+            f"-WorkingDirectory {self._ps_quote(str(self.repo_root))}"
+        )
+        ps_lines.append("Remove-Item -LiteralPath $PSCommandPath -Force")
+        helper_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8")
+
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        subprocess.Popen(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(helper_path),
+            ],
+            # Run from tempdir with closed FDs so the helper holds no locks on repo_root or Hub sockets.
+            cwd=tempfile.gettempdir(),
+            creationflags=flags,
+            close_fds=True,
+        )
+
+    def _spawn_posix_relaunch(
+        self, hub_pid: int, uv_bin: str, launch_exe: str, hub_script: Path, extra_arg: str, need_sync: bool
+    ) -> None:
+        """Launch a detached self-deleting ``/bin/sh`` helper to sync and restart Hub on POSIX."""
+        helper_path = Path(tempfile.gettempdir()) / f"onera_relaunch_{hub_pid}.sh"
+        sync_line = f'"{uv_bin}" sync >/dev/null 2>&1 || true' if (need_sync and uv_bin) else ":"
+        arg_part = f'"{extra_arg}"' if extra_arg else ""
+        sh_lines = [
+            "#!/bin/sh",
+            f"PID={hub_pid}",
+            "i=0",
+            'while [ "$i" -lt 200 ] && kill -0 "$PID" 2>/dev/null; do',
+            "  sleep 0.1",
+            "  i=$((i + 1))",
+            "done",
+            # Brief 0.7s grace delay ensures all process handles are released before uv sync.
+            "sleep 0.7",
+            f'cd "{self.repo_root}" || exit 1',
+            sync_line,
+            f'"{launch_exe}" "{hub_script}" {arg_part} >/dev/null 2>&1 &',
+            'rm -f "$0"',
+        ]
+        helper_path.write_text("\n".join(sh_lines) + "\n", encoding="utf-8")
+        helper_path.chmod(0o700)
+        subprocess.Popen(
+            ["/bin/sh", str(helper_path)],
+            # Run from tempdir with closed FDs so the helper holds no open handles on repo_root or Hub sockets.
+            cwd=tempfile.gettempdir(),
+            start_new_session=True,
+            close_fds=True,
+        )
+
+    def _spawn_relaunch_helper(self, need_sync: bool) -> None:
+        """Spawn an external detached relaunch helper that preserves ``--browser`` across restarts.
+
+        Running externally is required because ``uv sync`` cannot safely mutate
+        ``.venv`` while Onera Hub is actively executing from inside it.
+        """
+        hub_pid = os.getpid()
+        uv_bin = find_uv_executable() or ""
+        hub_script = self.repo_root / "apps" / "Onera_Hub.py"
+        extra_arg = "--browser" if self._launch_browser_flag else ""
+        launch_exe = self._resolve_relaunch_python()
+        if os.name == "nt":
+            self._spawn_windows_relaunch(hub_pid, uv_bin, launch_exe, hub_script, extra_arg, need_sync)
+        else:
+            self._spawn_posix_relaunch(hub_pid, uv_bin, launch_exe, hub_script, extra_arg, need_sync)
 
     @staticmethod
     def _ps_quote(value: str) -> str:
+        """Single-quote ``value`` for safe PowerShell literal interpolation (``'`` -> ``''``)."""
         return "'" + value.replace("'", "''") + "'"
 
     def _request_hub_exit(self) -> None:
+        """Shut down child apps/server and destroy the Hub native window for clean relaunch."""
         with self._lock:
             win = self._hub_window
         self.shutdown_all()
         if win is not None:
-            try:
-                win.destroy()
-            except Exception:
-                pass
+            self._safe_destroy(win)

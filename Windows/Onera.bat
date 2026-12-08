@@ -1,4 +1,6 @@
 @echo off
+:: Onera Windows launcher: bootstraps uv and .venv on first run, then starts Onera Hub.
+:: Clear Windows Zone.Identifier Mark-of-the-Web on downloaded ZIP extracts so scripts/binaries aren't blocked.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1

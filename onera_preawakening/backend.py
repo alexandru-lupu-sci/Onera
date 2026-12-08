@@ -1,249 +1,66 @@
-"""FastAPI application routes for Onera PreAwakening."""
+"""FastAPI HTTP and SSE application routes for Onera PreAwakening.
+
+Exports module-level ``app``, ``manager`` (:class:`PreAwakeningManager`), and
+``lifecycle`` (:class:`LifecycleManager`). Synchronous ``def`` routes run in AnyIO's
+worker threadpool so ``manager._lock`` never blocks the asyncio event loop, while
+``async def`` routes serve SSE heartbeats/job progress and async update checks. Most
+domain errors map to HTTP 400 (missing recordings / unpreprocessed state map to 404).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
-import threading
-import tomllib
-import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from onera_common.paths import ICON_PATH, content_disposition_attachment
+from onera_common.server import (
+    LifecycleManager,
+    NoCacheStaticFiles,
+    favicon_response,
+    mount_shared_static,
+    no_cache_index_response,
+    stream_lifecycle_response,
+)
+from onera_common.updates import get_local_version, make_cached_update_checker
 
 from .apa_figures import render_apa_figure
 from .session import PreAwakeningManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FAVICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
-GITHUB_REPO = "alexandru-lupu-sci/Onera"
-GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
-
-
-def _normalize_version(raw: str) -> str:
-    cleaned = (raw or "").strip()
-    if cleaned.lower().startswith("v"):
-        cleaned = cleaned[1:]
-    return cleaned
-
-
-def _parse_version_key(raw: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
-    """Build a comparable SemVer tuple (final releases sort above pre-releases without TypeError)."""
-    cleaned = _normalize_version(raw)
-    base, _, _build = cleaned.partition("+")
-    core_str, has_pre, pre_str = base.partition("-")
-    nums: list[int] = []
-    for part in core_str.split("."):
-        match = re.match(r"^(\d+)", part.strip())
-        if match:
-            nums.append(int(match.group(1)))
-    while len(nums) < 3:
-        nums.append(0)
-    is_final = 0 if (has_pre and pre_str.strip()) else 1
-    pre_parts: list[tuple[int, int | str]] = []
-    if not is_final:
-        for token in re.split(r"[.\-_]+", pre_str.strip().lower()):
-            if not token:
-                continue
-            pre_parts.append((0, int(token)) if token.isdigit() else (1, token))
-    return (tuple(nums), is_final, tuple(pre_parts))
-
-
-def _is_newer_version(candidate: str, current: str) -> bool:
-    return _parse_version_key(candidate) > _parse_version_key(current)
-
-
-def get_local_version() -> str:
-    pyproject = REPO_ROOT / "pyproject.toml"
-    try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        version = data.get("project", {}).get("version")
-        if isinstance(version, str) and version.strip():
-            return _normalize_version(version)
-    except Exception:
-        pass
-    return "0.0.0"
-
-
 APP_VERSION = get_local_version()
-_update_cache_lock = threading.Lock()
-_update_cache: dict[str, Any] | None = None
-
-
-def _check_github_latest_release(timeout: float = 3.0) -> dict[str, Any]:
-    base_result: dict[str, Any] = {
-        "available": False,
-        "current_version": APP_VERSION,
-        "latest_version": None,
-        "release_url": GITHUB_RELEASES_URL,
-        "release_name": None,
-    }
-    req = urllib.request.Request(
-        GITHUB_LATEST_RELEASE_API,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": f"Onera-PreAwakening/{APP_VERSION}",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return base_result
-
-    if not isinstance(payload, dict):
-        return base_result
-    tag = _normalize_version(str(payload.get("tag_name") or ""))
-    if not tag:
-        return base_result
-
-    html_url = str(payload.get("html_url") or "")
-    if not html_url.startswith("https://github.com/"):
-        html_url = GITHUB_RELEASES_URL
-    release_name = payload.get("name")
-    return {
-        "available": _is_newer_version(tag, APP_VERSION),
-        "current_version": APP_VERSION,
-        "latest_version": tag,
-        "release_url": html_url,
-        "release_name": str(release_name) if isinstance(release_name, str) and release_name.strip() else None,
-    }
-
-
-def _get_cached_update_check() -> dict[str, Any]:
-    """Check GitHub Releases once per process, keeping network I/O outside the cache lock."""
-    global _update_cache
-    with _update_cache_lock:
-        if _update_cache is not None:
-            return dict(_update_cache)
-    result = _check_github_latest_release(timeout=3.0)
-    with _update_cache_lock:
-        if _update_cache is None:
-            _update_cache = result
-        return dict(_update_cache)
-
-
-class NoCacheStaticFiles(StaticFiles):
-    """Serve static assets with strict no-cache headers for WebView2 reliability."""
-
-    async def get_response(self, path: str, scope: Any) -> Response:
-        response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-        return response
-
+_get_cached_update_check = make_cached_update_checker(APP_VERSION)
 
 app = FastAPI(title="Onera PreAwakening", version=APP_VERSION)
+mount_shared_static(app)
+# Disable browser caching on local frontend static assets; tie lifecycle idle shutdown to active DSP jobs.
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = PreAwakeningManager()
-
-
-class LifecycleManager:
-    """Track connected browser clients and trigger clean auto-exit after a grace period."""
-
-    def __init__(self) -> None:
-        self.auto_exit_enabled: bool = False
-        self.active_clients: int = 0
-        self.ever_connected: bool = False
-        self.grace_seconds: float = 5.0
-        self.is_shutting_down: bool = False
-        self._shutdown_callback: Callable[[], None] | None = None
-        self._shutdown_task: asyncio.Task[None] | None = None
-        self._shutdown_triggered: bool = False
-
-    def configure(
-        self,
-        shutdown_callback: Callable[[], None] | None,
-        grace_seconds: float = 5.0,
-        enabled: bool = True,
-    ) -> None:
-        self._shutdown_callback = shutdown_callback
-        self.grace_seconds = float(grace_seconds)
-        self.auto_exit_enabled = bool(enabled)
-        self.is_shutting_down = False
-        self._shutdown_triggered = False
-
-    def mark_shutting_down(self) -> None:
-        self.is_shutting_down = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            try:
-                self._shutdown_task.cancel()
-            except Exception:
-                pass
-        self._shutdown_task = None
-
-    def on_connect(self) -> None:
-        self.active_clients += 1
-        self.ever_connected = True
-        if self._shutdown_task is not None and not self._shutdown_task.done():
-            self._shutdown_task.cancel()
-        self._shutdown_task = None
-
-    def on_disconnect(self) -> None:
-        self.active_clients = max(0, self.active_clients - 1)
-        if (
-            self.auto_exit_enabled
-            and self.ever_connected
-            and self.active_clients == 0
-            and not self._shutdown_triggered
-            and not self.is_shutting_down
-        ):
-            if self._shutdown_task is not None and not self._shutdown_task.done():
-                self._shutdown_task.cancel()
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                self._shutdown_task = loop.create_task(self._grace_shutdown_loop())
-
-    async def _grace_shutdown_loop(self) -> None:
-        """Wait out the refresh grace window and any active DSP/batch jobs before exiting."""
-        try:
-            await asyncio.sleep(self.grace_seconds)
-            if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
-                return
-            while manager.has_active_jobs():
-                await asyncio.sleep(1.0)
-                if self.active_clients > 0 or not self.auto_exit_enabled or self.is_shutting_down:
-                    return
-            if (
-                self.active_clients == 0
-                and self.auto_exit_enabled
-                and not self._shutdown_triggered
-                and not self.is_shutting_down
-            ):
-                self._shutdown_triggered = True
-                self.is_shutting_down = True
-                if self._shutdown_callback is not None:
-                    self._shutdown_callback()
-        except asyncio.CancelledError:
-            return
-
-
-lifecycle = LifecycleManager()
+lifecycle = LifecycleManager(has_active_jobs_cb=manager.has_active_jobs)
 
 
 class ScanRequest(BaseModel):
+    """Directory scan payload for raw EEG (``data_dir``) and optional ``markers_dir``."""
+
     data_dir: str
     markers_dir: str = ""
 
 
 class SelectRecordingRequest(BaseModel):
+    """Recording selection payload keyed by catalog ``recording_key``."""
+
     recording_key: str
 
 
 class TargetUpdateRequest(BaseModel):
+    """Awakening marker, pre-awakening ``window_min`` (min), event filters, ``fs`` (Hz), and wake-snap settings."""
+
     awake_marker: str
     window_min: float = 10.0
     event_markers: list[str] = []
@@ -254,19 +71,14 @@ class TargetUpdateRequest(BaseModel):
 
 
 class HypnoMarkersRequest(BaseModel):
+    """Hypnogram event-overlay marker selection payload."""
+
     hypno_markers: list[str] = []
 
 
 class PreprocessRequest(BaseModel):
-    ref_channels: list[str] = []
-    bad_channels: list[str] = []
-    interp_channels: list[str] = []
-    l_freq: float | None = 0.3
-    h_freq: float | None = 45.0
-    notch_freq: float | None = 50.0
+    """Montage, bad/interpolated channel lists, and FIR filter cutoffs in Hz (``None``/``0`` disables HPF/notch)."""
 
-
-class PreprocessConfigSyncRequest(BaseModel):
     ref_channels: list[str] = []
     bad_channels: list[str] = []
     interp_channels: list[str] = []
@@ -276,11 +88,15 @@ class PreprocessConfigSyncRequest(BaseModel):
 
 
 class AwakeningSelectRequest(BaseModel):
+    """Active awakening switch payload: 0-based ``segment_idx`` and ``epoch_len`` (s)."""
+
     segment_idx: int = 0
     epoch_len: float = 4.0
 
 
 class ArtifactsEvaluateRequest(BaseModel):
+    """Artifact rejection thresholds: ``flat_uv``/``ptp_uv``/``emg_uv`` (uV) and ``step_uv_ms`` (uV/ms)."""
+
     flat_uv: float = 0.5
     ptp_uv: float = 400.0
     step_uv_ms: float = 50.0
@@ -288,32 +104,37 @@ class ArtifactsEvaluateRequest(BaseModel):
 
 
 class SpectralComputeRequest(BaseModel):
+    """Spectral bandpower preset, normalization mode, and epoch aggregation settings."""
+
     band_preset: str
     power_norm: str
     psd_agg: str
 
 
-class EpochOverrideRequest(BaseModel):
-    ep_idx: int | None = None
-    action: str = "auto"
-
-
 class AperiodicRequest(BaseModel):
+    """FOOOF-style ``1/f`` fitting range (``fmin``, ``fmax`` in Hz)."""
+
     fmin: float = 1.0
     fmax: float = 40.0
 
 
 class TrajectoryRequest(BaseModel):
+    """Pre-awakening trajectory bin width (``bin_sec`` in s) and optional EEG ``channels``."""
+
     bin_sec: float = 60.0
     channels: list[str] = []
 
 
 class MicroRequest(BaseModel):
+    """Spindle detection passband (``sp_fmin``, ``sp_fmax`` in Hz)."""
+
     sp_fmin: float = 12.0
     sp_fmax: float = 15.0
 
 
 class RemComputeRequest(BaseModel):
+    """EOG REM detection parameters: channel names (or ``"AUTO"``), ``min_amp_uv`` (uV), and ``dur_min``/``max`` (s)."""
+
     eog_ch1: str = "AUTO"
     eog_ch2: str = "AUTO"
     min_amp_uv: float = 50.0
@@ -323,56 +144,76 @@ class RemComputeRequest(BaseModel):
 
 
 class ComplexityRequest(BaseModel):
+    """Signal complexity/entropy trajectory bin width (``bin_sec`` in s)."""
+
     bin_sec: float = 60.0
 
 
 class PhysiologyRequest(BaseModel):
+    """Autonomic polygraphy channel selection (``"AUTO"`` or explicit channel names)."""
+
     ecg_ch: str = "AUTO"
     emg_ch: str = "AUTO"
     resp_ch: str = "AUTO"
 
 
 class BatchStartRequest(BaseModel):
+    """Optional subset of ``BATCH_GROUP_LABELS`` keys for single-recording batch export."""
+
     groups: list[str] | None = None
 
 
 class DynamicTopoRequest(BaseModel):
+    """Dynamic/split-screen topomap controls: durations (s), ``slider_min`` (negative min), and compat ``theme``."""
+
     sub_win_sec: float = 30.0
     scale_mode: str = "Fixed Scale"
     compare_stim: bool = False
     slider_min: float = -5.0
+    # Kept for frontend payload compatibility; styling happens client-side.
     theme: str = "light"
     pre_win_sec: float | None = None
     post_win_sec: float | None = None
 
 
 class SpectrogramRequest(BaseModel):
+    """STFT spectrogram settings: ``channels``, ``win_sec`` (s), and ``fmax`` (Hz)."""
+
     channels: list[str] = []
     win_sec: float = 4.0
     fmax: float = 25.0
 
 
-class ExportCsvRequest(BaseModel):
+class ExportTableRequest(BaseModel):
+    """Table download/disk-save request supporting optional client ``table_data`` (within-subject)."""
+
     table: str = "master"
     fmt: str = "csv"
     save_dir: str = "."
     filename: str = ""
     groups: list[str] | None = None
     wide_scope: str = "summary"
+    table_data: dict[str, Any] | None = None
 
 
 class StudyRunRequest(BaseModel):
+    """Batch Study execution payload: ``recording_keys``, ``min_clean_pct`` (%), and ``min_clean_epochs``."""
+
     recording_keys: list[str] = []
     min_clean_pct: float = 20.0
     min_clean_epochs: int = 3
 
 
 class StudyDrilldownRequest(BaseModel):
+    """Batch Study drill-down entry payload (``recording_key`` and optional 0-based ``segment_idx``)."""
+
     recording_key: str
     segment_idx: int | None = None
 
 
 class StudyCommitRequest(BaseModel):
+    """Sparse optional per-recording overrides saved on drill-down commit (``None`` fields omitted)."""
+
     ref_channels: list[str] | None = None
     bad_channels: list[str] | None = None
     interp_channels: list[str] | None = None
@@ -396,10 +237,14 @@ class StudyCommitRequest(BaseModel):
 
 
 class StudyResetRequest(BaseModel):
+    """Batch Study override reset request (defaults to active drill-down recording when ``None``)."""
+
     recording_key: str | None = None
 
 
 class StudyExportRequest(BaseModel):
+    """Batch Study workbook download/save options (`fmt`, sheet keys, ``wide_scope``)."""
+
     fmt: str = "xlsx"
     sheets: list[str] | None = None
     save_dir: str = "."
@@ -408,6 +253,8 @@ class StudyExportRequest(BaseModel):
 
 
 class FigureExportRequest(BaseModel):
+    """Server-side APA 7th figure export payload (`kind`, ``png``/``svg``, optional title, plot ``data``)."""
+
     kind: str
     fmt: str = "png"
     include_title: bool = False
@@ -417,6 +264,8 @@ class FigureExportRequest(BaseModel):
 
 
 class WithinSubjectModuleRequest(BaseModel):
+    """Within-subject single-recording module aggregation request."""
+
     module: str
     scope: str = "mean"
     group_by: str = "event"
@@ -426,6 +275,8 @@ class WithinSubjectModuleRequest(BaseModel):
 
 
 class StudyGroupFigureRequest(BaseModel):
+    """Multi-participant Group Figures computation request (anti-pseudoreplication settings)."""
+
     figure: str = "psd"
     group_by: str = "event"
     stage_filter: str = "all"
@@ -437,34 +288,26 @@ class StudyGroupFigureRequest(BaseModel):
 
 
 class StudyGroupStatsExportRequest(StudyGroupFigureRequest):
+    """Group Figures participant-level stats table export request (`csv` or `xlsx`)."""
+
     fmt: str = "csv"
 
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(
-        STATIC_DIR / "index.html",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    """Serve ``static/index.html`` with no-cache headers."""
+    return no_cache_index_response(STATIC_DIR)
 
 
 @app.get("/favicon.ico")
 def favicon() -> FileResponse:
-    if not FAVICON_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Favicon not found")
-    return FileResponse(
-        FAVICON_PATH,
-        media_type="image/x-icon",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    """Serve shared application icon."""
+    return favicon_response(ICON_PATH)
 
 
 @app.get("/api/state")
 def get_state() -> dict[str, Any]:
+    """Return initial application state plus local ``APP_VERSION``."""
     state = manager.get_initial_state()
     state["version"] = APP_VERSION
     return state
@@ -472,38 +315,19 @@ def get_state() -> dict[str, Any]:
 
 @app.get("/api/update-check")
 async def get_update_check() -> dict[str, Any]:
+    """Run non-blocking cached GitHub/remote version update check."""
     return await asyncio.to_thread(_get_cached_update_check)
 
 
 @app.get("/api/lifecycle")
 async def stream_lifecycle(request: Request) -> StreamingResponse:
-    lifecycle.on_connect()
-
-    async def _event_stream():
-        tick = 0
-        try:
-            yield "event: connected\ndata: ok\n\n"
-            while not lifecycle.is_shutting_down:
-                if await request.is_disconnected():
-                    break
-                await asyncio.sleep(0.25)
-                tick += 1
-                if tick % 20 == 0:
-                    yield ": ping\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            lifecycle.on_disconnect()
-
-    return StreamingResponse(
-        _event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    """Stream SSE lifecycle events for standalone window idle management."""
+    return stream_lifecycle_response(request, lifecycle)
 
 
 @app.post("/api/scan")
 def scan_dirs(req: ScanRequest) -> dict[str, Any]:
+    """Scan raw EEG and marker folders and return the recording catalog overview."""
     try:
         return manager.scan_directories(req.data_dir, req.markers_dir)
     except Exception as exc:
@@ -512,6 +336,7 @@ def scan_dirs(req: ScanRequest) -> dict[str, Any]:
 
 @app.post("/api/recording/select")
 def select_recording(req: SelectRecordingRequest) -> dict[str, Any]:
+    """Select an active recording by key (HTTP 404 if missing, 400 on other errors)."""
     try:
         return manager.select_recording(req.recording_key)
     except FileNotFoundError as exc:
@@ -522,6 +347,7 @@ def select_recording(req: SelectRecordingRequest) -> dict[str, Any]:
 
 @app.post("/api/target/update")
 def update_target(req: TargetUpdateRequest) -> dict[str, Any]:
+    """Update awakening marker, window duration, event filters, ``fs`` (Hz), and wake-snap settings."""
     try:
         return manager.update_target_params(
             awake_marker=req.awake_marker,
@@ -538,6 +364,7 @@ def update_target(req: TargetUpdateRequest) -> dict[str, Any]:
 
 @app.post("/api/hypno/markers")
 def update_hypno_markers(req: HypnoMarkersRequest) -> dict[str, Any]:
+    """Update overlay marker selection on the whole-night hypnogram."""
     try:
         return manager.update_hypno_markers(req.hypno_markers)
     except Exception as exc:
@@ -545,7 +372,11 @@ def update_hypno_markers(req: HypnoMarkersRequest) -> dict[str, Any]:
 
 
 def _stream_job_progress(job_id: str) -> StreamingResponse:
-    """Stream job progress over SSE, deduplicating unchanged polling ticks."""
+    """Stream job progress at 10 Hz over SSE, deduplicating unchanged status tuples.
+
+    Terminates once status reaches ``"done"``, ``"error"``, or ``"cancelled"`` (or if
+    ``job_id`` is unknown). Disables proxy buffering via ``X-Accel-Buffering: no``.
+    """
     async def _event_stream():
         last_sig = None
         while True:
@@ -554,6 +385,7 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
                 payload = json.dumps({"status": "error", "error": f"Unknown job: {job_id}"})
                 yield f"data: {payload}\n\n"
                 return
+            # Deduplicate 10 Hz poll ticks when status/progress fields are unchanged.
             sig = (job.get("status"), job.get("pct"), job.get("subtitle"), job.get("error"), job.get("completed_count"))
             if sig != last_sig:
                 last_sig = sig
@@ -565,12 +397,14 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
     return StreamingResponse(
         _event_stream(),
         media_type="text/event-stream",
+        # Prevent proxy/WebView buffering so incremental progress frames flush immediately.
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
 @app.post("/api/preprocess/config")
-def sync_preprocess_config(req: PreprocessConfigSyncRequest) -> dict[str, Any]:
+def sync_preprocess_config(req: PreprocessRequest) -> dict[str, Any]:
+    """Sync montage/filter settings without starting preprocessing; updates stale indicator."""
     try:
         return manager.sync_preprocess_config(req.model_dump())
     except Exception as exc:
@@ -579,6 +413,7 @@ def sync_preprocess_config(req: PreprocessConfigSyncRequest) -> dict[str, Any]:
 
 @app.post("/api/preprocess/start")
 def start_preprocess(req: PreprocessRequest) -> dict[str, str]:
+    """Start background preprocessing job and return ``{"job_id": ...}``."""
     try:
         job_id = manager.start_preprocess_job(req.model_dump())
         return {"job_id": job_id}
@@ -588,11 +423,13 @@ def start_preprocess(req: PreprocessRequest) -> dict[str, str]:
 
 @app.get("/api/preprocess/progress/{job_id}")
 async def stream_preprocess_progress(job_id: str) -> StreamingResponse:
+    """Stream SSE progress for a preprocessing job."""
     return _stream_job_progress(job_id)
 
 
 @app.get("/api/preprocess/result")
 def get_preprocess_result() -> dict[str, Any]:
+    """Return latest preprocessed awakening metadata, validation PSD, and payloads (404 if absent)."""
     try:
         return manager.get_preprocess_result()
     except ValueError as exc:
@@ -603,6 +440,7 @@ def get_preprocess_result() -> dict[str, Any]:
 
 @app.post("/api/awakening/select")
 def select_awakening(req: AwakeningSelectRequest) -> dict[str, Any]:
+    """Switch active 0-based ``segment_idx`` and ``epoch_len`` (s), recomputing artifacts & PSD."""
     try:
         return manager.select_awakening(req.segment_idx, req.epoch_len)
     except Exception as exc:
@@ -611,6 +449,7 @@ def select_awakening(req: AwakeningSelectRequest) -> dict[str, Any]:
 
 @app.post("/api/artifacts/evaluate")
 def evaluate_artifacts(req: ArtifactsEvaluateRequest) -> dict[str, Any]:
+    """Re-evaluate 4-criterion artifact thresholds for the active awakening."""
     try:
         return manager.evaluate_artifacts(req.flat_uv, req.ptp_uv, req.step_uv_ms, req.emg_uv)
     except Exception as exc:
@@ -619,30 +458,16 @@ def evaluate_artifacts(req: ArtifactsEvaluateRequest) -> dict[str, Any]:
 
 @app.post("/api/spectral/compute")
 def compute_spectral(req: SpectralComputeRequest) -> dict[str, Any]:
+    """Recompute Welch bandpower and PSD summary curve for the active awakening."""
     try:
         return manager.compute_spectral(req.band_preset, req.power_norm, req.psd_agg)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/artifacts/epoch/{ep_idx}")
-def get_epoch_waveform(ep_idx: int) -> dict[str, Any]:
-    try:
-        return manager.get_epoch_waveform(ep_idx)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/artifacts/override")
-def override_artifact_epoch(req: EpochOverrideRequest) -> dict[str, Any]:
-    try:
-        return manager.set_epoch_override(req.ep_idx, req.action)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 @app.post("/api/spectral/aperiodic")
 def compute_aperiodic(req: AperiodicRequest) -> dict[str, Any]:
+    """Compute FOOOF-style ``1/f`` aperiodic decomposition over ``[fmin, fmax]`` Hz."""
     try:
         return manager.compute_aperiodic(req.fmin, req.fmax)
     except Exception as exc:
@@ -651,6 +476,7 @@ def compute_aperiodic(req: AperiodicRequest) -> dict[str, Any]:
 
 @app.post("/api/trajectory/compute")
 def compute_trajectory(req: TrajectoryRequest) -> dict[str, Any]:
+    """Compute pre-awakening bandpower trajectory over ``bin_sec`` (s) bins."""
     try:
         return manager.compute_trajectory(req.bin_sec, req.channels)
     except Exception as exc:
@@ -659,6 +485,7 @@ def compute_trajectory(req: TrajectoryRequest) -> dict[str, Any]:
 
 @app.post("/api/micro/compute")
 def compute_micro(req: MicroRequest) -> dict[str, Any]:
+    """Detect spindles (``sp_fmin``–``sp_fmax`` Hz), slow oscillations, and phase coupling."""
     try:
         return manager.compute_micro(req.sp_fmin, req.sp_fmax)
     except Exception as exc:
@@ -667,6 +494,7 @@ def compute_micro(req: MicroRequest) -> dict[str, Any]:
 
 @app.get("/api/asymmetry/compute")
 def compute_asymmetry() -> dict[str, Any]:
+    """Compute hemispheric asymmetry, anterior–posterior gradients, and Posterior Hot Zone."""
     try:
         return manager.compute_asymmetry()
     except Exception as exc:
@@ -675,6 +503,7 @@ def compute_asymmetry() -> dict[str, Any]:
 
 @app.post("/api/rem/compute")
 def compute_rem(req: RemComputeRequest) -> dict[str, Any]:
+    """Compute EOG REM density and phasic/tonic breakdown for the active awakening."""
     try:
         return manager.compute_rem(
             eog_ch1=req.eog_ch1,
@@ -690,6 +519,7 @@ def compute_rem(req: RemComputeRequest) -> dict[str, Any]:
 
 @app.post("/api/complexity/compute")
 def compute_complexity(req: ComplexityRequest) -> dict[str, Any]:
+    """Compute signal entropy, LZC, and Hjorth complexity metrics and trajectory."""
     try:
         return manager.compute_complexity(bin_sec=req.bin_sec)
     except Exception as exc:
@@ -698,6 +528,7 @@ def compute_complexity(req: ComplexityRequest) -> dict[str, Any]:
 
 @app.get("/api/connectivity/compute")
 def compute_connectivity() -> dict[str, Any]:
+    """Compute pairwise ``dwPLI^2`` functional connectivity and Posterior Hot Zone metrics."""
     try:
         return manager.compute_connectivity()
     except Exception as exc:
@@ -706,6 +537,7 @@ def compute_connectivity() -> dict[str, Any]:
 
 @app.post("/api/physiology/compute")
 def compute_physiology(req: PhysiologyRequest) -> dict[str, Any]:
+    """Compute ECG/HRV, Chin EMG atonia/twitches, and respiration physiology metrics."""
     try:
         return manager.compute_physiology(
             ecg_ch=req.ecg_ch,
@@ -718,6 +550,7 @@ def compute_physiology(req: PhysiologyRequest) -> dict[str, Any]:
 
 @app.get("/api/topomap/whole")
 def get_whole_topomap(theme: str = Query("light")) -> dict[str, Any]:
+    """Compute whole-window scalp topomap grids (``theme`` kept for client compatibility)."""
     try:
         return manager.get_whole_topomap()
     except Exception as exc:
@@ -726,6 +559,7 @@ def get_whole_topomap(theme: str = Query("light")) -> dict[str, Any]:
 
 @app.post("/api/topomap/dynamic")
 def get_dynamic_topomap(req: DynamicTopoRequest) -> dict[str, Any]:
+    """Compute sliding-window or split-screen pre/post-stimulus scalp topomap grids."""
     try:
         return manager.get_dynamic_topomap(
             sub_win_sec=req.sub_win_sec,
@@ -741,6 +575,7 @@ def get_dynamic_topomap(req: DynamicTopoRequest) -> dict[str, Any]:
 
 @app.post("/api/spectrogram/compute")
 def compute_spectrogram(req: SpectrogramRequest) -> dict[str, Any]:
+    """Compute pre-awakening STFT spectrogram across selected EEG ``channels``."""
     try:
         return manager.compute_spectrogram(req.channels, req.win_sec, req.fmax)
     except Exception as exc:
@@ -749,6 +584,7 @@ def compute_spectrogram(req: SpectrogramRequest) -> dict[str, Any]:
 
 @app.post("/api/batch/start")
 def start_batch(req: BatchStartRequest | None = Body(default=None)) -> dict[str, str]:
+    """Start single-recording batch export across all awakenings and return ``job_id``."""
     try:
         groups = req.groups if req is not None else None
         job_id = manager.start_batch_job(groups=groups)
@@ -759,11 +595,13 @@ def start_batch(req: BatchStartRequest | None = Body(default=None)) -> dict[str,
 
 @app.get("/api/batch/progress/{job_id}")
 async def stream_batch_progress(job_id: str) -> StreamingResponse:
+    """Stream SSE progress for a single-recording batch export job."""
     return _stream_job_progress(job_id)
 
 
 @app.get("/api/batch/result")
 def get_batch_result() -> dict[str, Any]:
+    """Return latest single-recording batch sheets preview and export metadata."""
     try:
         return manager.get_batch_result()
     except Exception as exc:
@@ -771,7 +609,8 @@ def get_batch_result() -> dict[str, Any]:
 
 
 @app.post("/api/export/download")
-def export_download(req: ExportCsvRequest) -> Response:
+def export_download(req: ExportTableRequest) -> Response:
+    """Download a single table or master batch package as CSV, ZIP, or XLSX."""
     try:
         res = manager.export_table(
             req.table,
@@ -780,21 +619,23 @@ def export_download(req: ExportCsvRequest) -> Response:
             filename=req.filename or None,
             groups=req.groups,
             wide_scope=req.wide_scope,
+            table_data=req.table_data,
         )
+        # export_table returns a 3-tuple whenever save_dir is None.
         assert isinstance(res, tuple)
         raw_bytes, fname, media_type = res
-        safe_name = str(fname).replace('"', "")
         return Response(
             content=raw_bytes,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            headers={"Content-Disposition": content_disposition_attachment(str(fname))},
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/export/save")
-def export_save(req: ExportCsvRequest) -> dict[str, Any]:
+def export_save(req: ExportTableRequest) -> dict[str, Any]:
+    """Save a single table or master batch package to ``req.save_dir``."""
     try:
         res = manager.export_table(
             req.table,
@@ -803,7 +644,9 @@ def export_save(req: ExportCsvRequest) -> dict[str, Any]:
             filename=req.filename or None,
             groups=req.groups,
             wide_scope=req.wide_scope,
+            table_data=req.table_data,
         )
+        # export_table returns a metadata dict whenever save_dir is non-None.
         assert isinstance(res, dict)
         return res
     except Exception as exc:
@@ -812,6 +655,7 @@ def export_save(req: ExportCsvRequest) -> dict[str, Any]:
 
 @app.post("/api/figure/export")
 def export_apa_figure(req: FigureExportRequest) -> Response:
+    """Render an APA 7th publication figure (300 DPI PNG or vector SVG) for download."""
     try:
         raw_bytes, media_type = render_apa_figure(
             kind=req.kind,
@@ -821,13 +665,13 @@ def export_apa_figure(req: FigureExportRequest) -> Response:
             title=req.title,
         )
         ext = ".svg" if media_type == "image/svg+xml" else ".png"
+        # Strip directory segments from client filename and enforce matching .png/.svg extension.
         base = Path(str(req.filename or f"onera_{req.kind}{ext}").strip() or f"onera_{req.kind}{ext}").name
         stem = Path(base).stem or f"onera_{req.kind}"
-        safe_name = f"{stem}{ext}".replace('"', "")
         return Response(
             content=raw_bytes,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            headers={"Content-Disposition": content_disposition_attachment(f"{stem}{ext}")},
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -835,6 +679,7 @@ def export_apa_figure(req: FigureExportRequest) -> Response:
 
 @app.get("/api/study/catalog")
 def get_study_catalog() -> dict[str, Any]:
+    """Return Batch Study recording catalog, global configuration summary, and QC status."""
     try:
         return manager.get_study_catalog()
     except Exception as exc:
@@ -843,6 +688,7 @@ def get_study_catalog() -> dict[str, Any]:
 
 @app.post("/api/study/run")
 def start_study_run(req: StudyRunRequest) -> dict[str, str]:
+    """Start sequential Batch Study execution across selected recordings."""
     try:
         job_id = manager.start_study_batch_job(
             recording_keys=req.recording_keys,
@@ -856,16 +702,19 @@ def start_study_run(req: StudyRunRequest) -> dict[str, str]:
 
 @app.post("/api/study/cancel")
 def cancel_study_run() -> dict[str, Any]:
+    """Signal cooperative cancellation for the active Batch Study job."""
     return manager.cancel_study_batch_job()
 
 
 @app.get("/api/study/progress/{job_id}")
 async def stream_study_progress(job_id: str) -> StreamingResponse:
+    """Stream SSE progress for a Batch Study job."""
     return _stream_job_progress(job_id)
 
 
 @app.get("/api/study/result")
 def get_study_result() -> dict[str, Any]:
+    """Return current Batch Study QC matrix and truncated 200-row sheet previews."""
     try:
         return manager.get_study_result()
     except Exception as exc:
@@ -874,6 +723,7 @@ def get_study_result() -> dict[str, Any]:
 
 @app.post("/api/study/drilldown/enter")
 def enter_study_drilldown(req: StudyDrilldownRequest) -> dict[str, Any]:
+    """Load a Batch Study recording into Single mode for per-recording inspection/overrides (404 if missing)."""
     try:
         return manager.enter_study_drilldown(req.recording_key, req.segment_idx)
     except FileNotFoundError as exc:
@@ -884,7 +734,9 @@ def enter_study_drilldown(req: StudyDrilldownRequest) -> dict[str, Any]:
 
 @app.post("/api/study/drilldown/commit")
 def commit_study_drilldown(req: StudyCommitRequest | None = Body(default=None)) -> dict[str, Any]:
+    """Commit drill-down overrides for the active recording, recompute it, and restore global defaults."""
     try:
+        # Exclude unset None fields so sparse override semantics preserve existing values.
         ui_state = req.model_dump(exclude_none=True) if req is not None else None
         return manager.commit_study_drilldown(ui_state=ui_state)
     except Exception as exc:
@@ -893,6 +745,7 @@ def commit_study_drilldown(req: StudyCommitRequest | None = Body(default=None)) 
 
 @app.post("/api/study/drilldown/reset")
 def reset_study_drilldown(req: StudyResetRequest | None = Body(default=None)) -> dict[str, Any]:
+    """Clear per-recording overrides and re-enter drill-down using global baseline settings."""
     try:
         rk = req.recording_key if req is not None else None
         return manager.reset_study_drilldown(rk)
@@ -902,6 +755,7 @@ def reset_study_drilldown(req: StudyResetRequest | None = Body(default=None)) ->
 
 @app.post("/api/study/export/download")
 def study_export_download(req: StudyExportRequest) -> Response:
+    """Download consolidated Batch Study sheets as CSV, ZIP, or XLSX."""
     try:
         res = manager.export_study_master(
             fmt=req.fmt,
@@ -910,13 +764,13 @@ def study_export_download(req: StudyExportRequest) -> Response:
             filename=req.filename or None,
             wide_scope=req.wide_scope,
         )
+        # export_study_master returns a 3-tuple whenever save_dir is None.
         assert isinstance(res, tuple)
         raw_bytes, fname, media_type = res
-        safe_name = str(fname).replace('"', "")
         return Response(
             content=raw_bytes,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            headers={"Content-Disposition": content_disposition_attachment(str(fname))},
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -924,6 +778,7 @@ def study_export_download(req: StudyExportRequest) -> Response:
 
 @app.post("/api/study/export/save")
 def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
+    """Save consolidated Batch Study workbook/CSV/ZIP to ``req.save_dir``."""
     try:
         res = manager.export_study_master(
             fmt=req.fmt,
@@ -932,6 +787,7 @@ def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
             filename=req.filename or None,
             wide_scope=req.wide_scope,
         )
+        # export_study_master returns a metadata dict whenever save_dir is non-None.
         assert isinstance(res, dict)
         return res
     except Exception as exc:
@@ -940,6 +796,7 @@ def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
 
 @app.post("/api/within-subject/module")
 def compute_within_subject_module_route(req: WithinSubjectModuleRequest) -> dict[str, Any]:
+    """Compute within-subject aggregated payload for one analysis module."""
     try:
         return manager.compute_within_subject_module(
             module=req.module,
@@ -955,6 +812,7 @@ def compute_within_subject_module_route(req: WithinSubjectModuleRequest) -> dict
 
 @app.post("/api/study/group-figures/compute")
 def compute_study_group_figure_route(req: StudyGroupFigureRequest) -> dict[str, Any]:
+    """Compute participant-first grand-average Batch Study figure payload."""
     try:
         return manager.compute_study_group_figure(
             figure=req.figure,
@@ -972,6 +830,7 @@ def compute_study_group_figure_route(req: StudyGroupFigureRequest) -> dict[str, 
 
 @app.post("/api/study/group-figures/export-stats")
 def export_study_group_stats_route(req: StudyGroupStatsExportRequest) -> Response:
+    """Download participant-level statistics backing a Batch Study group figure."""
     try:
         raw_bytes, fname, media_type = manager.export_study_group_stats(
             figure=req.figure,
@@ -984,11 +843,10 @@ def export_study_group_stats_route(req: StudyGroupStatsExportRequest) -> Respons
             params=req.params,
             fmt=req.fmt,
         )
-        safe_name = str(fname).replace('"', "")
         return Response(
             content=raw_bytes,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+            headers={"Content-Disposition": content_disposition_attachment(str(fname))},
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

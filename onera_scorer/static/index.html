@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Onera SleepScorer</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/shared/base.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -48,7 +49,7 @@
             <div class="about-card-head">
               <span class="about-card-title">Review &amp; Edit Quickly and Interactively</span>
             </div>
-            <p>Inspect the hypnogram and EEG signals, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score quicklywith keyboard shortcuts.</p>
+            <p>Inspect the hypnogram and EEG signals, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score quickly with keyboard shortcuts.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
@@ -93,7 +94,7 @@
         </div>
         <div class="field">
           <label class="field-label" for="fs_input">Sampling Rate (Hz):</label>
-          <input id="fs_input" type="number" class="text-input" min="50" max="10000" step="1" value="500" />
+          <input id="fs_input" type="number" class="text-input" min="50" max="10000" step="any" value="500" />
         </div>
       </div>
 
@@ -166,6 +167,9 @@
 
             <hr class="soft-hr-dashed" />
             <div class="section-sub">Multi-Electrode Consensus</div>
+            <div class="wake-subnote">
+              Optional: runs YASA across multiple EEG channels and averages their stage probabilities to improve automated scoring.
+            </div>
             <div class="consensus-top-row">
               <label class="check-label">
                 <input type="checkbox" id="multi_electrode_chk" />
@@ -175,9 +179,9 @@
                 <div class="field grow" style="min-width:260px;">
                   <label class="field-label" for="preset_select">Multi-Electrode Preset:</label>
                   <select id="preset_select" class="select-input" disabled>
-                    <option value="Frontal-Central Quad [F3, F4, C3, C4] (Recommended)">Frontal-Central Quad [F3, F4, C3, C4] (Recommended)</option>
-                    <option value="Central Pair [C3, C4] (Fast, YASA-Native)">Central Pair [C3, C4] (Fast, YASA-Native)</option>
-                    <option value="Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]">Full AASM 6-Channel [F3, F4, C3, C4, O1, O2]</option>
+                    <option value="Central [C3, C4]">Central [C3, C4]</option>
+                    <option value="Frontal-Central Pair [F3, C4]">Frontal-Central Pair [F3, C4]</option>
+                    <option value="Frontal-Central Quad [F3, F4, C3, C4]">Frontal-Central Quad [F3, F4, C3, C4]</option>
                     <option value="Custom EEG Channels">Custom EEG Channels</option>
                   </select>
                 </div>
@@ -217,7 +221,7 @@
             <div class="mode-card-body">
               <div class="section-sub">Manual Scoring</div>
               <p class="mode-card-desc">
-                Score 30s epochs from scratch using the Waveform Display Montage configured above, with full keyboard shortcuts and +MA tagging.
+                Score 30s epochs manually using the Waveform Display Montage configured above.
               </p>
             </div>
             <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">▶ Start Manual Sleep Scoring</button>
@@ -565,14 +569,14 @@
         </label>
         <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
         <button type="button" id="export_preview_btn" class="btn">Preview</button>
-        <button type="button" id="export_download_btn" class="btn hidden">⬇Browser Download</button>
+        <button type="button" id="export_download_btn" class="btn hidden">⬇ Browser Download</button>
         <span class="export-action-sep" aria-hidden="true"></span>
         <button type="button" id="export_hypno_img_btn" class="btn fig-export-btn" aria-haspopup="menu" aria-expanded="false" title="Export clean full-night hypnogram image (Active Theme PNG or APA 7th PNG / Vector SVG)">Save Hypnogram Image ▾</button>
       </div>
 
       <div id="export_notation_note" class="export-notation-note hidden" role="status"></div>
 
-      <div class="field-hint">Numeric stage codes (<code>.txt</code> &amp; <code>Stage_Int</code>): <code>0 = W</code>, <code>1 = N1/S1</code>, <code>2 = N2/S2</code>, <code>3 = N3/S3</code>, <code>4 = S4 (R&amp;K)</code>, <code>5 = REM</code>, <code>8 = MT (R&amp;K)</code>.</div>
+      <div class="field-hint">Numeric stage codes (<code>.txt</code> &amp; <code>Stage_Int</code>): <code>0 = W</code>, <code>1 = N1/S1</code>, <code>2 = N2/S2</code>, <code>3 = N3/S3</code>, <code>4 = S4 (R&amp;K)</code>, <code>5 = REM</code>, <code>8 = ART/MT</code>.</div>
 
       <div id="export_conflict_callout" class="onera-callout is-warn hidden"></div>
       <div id="export_unscored_callout" class="onera-callout is-warn hidden"></div>
@@ -581,7 +585,7 @@
     </section>
   </div>
 
-  <!-- Concise "How It Works" Modal -->
+  <!-- Configuration & Scoring Modes "How It Works" Modal -->
   <div id="how_it_works_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_it_works_title">
     <div class="onera-card onera-modal-card is-wide">
       <div class="onera-modal-head">
@@ -610,9 +614,9 @@
 
         <div class="how-item">
           <div class="how-item-title">3. Multi-Electrode Consensus (Optional)</div>
-          <p>Instead of relying on a single brain electrode, Onera runs automated scoring independently on several EEG channels (such as <code>F3</code>, <code>F4</code>, <code>C3</code>, <code>C4</code>) and averages their stage probabilities for each 30-second block.</p>
+          <p>Instead of relying on a single brain electrode, Onera runs automated scoring independently on multiple EEG channels (<strong>Central [C3, C4]</strong>, <strong>Frontal-Central Pair [F3, C4]</strong>, <strong>Frontal-Central Quad [F3, F4, C3, C4]</strong>, or <strong>Custom EEG Channels</strong>) and averages their stage probabilities for each 30-second block.</p>
           <ul class="how-modes-list">
-            <li><strong>Why turn it on?</strong> If one electrode has noise or slips slightly during the night, the other electrodes balance it out—giving steadier scores and showing whether the channels agreed. Leave it off for the fastest single-channel run, or pick a preset (or <strong>Custom EEG Channels</strong>) when you have multiple clean scalp channels.</li>
+            <li><strong>Why turn it on?</strong> If one electrode has noise or slips slightly during the night, the other electrodes balance it out—giving steadier scores and showing whether the channels agreed. Leave it off for a single-channel run, or pick a central/frontal-central preset (or <strong>Custom EEG Channels</strong>) when you have multiple clean scalp channels.</li>
           </ul>
         </div>
 
@@ -621,7 +625,7 @@
           <p><strong>YASA</strong> automatically scores the entire night in 30-second blocks ("epochs") so you only have to inspect the uncertain epochs instead of scoring every minute from scratch.</p>
           <ul class="how-modes-list">
             <li><strong>How accurate is YASA compared to human scorers?</strong> In published validation studies (Vallat &amp; Walker, 2021), YASA achieves about <strong>84–87% agreement</strong> with expert human consensus (86.6% in healthy adults)—practically matching how often two trained human sleep scorers agree with each other (~83%). Like humans, YASA is strongest on clear <strong>Wake</strong>, <strong>N2</strong>, <strong>N3</strong>, and <strong>REM</strong>, and least certain during stage transitions or light <strong>N1</strong> sleep.</li>
-            <li><strong>Confidence Threshold &amp; Flagged Epochs:</strong> For every 30-second epochs, YASA outputs how confident it is (0–100%) in its top stage. Any epoch below your <strong>Confidence Threshold</strong> becomes a <strong>Flagged Epoch</strong> (marked in red) so you can jump straight to it with <strong>Prev Flag / Next Flag</strong> so you can manually check the EEG signals and take a decision.</li>
+            <li><strong>Confidence Threshold &amp; Flagged Epochs:</strong> For every 30-second epoch, YASA outputs how confident it is (0–100%) in its top stage. Any epoch below your <strong>Confidence Threshold</strong> becomes a <strong>Flagged Epoch</strong> (marked in red) so you can jump straight to it with <strong>Prev Flag / Next Flag</strong> so you can manually check the EEG signals and take a decision.</li>
             <li>Automated scoring (YASA) predicts sleep stages (W, N1, N2, N3, REM) only — it does not detect micro-arousals (<code>+MA</code>) automatically.</li>
           </ul>
           <div class="how-subnote">
@@ -632,7 +636,7 @@
         <div class="how-item">
           <div class="how-item-title">5. All Four Scoring Modes</div>
           <ul class="how-modes-list">
-            <li><strong>Automated Scoring (YASA):</strong> Scores the whole night automatically and queues only the low-confidence <strong>Flagged Epochs</strong> (~9% of the night)for fast automated review with human-in-the-process.</li>
+            <li><strong>Automated Scoring (YASA):</strong> Scores the whole night automatically and queues only the low-confidence <strong>Flagged Epochs</strong> (~9% of the night) for fast automated review with human-in-the-process.</li>
             <li><strong>Manual Scoring:</strong> Opens an empty timeline using your <strong>Waveform Display Montage</strong> so you can score every 30-second epoch by hand with buttons or keyboard shortcuts (including <code>+MA</code> for micro-arousals and <code>ART</code> for artifacts). Any <code>LightsOff</code> or <code>Ignore</code> periods start pre-filled as <strong>Wake (<code>W</code>)</strong>.</li>
             <li><strong>Resume Session / Edit Scored File:</strong> Reopens a saved scoring (auto-detected from your output folder, or any <code>.Markers</code>, <code>.vmrk</code>, <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.json</code> file you drop in). Pick <strong>Edit file directly (Manual)</strong> to edit saved stages right away, or <strong>Overlay onto YASA probabilities (Automated)</strong> to see YASA's probabilities and flags alongside your saved edits (click <strong>Restore saved YASA channels</strong> to match the original setup).</li>
             <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Loads two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), measures their agreement, and flags only the epochs where they disagree so you can settle conflicts into one final file (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes let you also flag <strong><code>+MA</code> differences</strong>, show <strong>YASA as a 3rd opinion</strong>, or <strong>auto-resolve ties</strong> whenever YASA agrees with one scorer and meets your <strong>Confidence Threshold</strong>.</li>
@@ -687,8 +691,14 @@
     </div>
   </div>
 
+  <!-- Script load order is significant: shared -> canvas controllers -> app modules -> entry point -->
+  <script src="/shared/ui_common.js"></script>
   <script src="/static/hypnogram.js"></script>
+  <script src="/static/waveforms_render.js"></script>
   <script src="/static/waveforms.js"></script>
+  <script src="/static/app_setup.js"></script>
+  <script src="/static/app_session.js"></script>
+  <script src="/static/app_export.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
