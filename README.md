@@ -103,6 +103,13 @@ Onera also builds on **MNE-Python** and **YASA** for EEG reading, spectral estim
 
 ---
 
+## Bugs, Feedback & Feature Requests
+
+- **Bug reports & feature requests:** Please open an issue on [GitHub Issues](https://github.com/alexandru-lupu-sci/Onera/issues) (you can choose the **Bug Report** or **Feature Request** template).
+- **Private inquiries:** For matters that cannot be shared publicly — such as sending restricted participant EEG files to help reproduce a bug, or discussing research collaborations — please email [alxdrz@proton.me](mailto:alxdrz@proton.me).
+
+---
+
 ## Support
 
 Onera is free, open-source, 100% local, built and maintained independently over hundreds of hours of work. If it saves you time in the lab, you can leave an optional tip on Ko-fi — entirely optional, never required, but greatly appreciated!

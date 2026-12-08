@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new feature, file format, analysis metric, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: Area
+      options:
+        - Onera SleepScorer
+        - Onera Pre-Awakening
+        - Onera Hub
+        - New Tool / General
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Describe what you would like Onera to do.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Research / Workflow Use Case
+      description: Why would this be helpful in your EEG workflow? (Optional: mention relevant file formats, methods, or references.)
+    validations:
+      required: false

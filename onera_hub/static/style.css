@@ -636,6 +636,16 @@ body {
   flex-shrink: 0;
 }
 
+.how-support-footer a {
+  color: var(--onera-sky-solid);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.how-support-footer a:hover {
+  text-decoration: underline;
+}
+
 /* Switch Version Modal */
 .btn-sm {
   min-height: 27px;

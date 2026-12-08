@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a crash, incorrect result, or unexpected behavior in Onera
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please fill in the details below.
+        If reproducing the issue requires sharing restricted participant EEG data, email `alxdrz@proton.me` instead of attaching files publicly.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Onera Version
+      description: Shown in the top-left badge of Onera Hub (e.g., v1.0.0).
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app
+    attributes:
+      label: Onera Tool
+      options:
+        - Onera Hub
+        - Onera SleepScorer
+        - Onera Pre-Awakening
+        - Installer / Updater
+    validations:
+      required: true
+
+  - type: input
+    id: file_format
+    attributes:
+      label: EEG / Marker File Format
+      description: File formats involved, if applicable (e.g., .edf, .vhdr/.vmrk, .bdf, .fif, .set, .Markers, .tsv).
+      placeholder: "e.g., .edf + .Markers (or N/A)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: What did you do right before the issue happened?
+      placeholder: |
+        1. Launch Onera SleepScorer
+        2. Load recording ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What did you expect to happen, and what happened instead? Paste any error message or screenshot if available.
+    validations:
+      required: true
