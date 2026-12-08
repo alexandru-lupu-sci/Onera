@@ -374,6 +374,7 @@ def extract_recording_events(eeg_path: str | Path, raw_hdr, sfreq: float) -> tup
                                 "agreed",
                                 "disagreement",
                                 "yasa tie-break",
+                                "yasa tie-break (+ma diff)",
                                 "+ma diff",
                             )
                             or st_val.startswith(("manual:", "auto:", "override:", "resolved:"))

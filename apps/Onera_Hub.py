@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -56,10 +57,11 @@ if os.name == "nt":
 
 import uvicorn  # noqa: E402
 
+from onera_common.paths import theme_background_color  # noqa: E402
 from onera_common.server import OneraServer, pick_free_port  # noqa: E402
 from onera_hub.backend import app, hub_manager, lifecycle  # noqa: E402
 from onera_hub.instance import remove_instance_info, try_reopen_existing_hub, write_instance_info  # noqa: E402
-from onera_hub.manager import ICON_PATH, apply_window_icon  # noqa: E402
+from onera_hub.manager import ICON_PATH, apply_window_icon, reveal_window_when_ready  # noqa: E402
 
 
 def _start_server_thread(host: str, port: int) -> tuple[OneraServer, threading.Thread]:
@@ -137,7 +139,8 @@ def _run_browser_fallback(
     if callable(publish_fn):
         publish_fn()
     if open_browser:
-        webbrowser.open(url)
+        browser_url = url if "?" in url else f"{url}?theme={hub_manager.theme}"
+        webbrowser.open(browser_url)
         print(f"Onera Hub opened in browser at {url}", flush=True)
     else:
         print(f"Onera Hub running at {url}", flush=True)
@@ -236,21 +239,32 @@ def main(argv: list[str] | None = None) -> int:
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
 
+    initial_theme = hub_manager.theme
+    bg_color = theme_background_color(initial_theme)
+    hub_window_url = f"{url}?theme={initial_theme}"
+    reveal_cancel: Callable[[], None] | None = None
+
     try:
         hub_win = webview.create_window(
             title="Onera Hub",
-            url=url,
+            url=hub_window_url,
             width=840,
             height=560,
             min_size=(680, 520),
             resizable=True,
+            hidden=True,
+            background_color=bg_color,
         )
         hub_manager.set_hub_window(hub_win)
         # WinForms ignores webview.start(icon=...), so apply the .ico once the HWND exists.
         hub_win.events.shown += lambda: apply_window_icon(hub_win, ICON_PATH)
-        hub_win.events.loaded += lambda: apply_window_icon(hub_win, ICON_PATH)
         hub_win.events.closing += hub_manager.handle_hub_window_closing
         hub_win.events.closed += lambda: hub_manager.shutdown_all()
+        reveal_cancel = reveal_window_when_ready(
+            hub_win,
+            icon_path=ICON_PATH,
+            should_show=lambda: not hub_manager.is_hub_hidden_or_shutting_down(),
+        )
         _publish_instance()
 
         # Persist WebView2/WebKit localStorage (theme choice) across restarts.
@@ -270,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
 
         webview.start(**start_kwargs)
     except Exception:
+        if reveal_cancel is not None:
+            reveal_cancel()
         return _run_browser_fallback(
             url,
             server,
@@ -279,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
             cleanup_fn=_cleanup_instance,
         )
     finally:
+        if reveal_cancel is not None:
+            reveal_cancel()
         _cleanup_instance()
         hub_manager.shutdown_all()
         server.should_exit = True

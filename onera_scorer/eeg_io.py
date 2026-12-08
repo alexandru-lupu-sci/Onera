@@ -134,13 +134,20 @@ def map_stage_to_int(raw_stage: object, use_rk: bool) -> int:
     return 0
 
 
+_RK_STATUS_STAGE_RE = re.compile(r"\b(N1|N2|N3|ART)\b")
+_RK_STATUS_STAGE_MAP = {"N1": "S1", "N2": "S2", "N3": "S3", "ART": "MT"}
+_AASM_STATUS_STAGE_RE = re.compile(r"\b(S1|S2|S3|S4|MT)\b")
+_AASM_STATUS_STAGE_MAP = {"S1": "N1", "S2": "N2", "S3": "N3", "S4": "N3", "MT": "ART"}
+
+
 def _sanitize_export_status(status: object, use_rk: bool) -> str:
-    """Flatten whitespace for single-line table cells and rewrite ``S4->N3``/``MT->ART`` in AASM."""
+    """Flatten whitespace for single-line table cells and format stage labels for AASM or R&K."""
     cleaned = str(status or "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
-    if not use_rk and cleaned:
-        cleaned = re.sub(r"\bS4\b", "N3", cleaned)
-        cleaned = re.sub(r"\bMT\b", "ART", cleaned)
-    return cleaned
+    if not cleaned:
+        return cleaned
+    if use_rk:
+        return _RK_STATUS_STAGE_RE.sub(lambda m: _RK_STATUS_STAGE_MAP[m.group(1)], cleaned)
+    return _AASM_STATUS_STAGE_RE.sub(lambda m: _AASM_STATUS_STAGE_MAP[m.group(1)], cleaned)
 
 
 def scan_recordings(root_dir: str | Path) -> dict[str, Path]:

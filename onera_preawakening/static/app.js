@@ -177,6 +177,7 @@
     widgets.recCombo = PA.createComboBox($("rec_combobox"), PA.selectRecording);
     widgets.eventMarkersMs = PA.createMultiSelect($("event_markers_ms"), function () {
       PA.scheduleTargetUpdate(false);
+      if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
     }, "Filter markers...");
     widgets.hypnoMarkersMs = PA.createMultiSelect($("hypno_markers_ms"), function (sel) {
       apiJson("/api/hypno/markers", {
@@ -184,21 +185,31 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ hypno_markers: sel })
       }).then(function (res) {
-        if (res.hypnogram) charts.hypno.setData(res.hypnogram);
+        if (res.hypnogram) {
+          if (state.pendingHypnoOverview) {
+            state.pendingHypnoOverview.hypnogram = res.hypnogram;
+            state.hypnoRendered = true;
+          }
+          charts.hypno.setData(res.hypnogram);
+        }
       }).catch(function () {});
     }, "Filter markers...");
-    widgets.refChannelsMs = PA.createMultiSelect($("ref_channels_ms"), null, "Filter channels...");
+    widgets.refChannelsMs = PA.createMultiSelect($("ref_channels_ms"), function () {
+      if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
+    }, "Filter channels...");
     widgets.badChannelsMs = PA.createMultiSelect($("bad_channels_ms"), function (sel) {
       if (widgets.interpChannelsMs) {
         var curInterp = widgets.interpChannelsMs.getSelected().filter(function (c) { return sel.indexOf(c) < 0; });
         widgets.interpChannelsMs.setSelected(curInterp);
       }
+      if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
     }, "Filter channels...");
     widgets.interpChannelsMs = PA.createMultiSelect($("interp_channels_ms"), function (sel) {
       if (widgets.badChannelsMs) {
         var curBad = widgets.badChannelsMs.getSelected().filter(function (c) { return sel.indexOf(c) < 0; });
         widgets.badChannelsMs.setSelected(curBad);
       }
+      if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
     }, "Filter EEG channels...");
     widgets.trajChanMs = PA.createMultiSelect($("traj_chan_ms"), function () {
       PA.scheduleTrajectoryCompute(60);
@@ -283,6 +294,7 @@
       var hidden = $("filter_val_grid").classList.toggle("hidden");
       $("toggle_filter_psds_btn").textContent = hidden ? "▸ Check Filter PSDs" : "▾ Hide Filter PSDs";
       if (!hidden) {
+        if (PA.flushPendingFilterValPsd) PA.flushPendingFilterValPsd();
         setTimeout(function () {
           charts.psdRaw.setTheme(PA.currentTheme);
           charts.psdFilt.setTheme(PA.currentTheme);
@@ -380,10 +392,14 @@
     }
 
     // Import & Targeting
-    $("scan_dirs_btn").onclick = PA.scanDirectories;
+    $("scan_dirs_btn").onclick = function () { PA.scanDirectories({ source: "single", force: true }); };
+    if ($("stop_scan_btn")) $("stop_scan_btn").onclick = function () { PA.cancelActiveScan(); };
     ["data_dir_input", "markers_dir_input"].forEach(function (id) {
+      $(id).addEventListener("input", function () {
+        if (PA.syncFolderInputsFrom) PA.syncFolderInputsFrom("single");
+      });
       $(id).addEventListener("keydown", function (e) {
-        if (e.key === "Enter") PA.scanDirectories();
+        if (e.key === "Enter") PA.scanDirectories({ source: "single", force: true });
       });
     });
     $("awake_marker_select").onchange = function () { PA.scheduleTargetUpdate(false); };
@@ -415,17 +431,26 @@
     };
 
     [
-      ["emg_slider", "emg_val", " µV"],
-      ["step_slider", "step_val", " µV/ms"],
-      ["ptp_slider", "ptp_val", " µV"],
-      ["flat_slider", "flat_val", " µV"]
+      ["flat", "flat_enabled_chk", "flat_slider"],
+      ["ptp", "ptp_enabled_chk", "ptp_slider"],
+      ["step", "step_enabled_chk", "step_slider"],
+      ["emg", "emg_enabled_chk", "emg_slider"]
     ].forEach(function (cfg) {
-      var sl = $(cfg[0]), lbl = $(cfg[1]), unit = cfg[2];
-      sl.oninput = function () {
-        lbl.textContent = sl.value + unit;
-        PA.syncSliderTrack(sl);
-        PA.scheduleArtifactEvaluate();
-      };
+      var key = cfg[0], chk = $(cfg[1]), sl = $(cfg[2]);
+      if (sl) {
+        sl.oninput = function () {
+          PA.syncArtifactCriterionUI(key);
+          PA.scheduleArtifactEvaluate();
+          if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
+        };
+      }
+      if (chk) {
+        chk.onchange = function () {
+          PA.syncArtifactCriterionUI(key);
+          PA.scheduleArtifactEvaluate();
+          if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
+        };
+      }
     });
 
     // Spectral PSD & 1/f Aperiodic
@@ -585,18 +610,22 @@
       PA.downloadTableFile("master", fmt);
     };
     $("export_save_btn").onclick = function () {
+      var btn = $("export_save_btn");
+      if (btn && btn.disabled) return;
       var fmt = ($("export_format_select") && $("export_format_select").value) || "xlsx";
+      var payload = {
+        table: "master",
+        fmt: fmt,
+        save_dir: $("export_dir_input").value,
+        filename: $("export_filename_input").value,
+        groups: PA.getSelectedExportGroups(),
+        wide_scope: state.exportWideScope || "summary"
+      };
+      PA.setButtonBusy(btn, true, "Saving…");
       apiJson("/api/export/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          table: "master",
-          fmt: fmt,
-          save_dir: $("export_dir_input").value,
-          filename: $("export_filename_input").value,
-          groups: PA.getSelectedExportGroups(),
-          wide_scope: state.exportWideScope || "summary"
-        })
+        body: JSON.stringify(payload)
       }).then(function (res) {
         var st = $("export_save_callout");
         st.className = "onera-callout is-success";
@@ -607,6 +636,8 @@
         st.className = "onera-callout is-danger";
         st.textContent = "❌ Failed to save: " + err.message;
         st.classList.remove("hidden");
+      }).finally(function () {
+        PA.setButtonBusy(btn, false);
       });
     };
 
@@ -634,8 +665,15 @@
         state.drilldownRecKey = initSt.drilldown_recording_key;
         state.drilldownRecLabel = initSt.current_recording_label || initSt.drilldown_recording_key;
       }
-      if (initSt.scanned) {
+      if (initSt.active_scan_job_id) {
+        PA.subscribeScanProgress(initSt.active_scan_job_id, { source: state.appMode, autoBoot: false });
+      } else if (initSt.scanned) {
         PA.renderOverview(initSt);
+      } else if (initSt.auto_scan_saved && initSt.data_dir) {
+        PA.scanDirectories({ source: "single", autoBoot: true, force: false });
+      }
+      if (initSt.artifact_config && PA.applyArtifactConfigToUI) {
+        PA.applyArtifactConfigToUI(initSt.artifact_config);
       }
       PA.updateDrilldownBanner();
       if (initSt.has_preprocessed) {

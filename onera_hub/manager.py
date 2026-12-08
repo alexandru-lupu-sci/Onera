@@ -27,6 +27,7 @@ from onera_common.paths import (
     VALID_THEMES,
     load_saved_theme,
     save_theme,
+    theme_background_color,
 )
 from onera_common.server import pick_free_port
 from scripts.update_onera import (
@@ -41,6 +42,8 @@ from scripts.update_onera import (
 )
 
 APP_ORDER = ("scorer", "preawakening")
+DEFAULT_REVEAL_SETTLE_SECONDS = 0.05
+DEFAULT_REVEAL_FAILSAFE_SECONDS = 1.8
 
 
 @dataclass(frozen=True)
@@ -218,6 +221,98 @@ def focus_native_window(window: Any) -> None:
         pass
 
 
+def reveal_window_when_ready(
+    window: Any,
+    *,
+    icon_path: Path = ICON_PATH,
+    settle_seconds: float = DEFAULT_REVEAL_SETTLE_SECONDS,
+    failsafe_seconds: float = DEFAULT_REVEAL_FAILSAFE_SECONDS,
+    should_show: Callable[[], bool] | None = None,
+) -> Callable[[], None]:
+    """Reveal a hidden pywebview window once ``loaded`` fires, with a failsafe timer.
+
+    Returns an idempotent cancellation callback that disarms pending timers.
+    """
+    lock = threading.Lock()
+    done = False
+    timers: list[threading.Timer] = []
+
+    def _cancel() -> None:
+        nonlocal done
+        with lock:
+            done = True
+            pending = list(timers)
+            timers.clear()
+        for t in pending:
+            t.cancel()
+
+    def _reveal_once() -> None:
+        nonlocal done
+        with lock:
+            if done:
+                return
+            done = True
+            pending = list(timers)
+            timers.clear()
+        for t in pending:
+            t.cancel()
+        if should_show is not None:
+            try:
+                if not should_show():
+                    return
+            except Exception:
+                return
+        try:
+            apply_window_icon(window, icon_path)
+        except Exception:
+            pass
+        try:
+            window.show()
+        except Exception:
+            pass
+        try:
+            apply_window_icon(window, icon_path)
+        except Exception:
+            pass
+
+    def _on_loaded() -> None:
+        try:
+            apply_window_icon(window, icon_path)
+        except Exception:
+            pass
+        if settle_seconds <= 0:
+            _reveal_once()
+            return
+        with lock:
+            if done:
+                return
+            settle_timer = threading.Timer(float(settle_seconds), _reveal_once)
+            settle_timer.daemon = True
+            timers.append(settle_timer)
+            settle_timer.start()
+
+    failsafe_timer = threading.Timer(max(0.5, float(failsafe_seconds)), _reveal_once)
+    failsafe_timer.daemon = True
+    with lock:
+        timers.append(failsafe_timer)
+
+    try:
+        window.events.loaded += _on_loaded
+        window.events.closed += _cancel
+    except Exception:
+        _reveal_once()
+        return _cancel
+
+    failsafe_timer.start()
+    try:
+        if window.events.loaded.is_set():
+            _on_loaded()
+    except Exception:
+        pass
+
+    return _cancel
+
+
 class ChildWindowApi:
     """Bridge exposed as `window.pywebview.api` inside child native app windows."""
 
@@ -375,6 +470,11 @@ class HubManager:
         with self._lock:
             return self._has_active_apps_locked() or self._is_maintenance_running_locked()
 
+    def is_hub_hidden_or_shutting_down(self) -> bool:
+        """Return ``True`` when the Hub window is intentionally hidden or shutting down."""
+        with self._lock:
+            return self._hub_hidden or self._shutting_down
+
     def handle_hub_window_closing(self) -> bool:
         """Intercept Hub window close: hide instead of exiting when child apps are active."""
         win_to_hide: Any = None
@@ -425,13 +525,15 @@ class HubManager:
             win = self._hub_window
             native_mode = self._native_mode
             hub_url = self._hub_url
+            theme = self._theme
 
         if native_mode and win is not None and not prefer_browser:
             threading.Thread(target=self._show_and_focus_hub, args=(win,), daemon=True).start()
             return {"ok": True, "action": "shown"}
 
         if hub_url:
-            threading.Thread(target=webbrowser.open, args=(hub_url,), daemon=True).start()
+            target_url = hub_url if "?" in hub_url else f"{hub_url}?theme={theme}"
+            threading.Thread(target=webbrowser.open, args=(target_url,), daemon=True).start()
         return {"ok": True, "action": "opened_browser"}
 
     @property
@@ -784,6 +886,10 @@ class HubManager:
                 focus_native_window(inst.window)
                 return
             title = inst.spec.window_title
+            current_theme = self._theme
+            bg_color = theme_background_color(current_theme)
+            if inst.port is not None:
+                app_url = f"http://127.0.0.1:{inst.port}/?theme={current_theme}"
 
         api = ChildWindowApi(app_id, self)
         try:
@@ -794,8 +900,13 @@ class HubManager:
                 height=860,
                 min_size=(900, 600),
                 resizable=True,
+                hidden=True,
+                background_color=bg_color,
                 js_api=api,
             )
+            if win is None:
+                self._fallback_to_browser(app_id, gen, app_url)
+                return
             api.bind_window(win)
         except Exception:
             self._fallback_to_browser(app_id, gen, app_url)
@@ -809,14 +920,27 @@ class HubManager:
             inst.window = win
             inst.js_api = api
 
+        def _can_show_child() -> bool:
+            with self._lock:
+                cur = self._apps[app_id]
+                return (not self._shutting_down) and cur.generation == gen and cur.window is win
+
         try:
             # Apply icon immediately and on shown/loaded because native handle readiness varies by backend.
             win.events.shown += lambda w=win: apply_window_icon(w, ICON_PATH)
-            win.events.loaded += lambda w=win: apply_window_icon(w, ICON_PATH)
             win.events.closed += lambda a=app_id, g=gen, w=win: self._on_child_window_closed(a, g, w)
             apply_window_icon(win, ICON_PATH)
+            reveal_window_when_ready(
+                win,
+                icon_path=ICON_PATH,
+                failsafe_seconds=DEFAULT_REVEAL_FAILSAFE_SECONDS,
+                should_show=_can_show_child,
+            )
         except Exception:
-            pass
+            try:
+                win.show()
+            except Exception:
+                pass
 
         self._broadcast_state()
 

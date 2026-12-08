@@ -25,7 +25,7 @@ from scipy import optimize as scipy_optimize
 from scipy import signal as scipy_signal
 import yasa
 
-from .core import detect_lr_pairs, df_to_records, filter_valid_bands, sanitize_json_value
+from .core import build_backward_bin_edges, detect_lr_pairs, df_to_records, filter_valid_bands, sanitize_json_value
 from .dsp_core import aggregate_psd_uv
 from .extended_analysis import (
     compute_posterior_hot_zone,
@@ -47,11 +47,12 @@ def _fit_single_spectrum_1f(
 
     Fits ``log10(P) = offset - exponent * log10(f) + sum Gaussians`` across four stages
     (robust ``soft_l1`` baseline -> iterative MAD-thresholded peak extraction -> bounded
-    multi-Gaussian fit pruning ``< 0.75 * min_peak_height`` -> OLS refit + joint
-    bounded refinement with ``exponent`` in ``[-2, 8]``). Returns ``None`` if ``< 6``
-    finite positive bins lie in ``[fmin, fmax]`` Hz; otherwise returns dict with
-    ``freqs``, ``exponent``, ``offset``, ``r_squared``, ``mae`` (log10 units), sorted
-    ``peaks``, ``aperiodic_db``, ``full_fit_db``, and ``periodic_db``.
+    multi-Gaussian fit pruning ``< 0.75 * min_peak_height`` or boundary-pinned peaks ->
+    OLS refit + iterative joint bounded refinement dropping edge-sliding peaks with
+    ``exponent`` in ``[-2, 8]``). Returns ``None`` if ``< 6`` finite positive bins lie
+    in ``[fmin, fmax]`` Hz; otherwise returns dict with ``freqs``, ``exponent``,
+    ``offset``, ``r_squared``, ``mae`` (log10 units), sorted ``peaks``,
+    ``aperiodic_db``, ``full_fit_db``, and ``periodic_db``.
     """
     f_arr = np.asarray(freqs, dtype=np.float64)
     p_arr = np.asarray(psd_uv, dtype=np.float64)
@@ -81,6 +82,14 @@ def _fit_single_spectrum_1f(
     sigma_lo = max(0.15, float(bw_limits[0]) / 2.3548)
     sigma_hi = max(sigma_lo + 0.1, float(bw_limits[1]) / 2.3548)
     df_step = float(np.median(np.diff(f_sub))) if len(f_sub) > 1 else 0.25
+    f_lo = float(f_sub[0])
+    f_hi = float(f_sub[-1])
+    # Reject Gaussians whose center slides within half a frequency bin of either fit-range edge.
+    edge_margin = max(1e-3, min(0.5 * df_step, 0.25))
+    min_ret = float(min_peak_height) * 0.75
+
+    def _is_valid_peak(c_k: float, a_k: float) -> bool:
+        return a_k >= min_ret and (f_lo + edge_margin) < c_k < (f_hi - edge_margin)
 
     peaks_init: list[tuple[float, float, float]] = []
     work_res = flat_res.copy()
@@ -140,12 +149,11 @@ def _fit_single_spectrum_1f(
         except Exception:
             best_p = p0
 
-        min_ret = float(min_peak_height) * 0.75
         for k in range(n_pk):
             c_k = float(best_p[3 * k])
             a_k = float(best_p[3 * k + 1])
             s_k = float(best_p[3 * k + 2])
-            if a_k >= min_ret:
+            if _is_valid_peak(c_k, a_k):
                 retained_params.append((c_k, a_k, s_k))
                 g_total += a_k * np.exp(-0.5 * ((f_sub - c_k) / s_k) ** 2)
 
@@ -155,9 +163,9 @@ def _fit_single_spectrum_1f(
     ap_offset = float(coef[0])
     ap_exponent = float(coef[1])
 
-    if retained_params:
+    while retained_params:
         n_ret = len(retained_params)
-        jp0: list[float] = [ap_offset, ap_exponent]
+        jp0: list[float] = [ap_offset, float(np.clip(ap_exponent, -2.0, 8.0))]
         jlb: list[float] = [-np.inf, -2.0]
         jub: list[float] = [np.inf, 8.0]
         for c_k, a_k, s_k in retained_params:
@@ -180,22 +188,6 @@ def _fit_single_spectrum_1f(
                 max_nfev=200,
             )
             jbest = jopt.x
-            ap_offset = float(jbest[0])
-            ap_exponent = float(jbest[1])
-            g_total = np.zeros_like(y)
-            min_ret = float(min_peak_height) * 0.75
-            for k in range(n_ret):
-                c_k = float(jbest[2 + 3 * k])
-                a_k = float(jbest[2 + 3 * k + 1])
-                s_k = float(jbest[2 + 3 * k + 2])
-                if a_k >= min_ret:
-                    g_total += a_k * np.exp(-0.5 * ((f_sub - c_k) / s_k) ** 2)
-                    peaks_final.append({
-                        "cf_hz": round(c_k, 2),
-                        "power_log10": round(a_k, 4),
-                        "power_db": round(a_k * 10.0, 2),
-                        "bw_hz": round(s_k * 2.3548, 2),
-                    })
         except Exception:
             for c_k, a_k, s_k in retained_params:
                 peaks_final.append({
@@ -204,6 +196,41 @@ def _fit_single_spectrum_1f(
                     "power_db": round(a_k * 10.0, 2),
                     "bw_hz": round(s_k * 2.3548, 2),
                 })
+            break
+
+        next_params: list[tuple[float, float, float]] = []
+        for k in range(n_ret):
+            c_k = float(jbest[2 + 3 * k])
+            a_k = float(jbest[2 + 3 * k + 1])
+            s_k = float(jbest[2 + 3 * k + 2])
+            if _is_valid_peak(c_k, a_k):
+                next_params.append((c_k, a_k, s_k))
+
+        if len(next_params) == n_ret:
+            ap_offset = float(jbest[0])
+            ap_exponent = float(jbest[1])
+            g_total = np.zeros_like(y)
+            for c_k, a_k, s_k in next_params:
+                g_total += a_k * np.exp(-0.5 * ((f_sub - c_k) / s_k) ** 2)
+                peaks_final.append({
+                    "cf_hz": round(c_k, 2),
+                    "power_log10": round(a_k, 4),
+                    "power_db": round(a_k * 10.0, 2),
+                    "bw_hz": round(s_k * 2.3548, 2),
+                })
+            break
+
+        # Drop boundary-sliding or sub-threshold Gaussians and refit aperiodic baseline/remaining peaks.
+        retained_params = next_params
+        g_total = np.zeros_like(y)
+        for c_k, a_k, s_k in retained_params:
+            g_total += a_k * np.exp(-0.5 * ((f_sub - c_k) / s_k) ** 2)
+        coef, _, _, _ = np.linalg.lstsq(A, y - g_total, rcond=None)
+        ap_offset = float(coef[0])
+        ap_exponent = float(coef[1])
+        peaks_final = []
+
+    if peaks_final:
         peaks_final.sort(key=lambda pk: pk["power_db"], reverse=True)
 
     ap_line = ap_offset - ap_exponent * log_f
@@ -370,11 +397,8 @@ def compute_trajectory_data(
 
     bin_w_sec = max(15.0, min(300.0, float(bin_sec)))
     bin_w_min = bin_w_sec / 60.0
-    n_bins = max(1, int(math.ceil(dur_min / bin_w_min - 1e-9)))
     # Anchor bins backward from t=0.0 so the final bin sits flush against awakening on partial windows.
-    bin_edges = [max(-dur_min, -i * bin_w_min) for i in range(n_bins, -1, -1)]
-    bin_edges[0] = -dur_min
-    bin_edges[-1] = 0.0
+    bin_edges = build_backward_bin_edges(dur_min, bin_w_min)
 
     f_hi_max = float(freqs[-1]) if freqs.size else 45.0
     ratio_bands = [

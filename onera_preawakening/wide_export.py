@@ -3,7 +3,7 @@
 Normalizes variable names to ASCII snake_case (``uV2``, ``_pct``, ``_per_min``, ``1f``,
 leading-digit ``v_`` prefix, case-insensitive deduplication), preserves recording order
 with integer-sorted 1-based awakenings, supports ``summary`` vs ``all_channels`` scopes,
-and renames breathing rate ``*_bpm`` -> ``*_br_min`` to disambiguate from cardiac BPM.
+and preserves/falls back to ``*_br_min`` breathing-rate naming to disambiguate from cardiac BPM.
 """
 
 from __future__ import annotations
@@ -205,7 +205,7 @@ def _build_id_qc_section(
     id_cols = (
         ["participant", "night_condition", "recording", "awakening", "qc_flag", "Clean_EEG_Epochs", "Total_EEG_Epochs", "Retention_pct", "overrides_applied"]
         if is_study
-        else ["recording", "awakening", "Clean_EEG_Epochs", "Total_EEG_Epochs", "Retention_pct"]
+        else ["recording", "awakening", "Clean_EEG_Epochs", "Total_EEG_Epochs", "Retention_pct", "overrides_applied"]
     )
     id_vals_all: list[dict[str, Any]] = []
     flagged_rows: list[bool] = [False for _ in key_order]
@@ -268,6 +268,13 @@ def _build_id_qc_section(
                     qc_flag = _first_non_empty_str(sub.iloc[0].to_dict(), ("QC_Flag",))
                     if qc_flag:
                         break
+        if ov_str is None:
+            for gmap in grouped.values():
+                sub = gmap.get(k)
+                if sub is not None and not sub.empty and "Overrides_Applied" in sub.columns:
+                    ov_str = _first_non_empty_str(sub.iloc[0].to_dict(), ("Overrides_Applied",))
+                    if ov_str:
+                        break
 
         d["Clean_EEG_Epochs"] = clean_ep
         d["Total_EEG_Epochs"] = tot_ep
@@ -275,6 +282,10 @@ def _build_id_qc_section(
         if is_study:
             d["qc_flag"] = qc_flag or "OK"
             d["overrides_applied"] = ov_str or "None"
+        elif ov_str and ov_str.lower() != "none":
+            d["overrides_applied"] = ov_str
+        else:
+            d["overrides_applied"] = None
         if _is_flagged_str(qc_flag):
             flagged_rows[ri] = True
         id_vals_all.append(d)
@@ -789,7 +800,7 @@ def _build_complexity_section(
         ("Perm_Entropy", "Perm_Entropy_Mean", 4),
         ("Spectral_Entropy", "Spectral_Entropy_Mean", 4),
         ("Hjorth_Activity_uV2", "Hjorth_Activity_Mean_uV2", 2),
-        ("Hjorth_Mobility", "Hjorth_Mobility_Mean", 4),
+        ("Hjorth_Mobility_Hz", "Hjorth_Mobility_Mean_Hz", 4),
         ("Hjorth_Complexity", "Hjorth_Complexity_Mean", 4),
     ]
     ch_order_co: list[str] = []
@@ -807,7 +818,7 @@ def _build_complexity_section(
                 f"{ch}_LZC",
                 f"{ch}_Perm_Entropy",
                 f"{ch}_Spectral_Entropy",
-                f"{ch}_Hjorth_Mobility",
+                f"{ch}_Hjorth_Mobility_Hz",
                 f"{ch}_Hjorth_Complexity",
             ])
 
@@ -817,15 +828,21 @@ def _build_complexity_section(
         sub = co_map.get(k)
         if sub is not None and not sub.empty:
             for src, dst, nd in comp_metrics:
-                if src in sub.columns:
-                    vals = pd.to_numeric(sub[src], errors="coerce").dropna()
+                src_col = src if src in sub.columns else (
+                    "Hjorth_Mobility" if src == "Hjorth_Mobility_Hz" and "Hjorth_Mobility" in sub.columns else None
+                )
+                if src_col:
+                    vals = pd.to_numeric(sub[src_col], errors="coerce").dropna()
                     if not vals.empty:
                         d[dst] = round(float(vals.mean()), nd)
             if scope_all and "Channel" in sub.columns:
                 for _, crow in sub.iterrows():
                     ch_n = str(crow["Channel"])
-                    for src in ("LZC", "Perm_Entropy", "Spectral_Entropy", "Hjorth_Mobility", "Hjorth_Complexity"):
-                        v = _safe_float(crow.get(src))
+                    for src in ("LZC", "Perm_Entropy", "Spectral_Entropy", "Hjorth_Mobility_Hz", "Hjorth_Complexity"):
+                        raw_v = crow.get(src)
+                        if raw_v is None and src == "Hjorth_Mobility_Hz":
+                            raw_v = crow.get("Hjorth_Mobility")
+                        v = _safe_float(raw_v)
                         if v is not None:
                             d[f"{ch_n}_{src}"] = round(v, 4)
         co_vals_all.append(d)
@@ -924,9 +941,9 @@ def _build_physiology_section(
     key_order: list[tuple[Any, ...]],
     ph_map: dict[tuple[Any, ...], pd.DataFrame],
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Extract ECG/HRV, EMG atonia/twitch, and respiration columns (renaming breathing ``*_bpm`` -> ``*_br_min``)."""
+    """Extract ECG/HRV, EMG atonia/twitch, and respiration columns (retaining ``*_br_min`` fallback for legacy tables)."""
     ph_skip = {"Participant", "Night_Condition", "Recording", "Awakening", "QC_Flag", "Overrides_Applied"}
-    # Disambiguate breaths/min from cardiac beats/min in flat wide statistical tables.
+    # Legacy fallback in case an older physiology table still carries *_bpm breathing columns.
     phys_col_rename = {
         "Mean_Breathing_Rate_bpm": "Mean_Breathing_Rate_br_min",
         "Resp_Delta_bpm": "Resp_Delta_br_min",

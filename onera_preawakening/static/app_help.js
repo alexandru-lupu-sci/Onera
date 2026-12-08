@@ -64,7 +64,7 @@
           title: "Controls & unlocking analysis",
           listTag: "ul",
           list: [
-            "<strong>Threshold Sliders:</strong> Adjust <strong>Epoch Length</strong> or any of the four threshold sliders—retention counts across every awakening and the three summary charts update immediately without re-running Step 2.",
+            "<strong>Threshold Sliders &amp; Toggles:</strong> Adjust <strong>Epoch Length</strong> or any of the four threshold sliders, or uncheck a criterion's toggle to skip that check completely for this recording—retention counts across every awakening and the three summary charts update immediately without re-running Step 2.",
             "<strong>Awakenings Retention Chips:</strong> Click any awakening chip (<code>A#1</code>, <code>A#2</code>, ...) to inspect its before/after PSD curves and rejection breakdown.",
             "<strong>Confirm &amp; Unlock:</strong> Click <strong>✓ Confirm Artifact Rejection &amp; Unlock Analysis</strong> once you are happy with the thresholds to unlock all analysis modules below (and collapse Setup Pipeline if <strong>Auto-collapse after confirm</strong> is checked)."
           ]
@@ -331,7 +331,7 @@
             "<strong>Scan &amp; select recordings:</strong> Enter your <strong>Raw Data Directory</strong> (leave <strong>Markers / Scoring Directory</strong> blank if both live in the same folder tree), click <strong>Scan Study Folders</strong>, and keep the recordings you want checked in the table.",
             "<strong>Verify Global Settings &amp; QC Thresholds:</strong> Check the summary pills in Section 2 (click <strong>Edit Global Settings</strong> if you need to adjust channels, filters, or awakening markers in Single Recording mode) and set your <strong>Clean %</strong> / <strong>Clean Epochs</strong> limits.",
             "<strong>Run Batch Analysis:</strong> Click <strong>▶ Run Batch Analysis</strong> and watch the live progress bar and QC Matrix fill in recording by recording.",
-            "<strong>Inspect &amp; fix exceptions (optional):</strong> Switch the QC Matrix filter to <strong>Flagged / Errors Only</strong>, click any flagged chip (e.g., <code>A#3</code>) to fix just that recording, and click <strong>← Back to Batch Export</strong> to recalculate it cleanly.",
+            "<strong>Inspect &amp; fix exceptions (optional):</strong> Switch the QC Matrix filter to <strong>Flagged / Errors Only</strong>, click any flagged chip (e.g., <code>A#3</code>) to fix just that recording, and click <strong>✓ Apply &amp; Return to Batch</strong> to recalculate it in the background.",
             "<strong>Export the combined study workbook:</strong> Choose which study sheets and format (<code>.xlsx</code> or <code>.csv / .zip</code>) to include in Section 4, preview the tabs, and click <strong>Save to Folder</strong> or <strong>⬇ Browser Download</strong>."
           ]
         }

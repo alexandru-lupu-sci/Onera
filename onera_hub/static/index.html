@@ -3,6 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      var t = "light";
+      try {
+        var q = new URLSearchParams(window.location.search || "").get("theme");
+        if (q === "light" || q === "night" || q === "dark") {
+          t = q;
+          try { localStorage.setItem("onera-theme-v2", q); } catch (e) {}
+        } else {
+          var s = localStorage.getItem("onera-theme-v2");
+          if (s === "light" || s === "night" || s === "dark") t = s;
+        }
+      } catch (e) {}
+      var r = document.documentElement;
+      r.dataset.theme = t;
+      r.classList.toggle("dark", t === "dark");
+      r.classList.toggle("night", t === "night");
+    })();
+  </script>
+  <style>
+    :where(html, body) { background-color: #f6f7f9; color: #1e242c; }
+    :where(html[data-theme="night"], html[data-theme="night"] body) { background-color: #0e141f; color: #e8edf5; }
+    :where(html[data-theme="dark"], html[data-theme="dark"] body) { background-color: #000000; color: #d4d8de; }
+  </style>
   <title>Onera Hub</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/base.css" />
@@ -18,7 +42,7 @@
         </div>
         <div class="header-brand">
           <div class="brand-title-row">
-            <button type="button" id="brand_moon_btn" class="brand-moon-btn" aria-label="Onera moon" aria-pressed="false">
+            <button type="button" id="brand_moon_btn" class="brand-moon-btn" tabindex="-1" aria-label="Onera moon" aria-pressed="false">
               <svg class="brand-moon-svg" viewBox="0 0 24 24" aria-hidden="true">
                 <g class="brand-moon-stars">
                   <g class="moon-star moon-star-1">

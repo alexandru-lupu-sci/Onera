@@ -599,3 +599,9 @@ html.onera-theme-transition input[type="range"]::-webkit-slider-thumb {
   border: 0;
   display: block;
 }
+
+/* Suppress WebView2's automatic initial focus outline until the user navigates with keyboard Tab. */
+html.onera-suppress-initial-focus :focus,
+html.onera-suppress-initial-focus :focus-visible {
+  outline: none !important;
+}

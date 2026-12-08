@@ -307,3 +307,25 @@ def detect_lr_pairs(ch_names: list[str]) -> list[tuple[str, str, str]]:
 
 # Backward-compatible private alias imported by extended_analysis and analysis.py.
 _detect_lr_pairs = detect_lr_pairs
+
+
+def build_backward_bin_edges(
+    dur_min: float,
+    bin_w_min: float,
+    min_edge_min: float = 1.0 / 60.0,
+) -> list[float]:
+    """Build backward-anchored bin edges over ``[-dur_min, 0.0]`` min.
+
+    Anchors bins backward from awakening (``0.0``) by ``bin_w_min`` and absorbs
+    negligible leading residuals (width ``< min(min_edge_min, 0.5 * bin_w_min)``,
+    default ``1.0 s``) into the first full bin so 1-sample / float remainders
+    cannot create phantom zero-width boundary bins (e.g. ``[-10.0, -10.0]``).
+    """
+    n_bins = max(1, int(math.ceil(dur_min / bin_w_min - 1e-9)))
+    bin_edges = [max(-dur_min, -i * bin_w_min) for i in range(n_bins, -1, -1)]
+    bin_edges[0] = -dur_min
+    bin_edges[-1] = 0.0
+    edge_tol = min(float(min_edge_min), 0.5 * bin_w_min)
+    if len(bin_edges) > 2 and (bin_edges[1] - bin_edges[0]) < edge_tol:
+        bin_edges.pop(1)
+    return bin_edges

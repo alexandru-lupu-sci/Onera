@@ -50,6 +50,17 @@ class ScanRequest(BaseModel):
 
     data_dir: str
     markers_dir: str = ""
+    persist: bool = True
+    auto_boot: bool = False
+    force: bool = True
+    scan_id: str | None = None
+
+
+class ScanCancelRequest(BaseModel):
+    """Cooperative cancellation payload identifying an active scan by ``scan_id`` or ``job_id``."""
+
+    scan_id: str | None = None
+    job_id: str | None = None
 
 
 class SelectRecordingRequest(BaseModel):
@@ -95,12 +106,16 @@ class AwakeningSelectRequest(BaseModel):
 
 
 class ArtifactsEvaluateRequest(BaseModel):
-    """Artifact rejection thresholds: ``flat_uv``/``ptp_uv``/``emg_uv`` (uV) and ``step_uv_ms`` (uV/ms)."""
+    """Artifact rejection thresholds and enabled flags: ``flat_uv``/``ptp_uv``/``emg_uv`` (uV), ``step_uv_ms`` (uV/ms), and ``*_enabled``."""
 
     flat_uv: float = 0.5
     ptp_uv: float = 400.0
     step_uv_ms: float = 50.0
     emg_uv: float = 100.0
+    flat_enabled: bool = True
+    ptp_enabled: bool = True
+    step_enabled: bool = True
+    emg_enabled: bool = True
 
 
 class SpectralComputeRequest(BaseModel):
@@ -225,6 +240,10 @@ class StudyCommitRequest(BaseModel):
     ptp_uv: float | None = None
     step_uv_ms: float | None = None
     emg_uv: float | None = None
+    flat_enabled: bool | None = None
+    ptp_enabled: bool | None = None
+    step_enabled: bool | None = None
+    emg_enabled: bool | None = None
     rem_eog_ch1: str | None = None
     rem_eog_ch2: str | None = None
     rem_min_amp_uv: float | None = None
@@ -234,6 +253,8 @@ class StudyCommitRequest(BaseModel):
     phys_ecg_ch: str | None = None
     phys_emg_ch: str | None = None
     phys_resp_ch: str | None = None
+    fast_exit: bool = False
+    background: bool = False
 
 
 class StudyResetRequest(BaseModel):
@@ -329,7 +350,51 @@ async def stream_lifecycle(request: Request) -> StreamingResponse:
 def scan_dirs(req: ScanRequest) -> dict[str, Any]:
     """Scan raw EEG and marker folders and return the recording catalog overview."""
     try:
-        return manager.scan_directories(req.data_dir, req.markers_dir)
+        return manager.scan_directories(
+            req.data_dir,
+            req.markers_dir,
+            persist=req.persist,
+            auto_boot=req.auto_boot,
+            force=req.force,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/scan/start")
+def start_scan(req: ScanRequest) -> dict[str, Any]:
+    """Reuse matching scanned folders or start an async background scan job."""
+    try:
+        return manager.start_scan_job(
+            req.data_dir,
+            req.markers_dir,
+            persist=req.persist,
+            auto_boot=req.auto_boot,
+            force=req.force,
+            scan_id=req.scan_id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/scan/cancel")
+def cancel_scan(req: ScanCancelRequest | None = Body(default=None)) -> dict[str, Any]:
+    """Signal cooperative cancellation for an active directory scan job."""
+    target_id = (req.scan_id or req.job_id) if req is not None else None
+    return manager.cancel_scan_job(job_id=target_id)
+
+
+@app.get("/api/scan/progress/{job_id}")
+async def stream_scan_progress(job_id: str) -> StreamingResponse:
+    """Stream SSE progress for a directory scan job."""
+    return _stream_job_progress(job_id)
+
+
+@app.get("/api/scan/result")
+def get_scan_result(job_id: str | None = Query(default=None)) -> dict[str, Any]:
+    """Return latest directory scan overview for ``job_id`` or current session."""
+    try:
+        return manager.get_scan_result(job_id=job_id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -386,7 +451,14 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
                 yield f"data: {payload}\n\n"
                 return
             # Deduplicate 10 Hz poll ticks when status/progress fields are unchanged.
-            sig = (job.get("status"), job.get("pct"), job.get("subtitle"), job.get("error"), job.get("completed_count"))
+            sig = (
+                job.get("status"),
+                job.get("pct"),
+                job.get("subtitle"),
+                job.get("error"),
+                job.get("completed_count"),
+                job.get("matrix_rev"),
+            )
             if sig != last_sig:
                 last_sig = sig
                 yield f"data: {json.dumps(job)}\n\n"
@@ -449,9 +521,18 @@ def select_awakening(req: AwakeningSelectRequest) -> dict[str, Any]:
 
 @app.post("/api/artifacts/evaluate")
 def evaluate_artifacts(req: ArtifactsEvaluateRequest) -> dict[str, Any]:
-    """Re-evaluate 4-criterion artifact thresholds for the active awakening."""
+    """Re-evaluate 4-criterion artifact thresholds and toggles for the active awakening."""
     try:
-        return manager.evaluate_artifacts(req.flat_uv, req.ptp_uv, req.step_uv_ms, req.emg_uv)
+        return manager.evaluate_artifacts(
+            req.flat_uv,
+            req.ptp_uv,
+            req.step_uv_ms,
+            req.emg_uv,
+            flat_enabled=req.flat_enabled,
+            ptp_enabled=req.ptp_enabled,
+            step_enabled=req.step_enabled,
+            emg_enabled=req.emg_enabled,
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -713,10 +794,10 @@ async def stream_study_progress(job_id: str) -> StreamingResponse:
 
 
 @app.get("/api/study/result")
-def get_study_result() -> dict[str, Any]:
-    """Return current Batch Study QC matrix and truncated 200-row sheet previews."""
+def get_study_result(include_sheets: bool = Query(default=True)) -> dict[str, Any]:
+    """Return current Batch Study QC matrix and optional truncated 200-row sheet previews."""
     try:
-        return manager.get_study_result()
+        return manager.get_study_result(include_sheets=include_sheets)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -734,11 +815,13 @@ def enter_study_drilldown(req: StudyDrilldownRequest) -> dict[str, Any]:
 
 @app.post("/api/study/drilldown/commit")
 def commit_study_drilldown(req: StudyCommitRequest | None = Body(default=None)) -> dict[str, Any]:
-    """Commit drill-down overrides for the active recording, recompute it, and restore global defaults."""
+    """Commit drill-down overrides for the active recording, recompute it (inline or background), and restore global defaults."""
     try:
         # Exclude unset None fields so sparse override semantics preserve existing values.
-        ui_state = req.model_dump(exclude_none=True) if req is not None else None
-        return manager.commit_study_drilldown(ui_state=ui_state)
+        fast_exit = bool(req.fast_exit) if req is not None else False
+        background = bool(req.background) if req is not None else False
+        ui_state = req.model_dump(exclude_none=True, exclude={"fast_exit", "background"}) if req is not None else None
+        return manager.commit_study_drilldown(ui_state=ui_state, fast_exit=fast_exit, background=background)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

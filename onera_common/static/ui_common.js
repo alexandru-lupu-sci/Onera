@@ -714,6 +714,80 @@
     };
   }
 
+  /**
+   * Suppress WebView2's automatic initial focus ring on window startup/activation
+   * until the user explicitly navigates via keyboard Tab, preserving :focus-visible.
+   */
+  function installInitialFocusGuard() {
+    var root = document.documentElement;
+    if (!root || root.dataset.oneraFocusGuardInstalled === "1") return;
+    root.dataset.oneraFocusGuardInstalled = "1";
+
+    var SUPPRESS_CLASS = "onera-suppress-initial-focus";
+    var hasKeyboardNav = false;
+    var hasPointerInteraction = false;
+
+    root.classList.add(SUPPRESS_CLASS);
+
+    function blurInitialAutoFocus(target) {
+      if (hasKeyboardNav || hasPointerInteraction) return;
+      var el = (target && target !== global && target !== document) ? target : document.activeElement;
+      if (el && el !== document.body && el !== root && typeof el.blur === "function") {
+        try {
+          el.blur();
+        } catch (e) {}
+      }
+    }
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev && ev.key === "Tab") {
+        hasKeyboardNav = true;
+        root.classList.remove(SUPPRESS_CLASS);
+      }
+    }, true);
+
+    function markPointerInteraction() {
+      hasPointerInteraction = true;
+    }
+
+    document.addEventListener("pointerdown", markPointerInteraction, true);
+    document.addEventListener("mousedown", markPointerInteraction, true);
+
+    document.addEventListener("focusin", function (ev) {
+      if (!hasKeyboardNav && !hasPointerInteraction) {
+        blurInitialAutoFocus(ev.target);
+      }
+    }, true);
+
+    global.addEventListener("focus", function () {
+      if (!hasKeyboardNav && !hasPointerInteraction) {
+        blurInitialAutoFocus();
+        if (typeof global.requestAnimationFrame === "function") {
+          global.requestAnimationFrame(function () {
+            if (!hasKeyboardNav && !hasPointerInteraction) {
+              blurInitialAutoFocus();
+            }
+          });
+        }
+      }
+    });
+
+    blurInitialAutoFocus();
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function () {
+        blurInitialAutoFocus();
+      });
+    }
+    global.addEventListener("load", function () {
+      blurInitialAutoFocus();
+    });
+    global.addEventListener("pywebviewready", function () {
+      blurInitialAutoFocus();
+    });
+  }
+
+  installInitialFocusGuard();
+
   global.OneraCommon = {
     THEME_ORDER: THEME_ORDER,
     THEME_STORAGE_KEY: THEME_STORAGE_KEY,

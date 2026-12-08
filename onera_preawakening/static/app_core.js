@@ -124,6 +124,12 @@
     physTimer: null,
     activePreprocessES: null,
     activeBatchES: null,
+    activeScanES: null,
+    activeScanJobId: null,
+    activeScanAbort: null,
+    scanReqSeq: 0,
+    cancelledScanJobIds: {},
+    scannedDirsKey: null,
     // Batch Export & Drill-Down state
     appMode: "single",
     studyCatalog: null,
@@ -139,7 +145,23 @@
     needsSingleRefreshFromGlobal: false,
     autoScannedStudyOnce: false,
     activeStudyES: null,
+    studyStopRequested: false,
+    reprocessingRecKeys: {},
     lastStudyCompletedCount: -1,
+    lastStudyMatrixRev: -1,
+    studyResultReqSeq: 0,
+    studyMatrixScrollTop: 0,
+    studyMatrixScrollLeft: 0,
+    studyMatrixReturnScroll: null,
+    enteringDrilldown: false,
+    pendingHypnoOverview: null,
+    hypnoRendered: false,
+    pendingFilterValPsd: null,
+    filterValPsdRendered: false,
+    drilldownBaseline: null,
+    drilldownPrepReady: false,
+    drilldownWasReset: false,
+    drilldownExitPromise: null,
     // Single-Recording View Scope (Single Awakening | Mean (All) | By Condition)
     viewScope: "single",
     viewGroupBy: "event",
@@ -340,17 +362,12 @@
 
   /** Fetch or redraw module payloads when `mod` enters view or has pending dirty state. */
   function ensureModuleFresh(mod) {
-    if (!state.preprocessed) {
-      if (mod === "hypno" && charts.hypno && state.overview && state.overview.hypnogram) {
-        charts.hypno.setData(state.overview.hypnogram);
-      }
-      return;
-    }
-
     if (mod === "hypno") {
+      if (PA.flushPendingHypnoOverview) PA.flushPendingHypnoOverview();
       if (charts.hypno) charts.hypno.setTheme(PA.currentTheme);
       return;
     }
+    if (!state.preprocessed) return;
     if (mod === "spectral") {
       if (charts.spectralPsd) charts.spectralPsd.setTheme(PA.currentTheme);
       if (state.viewScope !== "single") {
@@ -782,6 +799,33 @@
     });
   }
 
+  /** Toggle a disabled loading spinner state on an action button and restore cleanly. */
+  function setButtonBusy(btn, isBusy, busyLabel) {
+    if (!btn) return;
+    if (isBusy) {
+      if (btn.dataset.origHtml === undefined) {
+        btn.dataset.origHtml = btn.innerHTML;
+      }
+      var w = btn.offsetWidth;
+      if (w > 0) btn.style.minWidth = w + "px";
+      btn.disabled = true;
+      btn.classList.add("is-busy");
+      btn.setAttribute("aria-busy", "true");
+      btn.innerHTML =
+        "<span class='btn-spinner' aria-hidden='true'></span>" +
+        "<span>" + escHtml(busyLabel || "Saving…") + "</span>";
+    } else {
+      if (btn.dataset.origHtml !== undefined) {
+        btn.innerHTML = btn.dataset.origHtml;
+        delete btn.dataset.origHtml;
+      }
+      btn.style.minWidth = "";
+      btn.disabled = false;
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+    }
+  }
+
   PA.ALL_MODULES = ALL_MODULES;
   PA.POST_PREP_MODULES = POST_PREP_MODULES;
   PA.state = state;
@@ -814,4 +858,5 @@
   PA.getRecLabel = getRecLabel;
   PA.getAwakeSubtitle = getAwakeSubtitle;
   PA.renderKpiCards = renderKpiCards;
+  PA.setButtonBusy = setButtonBusy;
 })(window);

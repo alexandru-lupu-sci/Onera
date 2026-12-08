@@ -16,7 +16,11 @@ Conventions & units:
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+import copy
+import os
 from pathlib import Path
 from typing import Any, Callable
 
@@ -175,16 +179,22 @@ def _is_leg_emg_channel(ch_name: str) -> bool:
     return any(k in u for k in ("TIB", "LEG"))
 
 
-def extract_epoch_metrics(seg_raw: mne.io.BaseRaw, ep_dur_sec: float):
+def extract_epoch_metrics(
+    seg_raw: mne.io.BaseRaw,
+    ep_dur_sec: float,
+    *,
+    return_epochs: bool = True,
+):
     """Contiguous non-overlapping epoch extraction and per-epoch PTP/step feature extraction.
 
     Drops any trailing partial epoch, excludes tibial/leg EMG leads from ``emg_picks``,
     and propagates ``seg_raw._onera_nonfin_mask`` (from un-interpolated NaN/Inf samples)
     as ``NaN`` in metric arrays for QC rejection. All amplitude/step arrays are in Volts
-    (and Volts/sample).
+    (and Volts/sample). When ``return_epochs=False``, skips allocating the 3D ``eeg_ep``
+    array and returns ``None`` in its slot.
 
     Returns:
-        7-tuple ``(eeg_ep (E, C_eeg, T_ep), eeg_ptp (E, C_eeg), eeg_step (E, C_eeg),
+        7-tuple ``(eeg_ep (E, C_eeg, T_ep) or None, eeg_ptp (E, C_eeg), eeg_step (E, C_eeg),
         emg_ptp (E, C_emg), eeg_picks, emg_picks, ep_samps)``.
     """
     sf = float(seg_raw.info["sfreq"])
@@ -204,7 +214,7 @@ def extract_epoch_metrics(seg_raw: mne.io.BaseRaw, ep_dur_sec: float):
 
     if n_ep == 0:
         return (
-            np.empty((0, len(eeg_picks), 0), dtype=np.float64),
+            np.empty((0, len(eeg_picks), 0), dtype=np.float64) if return_epochs else None,
             np.empty((0, len(eeg_picks)), dtype=np.float64),
             np.empty((0, len(eeg_picks)), dtype=np.float64),
             np.empty((0, len(emg_picks)), dtype=np.float64),
@@ -213,25 +223,28 @@ def extract_epoch_metrics(seg_raw: mne.io.BaseRaw, ep_dur_sec: float):
             ep_samps,
         )
 
-    raw_data = seg_raw.get_data()
+    raw_data = getattr(seg_raw, "_data", None)
+    if raw_data is None:
+        raw_data = seg_raw.get_data()
     raw_nonfin = getattr(seg_raw, "_onera_nonfin_mask", None)
     if len(eeg_picks) > 0:
-        eeg_ep = np.ascontiguousarray(
-            raw_data[eeg_picks, :n_used].reshape(len(eeg_picks), n_ep, ep_samps).transpose(1, 0, 2)
-        )
-        eeg_ptp = np.empty((n_ep, len(eeg_picks)), dtype=np.float64)
-        eeg_step = np.empty((n_ep, len(eeg_picks)), dtype=np.float64)
-        for ei in range(n_ep):
-            sl = eeg_ep[ei]
-            eeg_ptp[ei] = np.ptp(sl, axis=1)
-            eeg_step[ei] = np.max(np.abs(np.diff(sl, axis=1)), axis=1)
+        n_eeg = len(eeg_picks)
+        eeg_ep = np.empty((n_ep, n_eeg, ep_samps), dtype=np.float64) if return_epochs else None
+        eeg_ptp = np.empty((n_ep, n_eeg), dtype=np.float64)
+        eeg_step = np.empty((n_ep, n_eeg), dtype=np.float64)
+        for ci, p in enumerate(eeg_picks):
+            ch_ep = raw_data[int(p), :n_used].reshape(n_ep, ep_samps)
+            if eeg_ep is not None:
+                eeg_ep[:, ci, :] = ch_ep
+            eeg_ptp[:, ci] = np.ptp(ch_ep, axis=1)
+            eeg_step[:, ci] = np.max(np.abs(np.diff(ch_ep, axis=1)), axis=1)
         if raw_nonfin is not None and raw_nonfin.shape[0] == raw_data.shape[0] and raw_nonfin.shape[1] >= n_used:
-            nf_eeg = raw_nonfin[eeg_picks, :n_used].reshape(len(eeg_picks), n_ep, ep_samps).transpose(1, 0, 2)
+            nf_eeg = raw_nonfin[eeg_picks, :n_used].reshape(n_eeg, n_ep, ep_samps).transpose(1, 0, 2)
             nf_ep_eeg = np.any(nf_eeg, axis=2)
             eeg_ptp[nf_ep_eeg] = np.nan
             eeg_step[nf_ep_eeg] = np.nan
     else:
-        eeg_ep = np.empty((n_ep, 0, ep_samps), dtype=np.float64)
+        eeg_ep = np.empty((n_ep, 0, ep_samps), dtype=np.float64) if return_epochs else None
         eeg_ptp = np.empty((n_ep, 0), dtype=np.float64)
         eeg_step = np.empty((n_ep, 0), dtype=np.float64)
 
@@ -247,6 +260,47 @@ def extract_epoch_metrics(seg_raw: mne.io.BaseRaw, ep_dur_sec: float):
     return eeg_ep, eeg_ptp, eeg_step, emg_ptp, eeg_picks, emg_picks, ep_samps
 
 
+ARTIFACT_CRITERIA_SPECS: tuple[tuple[str, str, str, str, str, float], ...] = (
+    # (short_id, enabled_key, thresh_key, thresh_label, disabled_label, default_thresh)
+    ("flat", "flat_enabled", "flat_uv", "Flat", "Flatline", 0.5),
+    ("ptp", "ptp_enabled", "ptp_uv", "PTP", "EEG PTP", 400.0),
+    ("step", "step_enabled", "step_uv_ms", "Step", "Step", 50.0),
+    ("emg", "emg_enabled", "emg_uv", "EMG", "EMG", 100.0),
+)
+
+
+def normalize_artifact_config(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return normalized artifact config dict with float thresholds and boolean ``*_enabled`` flags."""
+    src = cfg or {}
+    out: dict[str, Any] = {}
+    for _, en_k, val_k, _, _, default_v in ARTIFACT_CRITERIA_SPECS:
+        raw_v = src.get(val_k, default_v)
+        out[val_k] = float(default_v if raw_v is None else raw_v)
+        out[en_k] = bool(src.get(en_k, True)) if src.get(en_k) is not None else True
+    return out
+
+
+def get_disabled_artifact_criteria(cfg: dict[str, Any] | None = None) -> tuple[str, ...]:
+    """Return sorted short IDs of disabled artifact criteria (e.g. ``("emg",)``)."""
+    norm = normalize_artifact_config(cfg)
+    return tuple(sorted(
+        short_id
+        for short_id, en_k, _, _, _, _ in ARTIFACT_CRITERIA_SPECS
+        if not norm[en_k]
+    ))
+
+
+def format_disabled_criteria_audit(cfg: dict[str, Any] | None = None, *, suffix: str = "") -> str:
+    """Format ``" · "``-joined audit string for disabled criteria (e.g. ``"EMG: Disabled"``)."""
+    norm = normalize_artifact_config(cfg)
+    parts = [
+        f"{dis_lbl}: Disabled{suffix}"
+        for _, en_k, _, _, dis_lbl, _ in ARTIFACT_CRITERIA_SPECS
+        if not norm[en_k]
+    ]
+    return " · ".join(parts)
+
+
 def evaluate_artifact_masks(
     eeg_ptp: np.ndarray,
     eeg_step: np.ndarray,
@@ -256,11 +310,17 @@ def evaluate_artifact_masks(
     ptp_uv: float,
     step_uv_ms: float,
     emg_uv: float,
+    *,
+    flat_enabled: bool = True,
+    ptp_enabled: bool = True,
+    step_enabled: bool = True,
+    emg_enabled: bool = True,
 ):
     """Vectorized 4-criterion artifact QC in exclusive priority order.
 
     Inputs ``eeg_ptp``, ``eeg_step``, ``emg_ptp`` are ``(E, C)`` in Volts (or V/sample);
     thresholds are ``flat_uv``, ``ptp_uv``, ``emg_uv`` in uV and ``step_uv_ms`` in uV/ms.
+    Individual criteria can be skipped via ``*_enabled=False`` flags.
     Rejects epochs by exclusive priority: Flatline -> PTP (incl. non-finite EEG) ->
     Voltage Step -> EMG Activity (incl. non-finite EMG). ``chan_fail_counts`` records
     non-exclusive total failures whereas ``criterion_chan_counts`` aligns with the
@@ -304,13 +364,13 @@ def evaluate_artifact_masks(
 
     if n_eeg > 0:
         nonfin_eeg = (~np.isfinite(eeg_ptp)) | (~np.isfinite(eeg_step))
-        flat_m = np.isfinite(eeg_ptp) & (eeg_ptp < flat_lim)
-        ptp_m = (np.isfinite(eeg_ptp) & (eeg_ptp > ptp_lim)) | nonfin_eeg
-        step_m = np.isfinite(eeg_step) & (eeg_step > step_lim)
+        flat_m = (np.isfinite(eeg_ptp) & (eeg_ptp < flat_lim)) if flat_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
+        ptp_m = ((np.isfinite(eeg_ptp) & (eeg_ptp > ptp_lim)) | nonfin_eeg) if ptp_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
+        step_m = (np.isfinite(eeg_step) & (eeg_step > step_lim)) if step_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
         chan_fail_counts = np.sum(flat_m | ptp_m | step_m, axis=0, dtype=int)
-        ep_flat = np.any(flat_m, axis=1)
-        ep_ptp = np.any(ptp_m, axis=1)
-        ep_step = np.any(step_m, axis=1)
+        ep_flat = np.any(flat_m, axis=1) if flat_enabled else np.zeros(n_ep, dtype=bool)
+        ep_ptp = np.any(ptp_m, axis=1) if ptp_enabled else np.zeros(n_ep, dtype=bool)
+        ep_step = np.any(step_m, axis=1) if step_enabled else np.zeros(n_ep, dtype=bool)
     else:
         chan_fail_counts = np.zeros(0, dtype=int)
         ep_flat = np.zeros(n_ep, dtype=bool)
@@ -318,9 +378,9 @@ def evaluate_artifact_masks(
         ep_step = np.zeros(n_ep, dtype=bool)
 
     if n_emg > 0:
-        emg_m = (~np.isfinite(emg_ptp)) | (emg_ptp > emg_lim)
+        emg_m = ((~np.isfinite(emg_ptp)) | (emg_ptp > emg_lim)) if emg_enabled else np.zeros((n_ep, n_emg), dtype=bool)
         emg_fail_counts = np.sum(emg_m, axis=0, dtype=int)
-        ep_emg = np.any(emg_m, axis=1)
+        ep_emg = np.any(emg_m, axis=1) if emg_enabled else np.zeros(n_ep, dtype=bool)
     else:
         emg_fail_counts = np.zeros(0, dtype=int)
         ep_emg = np.zeros(n_ep, dtype=bool)
@@ -340,10 +400,10 @@ def evaluate_artifact_masks(
     }
     # Slice channel counts by exclusive epoch masks so per-channel totals reconcile with drop_counts.
     criterion_chan_counts = {
-        "Min Amplitude (Flatline)": np.sum(flat_m[r_flat], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_flat)) else np.zeros(n_eeg, dtype=int),
-        "Max Amplitude (PTP)": np.sum(ptp_m[r_ptp], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_ptp)) else np.zeros(n_eeg, dtype=int),
-        "Voltage Step": np.sum(step_m[r_step], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_step)) else np.zeros(n_eeg, dtype=int),
-        "EMG Activity": np.sum(emg_m[r_emg], axis=0, dtype=int) if (n_emg > 0 and np.any(r_emg)) else np.zeros(n_emg, dtype=int),
+        "Min Amplitude (Flatline)": np.sum(flat_m[r_flat], axis=0, dtype=int) if (n_eeg > 0 and flat_enabled and np.any(r_flat)) else np.zeros(n_eeg, dtype=int),
+        "Max Amplitude (PTP)": np.sum(ptp_m[r_ptp], axis=0, dtype=int) if (n_eeg > 0 and ptp_enabled and np.any(r_ptp)) else np.zeros(n_eeg, dtype=int),
+        "Voltage Step": np.sum(step_m[r_step], axis=0, dtype=int) if (n_eeg > 0 and step_enabled and np.any(r_step)) else np.zeros(n_eeg, dtype=int),
+        "EMG Activity": np.sum(emg_m[r_emg], axis=0, dtype=int) if (n_emg > 0 and emg_enabled and np.any(r_emg)) else np.zeros(n_emg, dtype=int),
     }
     return valid_idx, rej_mask, drop_counts, chan_fail_counts, emg_fail_counts, criterion_chan_counts
 
@@ -711,6 +771,368 @@ def compute_stft_spectrogram(
     })
 
 
+def normalize_filter_freqs(l_freq: Any, h_freq: Any, notch_freq: Any) -> tuple[float, float, float]:
+    """Canonicalize ``(l_freq, h_freq, notch_freq)`` matching preprocessing defaults."""
+    l_val = float(l_freq) if (l_freq is not None and float(l_freq) > 0) else 0.0
+    h_val = float(h_freq) if (h_freq is not None and float(h_freq) > 0) else 45.0
+    n_val = float(notch_freq) if (notch_freq is not None and float(notch_freq) > 0) else 0.0
+    return (l_val, h_val, n_val)
+
+
+def resolve_effective_marker_fs(
+    detected_fs: float | None,
+    rec_override: dict[str, Any] | None = None,
+    global_cfg: dict[str, Any] | None = None,
+) -> float:
+    """Resolve effective marker/sampling rate using ``override -> detected -> global -> 500 Hz``."""
+    ov = rec_override or {}
+    if ov.get("fs") is not None and float(ov["fs"]) > 0:
+        return float(ov["fs"])
+    if detected_fs is not None and float(detected_fs) > 0:
+        return float(detected_fs)
+    g_fs = (global_cfg or {}).get("fs", 500.0)
+    return float(g_fs) if (g_fs is not None and float(g_fs) > 0) else 500.0
+
+
+def resolve_effective_preprocess_channels(
+    ch_names: Sequence[str],
+    bad_channels: Sequence[str] | None,
+    interp_channels: Sequence[str] | None,
+    ref_channels: Sequence[str] | None,
+    *,
+    fallback_default_refs: bool = False,
+) -> tuple[list[str], list[int], list[str], list[str], list[str]]:
+    """Resolve dropped bads, kept channel indices/names, canonical interp targets, and effective refs."""
+    bads_set = set(bad_channels or ())
+    bads_to_drop = [ch for ch in ch_names if ch in bads_set]
+    keep_idx = [i for i, ch in enumerate(ch_names) if ch not in bads_set]
+    keep_names = [ch_names[i] for i in keep_idx]
+    interp_req_set = {ch for ch in (interp_channels or ()) if ch in keep_names}
+    interp_requested = [ch for ch in keep_names if ch in interp_req_set]
+    raw_refs = list(ref_channels or ())
+    eff_refs = [ch for ch in raw_refs if ch in keep_names and ch not in interp_req_set]
+    if fallback_default_refs and raw_refs and not eff_refs:
+        eff_refs = [
+            ch for ch in DEFAULT_REF_CANDIDATES
+            if ch in keep_names and ch not in interp_req_set
+        ][:2]
+    return bads_to_drop, keep_idx, keep_names, interp_requested, eff_refs
+
+
+def resolve_study_preprocess_config(
+    ch_names: Sequence[str],
+    global_prep_cfg: dict[str, Any] | None,
+    rec_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute canonical per-recording preprocessing config shared by Batch Study and drill-down."""
+    g_prep = global_prep_cfg or {}
+    ov = rec_override or {}
+    raw_bads = list(ov.get("bad_channels", g_prep.get("bad_channels", [])) or ())
+    raw_interps = list(ov.get("interp_channels", g_prep.get("interp_channels", [])) or ())
+    raw_refs = list(ov.get("ref_channels", g_prep.get("ref_channels", [])) or ())
+    bads_to_drop, _, _, interp_requested, eff_refs = resolve_effective_preprocess_channels(
+        ch_names,
+        raw_bads,
+        raw_interps,
+        raw_refs,
+        fallback_default_refs=True,
+    )
+    l_val, h_val, n_val = normalize_filter_freqs(
+        ov.get("l_freq", g_prep.get("l_freq", 0.3)),
+        ov.get("h_freq", g_prep.get("h_freq", 45.0)),
+        ov.get("notch_freq", g_prep.get("notch_freq", 50.0)),
+    )
+    return {
+        "ref_channels": list(eff_refs),
+        "bad_channels": list(bads_to_drop),
+        "interp_channels": list(interp_requested),
+        "l_freq": l_val,
+        "h_freq": h_val,
+        "notch_freq": n_val,
+    }
+
+
+def _resolve_companion_data_file(raw_path: Path) -> Path | None:
+    """Resolve companion binary data file for BrainVision ``.vhdr`` or EEGLAB ``.set``."""
+    sfx = raw_path.suffix.lower()
+    if sfx == ".vhdr":
+        try:
+            with open(raw_path, "r", encoding="utf-8", errors="ignore") as fh:
+                for _ in range(30):
+                    line = fh.readline()
+                    if not line:
+                        break
+                    ls = line.strip()
+                    if ls.lower().startswith("datafile="):
+                        dval = ls.split("=", 1)[1].strip()
+                        if dval:
+                            for cand in (raw_path.parent / dval, raw_path.parent / Path(dval).name):
+                                if cand.is_file():
+                                    return cand
+        except OSError:
+            pass
+        fallback = raw_path.with_suffix(".eeg")
+        return fallback if fallback.is_file() else None
+    if sfx == ".set":
+        fdt = raw_path.with_suffix(".fdt")
+        return fdt if fdt.is_file() else None
+    return None
+
+
+def _stat_fingerprint(path: Path) -> tuple[str, int, int]:
+    """Return ``(normalized_resolved_path, size_bytes, mtime_ns)`` for ``path``."""
+    st = path.stat()
+    norm = os.path.normcase(str(path.resolve()))
+    return (norm, int(st.st_size), int(st.st_mtime_ns))
+
+
+def build_file_fingerprint(
+    path: Path | str | None,
+    *,
+    include_companion: bool = False,
+) -> tuple[Any, ...] | None:
+    """Return stat fingerprint for ``path`` (and optional companion ``.eeg``/``.fdt`` binary)."""
+    if path is None:
+        return None
+    p = Path(path)
+    primary = _stat_fingerprint(p)
+    if not include_companion:
+        return primary
+    comp = _resolve_companion_data_file(p)
+    comp_fp = _stat_fingerprint(comp) if comp is not None else None
+    return (primary, comp_fp)
+
+
+def build_preprocess_cache_key(
+    *,
+    raw_path: Path | str,
+    marker_path: Path | str | None,
+    raw_vmrk_path: Path | str | None,
+    ch_names: Sequence[str],
+    awake_marker: str,
+    window_min: float,
+    marker_fs: float,
+    snap_to_wake: bool,
+    snap_wake_tol_sec: float,
+    awakenings: pd.DataFrame,
+    bad_channels: Sequence[str] | None,
+    interp_channels: Sequence[str] | None,
+    ref_channels: Sequence[str] | None,
+    fallback_default_refs: bool,
+    l_freq: float | None,
+    h_freq: float | None,
+    notch_freq: float | None,
+    disabled_artifact_criteria: Sequence[str] | None = None,
+) -> tuple[Any, ...] | None:
+    """Build strict cache key binding raw/marker file identities, targeting, and preprocessing config.
+
+    Returns ``None`` if any required file cannot be ``stat()``'d so missing/unreadable files
+    never store or match stale cache entries.
+    """
+    try:
+        raw_fp = build_file_fingerprint(raw_path, include_companion=True)
+        marker_fp = build_file_fingerprint(marker_path) if marker_path is not None else None
+        vmrk_fp = build_file_fingerprint(raw_vmrk_path) if raw_vmrk_path is not None else None
+    except OSError:
+        return None
+
+    bads_to_drop, _, keep_names, interp_requested, eff_refs = resolve_effective_preprocess_channels(
+        ch_names,
+        bad_channels,
+        interp_channels,
+        ref_channels,
+        fallback_default_refs=fallback_default_refs,
+    )
+    eff_ref_set = set(eff_refs)
+    eff_refs_key = tuple(ch for ch in keep_names if ch in eff_ref_set)
+
+    if awakenings is not None and not awakenings.empty and "Position" in awakenings.columns:
+        aw_positions = tuple(round(float(p), 4) for p in awakenings["Position"].tolist())
+    else:
+        aw_positions = ()
+
+    l_key = round(float(l_freq), 6) if (l_freq is not None and float(l_freq) > 0) else 0.0
+    h_key = round(float(h_freq), 6) if (h_freq is not None and float(h_freq) > 0) else 0.0
+    n_key = round(float(notch_freq), 6) if (notch_freq is not None and float(notch_freq) > 0) else 0.0
+    snap_on = bool(snap_to_wake)
+    snap_tol_key = round(float(snap_wake_tol_sec), 6) if snap_on else 0.0
+    disabled_key = tuple(sorted({
+        str(c).strip().lower()
+        for c in (disabled_artifact_criteria or ())
+        if str(c).strip()
+    }))
+
+    return (
+        raw_fp,
+        marker_fp,
+        vmrk_fp,
+        tuple(ch_names),
+        str(awake_marker or ""),
+        round(float(window_min), 6),
+        round(float(marker_fs), 6),
+        snap_on,
+        snap_tol_key,
+        aw_positions,
+        tuple(bads_to_drop),
+        tuple(interp_requested),
+        eff_refs_key,
+        l_key,
+        h_key,
+        n_key,
+        disabled_key,
+    )
+
+
+def estimate_preprocess_result_bytes(prep_res: dict[str, Any]) -> int:
+    """Estimate compact ``float32`` RAM footprint (bytes) of cached segments, masks, and metrics."""
+    total = 0
+    for seg in prep_res.get("segments") or ():
+        n_ch = len(getattr(seg, "ch_names", ()))
+        n_t = int(getattr(seg, "n_times", 0))
+        data = getattr(seg, "_data", None)
+        if data is not None and hasattr(data, "shape"):
+            total += int(data.shape[0] * data.shape[1] * 4)
+        else:
+            total += int(n_ch * n_t * 4)
+        nf_mask = getattr(seg, "_onera_nonfin_mask", None)
+        if nf_mask is not None and hasattr(nf_mask, "nbytes"):
+            total += int(nf_mask.nbytes)
+    for ep_list in (prep_res.get("epoch_metrics_by_len") or {}).values():
+        for eeg_ptp, eeg_step, emg_ptp, _ in ep_list:
+            total += int(
+                getattr(eeg_ptp, "nbytes", 0)
+                + getattr(eeg_step, "nbytes", 0)
+                + getattr(emg_ptp, "nbytes", 0)
+            )
+    return total
+
+
+def _pack_prep_result_entry(prep_res: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Compact segments into contiguous ``float32`` arrays + copied metadata and epoch metrics."""
+    packed_segs: list[tuple[np.ndarray, Any, np.ndarray | None]] = []
+    nbytes = 0
+    for seg in prep_res.get("segments") or ():
+        raw_arr = getattr(seg, "_data", None)
+        if raw_arr is None:
+            raw_arr = seg.get_data()
+        arr_f32 = np.ascontiguousarray(raw_arr, dtype=np.float32)
+        nf_mask = getattr(seg, "_onera_nonfin_mask", None)
+        nf_copy = np.ascontiguousarray(nf_mask, dtype=bool) if nf_mask is not None else None
+        nbytes += int(arr_f32.nbytes + (nf_copy.nbytes if nf_copy is not None else 0))
+        packed_segs.append((arr_f32, seg.info.copy(), nf_copy))
+
+    packed_metrics: dict[float, list[tuple[np.ndarray, np.ndarray, np.ndarray, float]]] = {}
+    for ep_k, aw_list in (prep_res.get("epoch_metrics_by_len") or {}).items():
+        copied_list: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
+        for eeg_ptp, eeg_step, emg_ptp, sf in aw_list:
+            p_cp = np.array(eeg_ptp, dtype=np.float64, copy=True)
+            s_cp = np.array(eeg_step, dtype=np.float64, copy=True)
+            e_cp = np.array(emg_ptp, dtype=np.float64, copy=True)
+            nbytes += int(p_cp.nbytes + s_cp.nbytes + e_cp.nbytes)
+            copied_list.append((p_cp, s_cp, e_cp, float(sf)))
+        packed_metrics[round(float(ep_k), 3)] = copied_list
+
+    return nbytes, {
+        "packed_segments": packed_segs,
+        "raw_sfreq": prep_res.get("raw_sfreq"),
+        "raw_offset_sec": prep_res.get("raw_offset_sec", 0.0),
+        "bads_dropped": list(prep_res.get("bads_dropped") or ()),
+        "valid_interp_chs": list(prep_res.get("valid_interp_chs") or ()),
+        "interp_notices": list(prep_res.get("interp_notices") or ()),
+        "ref_channels": list(prep_res.get("ref_channels") or ()),
+        "val_psd": copy.deepcopy(prep_res.get("val_psd")),
+        "epoch_metrics_by_len": packed_metrics,
+    }
+
+
+def _unpack_prep_result_entry(packed: dict[str, Any], *, cache_hit: bool) -> dict[str, Any]:
+    """Rehydrate ``float64`` MNE ``RawArray`` segments and copied metadata from packed LRU entry."""
+    segments: list[mne.io.RawArray] = []
+    for arr_f32, info_cp, nf_copy in packed.get("packed_segments") or ():
+        raw_seg = mne.io.RawArray(arr_f32.astype(np.float64, copy=True), info_cp.copy(), verbose="ERROR")
+        if nf_copy is not None:
+            raw_seg._onera_nonfin_mask = nf_copy.copy()
+        segments.append(raw_seg)
+
+    metrics_out: dict[float, list[tuple[np.ndarray, np.ndarray, np.ndarray, float]]] = {
+        ep_k: [(p.copy(), s.copy(), e.copy(), float(sf)) for p, s, e, sf in aw_list]
+        for ep_k, aw_list in (packed.get("epoch_metrics_by_len") or {}).items()
+    }
+    return {
+        "segments": segments,
+        "raw_sfreq": packed.get("raw_sfreq"),
+        "raw_offset_sec": packed.get("raw_offset_sec", 0.0),
+        "bads_dropped": list(packed.get("bads_dropped") or ()),
+        "valid_interp_chs": list(packed.get("valid_interp_chs") or ()),
+        "interp_notices": list(packed.get("interp_notices") or ()),
+        "ref_channels": list(packed.get("ref_channels") or ()),
+        "cache_hit": cache_hit,
+        "val_psd": copy.deepcopy(packed.get("val_psd")),
+        "epoch_metrics_by_len": metrics_out,
+    }
+
+
+class PreprocessLRUCache:
+    """Bounded in-memory LRU cache storing compact ``float32`` preprocessed awakening bundles."""
+
+    def __init__(self, *, max_entries: int = 8, max_bytes: int = 1024 * 1024 * 1024) -> None:
+        """Initialize LRU store capped by both ``max_entries`` and ``max_bytes``."""
+        self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(1, int(max_bytes))
+        self._entries: OrderedDict[tuple[Any, ...], tuple[int, dict[str, Any]]] = OrderedDict()
+        self._total_bytes: int = 0
+
+    @property
+    def total_bytes(self) -> int:
+        """Return currently retained RAM estimate in bytes."""
+        return self._total_bytes
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, key: tuple[Any, ...] | None) -> bool:
+        return key is not None and key in self._entries
+
+    def clear(self) -> None:
+        """Evict all cached entries and reset byte counter."""
+        self._entries.clear()
+        self._total_bytes = 0
+
+    def pop(self, key: tuple[Any, ...] | None) -> bool:
+        """Remove ``key`` if present and decrement tracked RAM bytes; return True if removed."""
+        if key is None or key not in self._entries:
+            return False
+        old_bytes, _ = self._entries.pop(key)
+        self._total_bytes = max(0, self._total_bytes - old_bytes)
+        return True
+
+    def get(self, key: tuple[Any, ...] | None) -> dict[str, Any] | None:
+        """Rehydrate cloned ``float64`` result with ``cache_hit=True`` and promote to MRU."""
+        if key is None or key not in self._entries:
+            return None
+        self._entries.move_to_end(key)
+        _, stored = self._entries[key]
+        return _unpack_prep_result_entry(stored, cache_hit=True)
+
+    def put(self, key: tuple[Any, ...] | None, prep_res: dict[str, Any]) -> None:
+        """Pack and insert ``prep_res`` under ``key``, evicting LRU entries to enforce caps."""
+        if key is None:
+            return
+        nbytes, packed = _pack_prep_result_entry(prep_res)
+        if nbytes > self._max_bytes:
+            return
+        if key in self._entries:
+            old_bytes, _ = self._entries.pop(key)
+            self._total_bytes = max(0, self._total_bytes - old_bytes)
+        while self._entries and (
+            len(self._entries) >= self._max_entries or (self._total_bytes + nbytes) > self._max_bytes
+        ):
+            _, (ev_bytes, _) = self._entries.popitem(last=False)
+            self._total_bytes = max(0, self._total_bytes - ev_bytes)
+        self._entries[key] = (nbytes, packed)
+        self._total_bytes += nbytes
+
+
 def preprocess_awakening_segments(
     *,
     raw_path: Path,
@@ -792,8 +1214,8 @@ def preprocess_awakening_segments(
     cached_bufs: list[np.ndarray] | None = None
     cache_hit = False
     if ram_cache_get is not None and ram_cache_set is not None:
-        st = Path(raw_path).stat()
-        cache_key = (str(Path(raw_path).resolve()), st.st_mtime_ns, st.st_size, tuple(bounds))
+        raw_fp = build_file_fingerprint(raw_path, include_companion=True)
+        cache_key = (raw_fp, tuple(bounds))
         # Bound float32 RAM buffer cache at 1.5 GiB on very long/high-channel recordings.
         est_bytes = sum((b[1] - b[0]) for b in bounds) * len(raw.ch_names) * 4
         if est_bytes <= int(1.5 * (1024 ** 3)):
@@ -807,22 +1229,16 @@ def preprocess_awakening_segments(
                 ]
                 ram_cache_set(cache_key, cached_bufs)
 
-    bads_set = set(bad_channels or [])
-    bads_to_drop = [ch for ch in raw.ch_names if ch in bads_set]
-    keep_idx = [i for i, ch in enumerate(raw.ch_names) if ch not in bads_set]
-    keep_names = [raw.ch_names[i] for i in keep_idx]
+    bads_to_drop, keep_idx, keep_names, interp_requested, eff_refs = resolve_effective_preprocess_channels(
+        raw.ch_names,
+        bad_channels,
+        interp_channels,
+        ref_channels,
+        fallback_default_refs=fallback_default_refs,
+    )
     if not keep_names:
         raise ValueError("All channels were excluded.")
-
-    interp_requested = [ch for ch in (interp_channels or []) if ch in keep_names]
     interp_req_set = set(interp_requested)
-    raw_refs = list(ref_channels or [])
-    eff_refs = [ch for ch in raw_refs if ch in keep_names and ch not in interp_req_set]
-    if fallback_default_refs and raw_refs and not eff_refs:
-        eff_refs = [
-            ch for ch in DEFAULT_REF_CANDIDATES
-            if ch in keep_names and ch not in interp_req_set
-        ][:2]
 
     final_types = classify_sleep_channels(keep_names, ref_chs=eff_refs)
     info_clean = mne.create_info(
@@ -979,16 +1395,18 @@ def preprocess_awakening_segments(
     if compute_validation_psd:
         _report(92, "Computing filter validation & Awakening #1 PSD...")
         if raw_ex_eeg is not None and segments and raw_ex_eeg.shape[1] >= 4:
-            nfft_pre = min(2048, raw_ex_eeg.shape[1])
-            f_pre, p_pre = compute_welch_psd_mt(raw_ex_eeg, raw_sfreq, nperseg=nfft_pre, noverlap=0, fmin=0.0, fmax=60.0)
-            aft_eeg = segments[0].get_data(picks="eeg")
-            f_aft, p_aft = compute_welch_psd_mt(
-                aft_eeg, raw_sfreq, nperseg=min(2048, aft_eeg.shape[1]), noverlap=0, fmin=0.0, fmax=60.0
-            )
-            val_psd = {
-                "before": compute_psd_curve_summary(p_pre * 1e12, f_pre),
-                "after": compute_psd_curve_summary(p_aft * 1e12, f_aft),
-            }
+            aft_picks = mne.pick_types(segments[0].info, eeg=True)
+            if len(aft_picks) > 0:
+                nfft_pre = min(2048, raw_ex_eeg.shape[1])
+                f_pre, p_pre = compute_welch_psd_mt(raw_ex_eeg, raw_sfreq, nperseg=nfft_pre, noverlap=0, fmin=0.0, fmax=60.0)
+                aft_eeg = segments[0].get_data(picks=aft_picks)
+                f_aft, p_aft = compute_welch_psd_mt(
+                    aft_eeg, raw_sfreq, nperseg=min(2048, aft_eeg.shape[1]), noverlap=0, fmin=0.0, fmax=60.0
+                )
+                val_psd = {
+                    "before": compute_psd_curve_summary(p_pre * 1e12, f_pre),
+                    "after": compute_psd_curve_summary(p_aft * 1e12, f_aft),
+                }
 
     return {
         "segments": segments,

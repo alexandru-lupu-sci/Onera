@@ -138,22 +138,6 @@ html {
   color: var(--onera-fg);
 }
 
-.app-byline {
-  font-size: 12px;
-  color: var(--onera-muted);
-  opacity: 0.88;
-}
-
-.app-byline a {
-  color: var(--onera-sky-solid);
-  text-decoration: none;
-  font-weight: 600;
-}
-
-.app-byline a:hover {
-  text-decoration: underline;
-}
-
 .header-actions {
   grid-column: 3;
   justify-self: end;
@@ -1036,6 +1020,23 @@ html {
   to { transform: rotate(360deg); }
 }
 
+.btn.is-busy,
+.btn.is-busy:disabled {
+  cursor: wait;
+  opacity: 0.78;
+}
+
+.btn-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: onera-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
 .traj-controls-bar,
 .micro-controls-bar,
 .asym-top-row {
@@ -1295,6 +1296,47 @@ html {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.criterion-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+  user-select: none;
+}
+
+.criterion-toggle-chk {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--onera-sky-solid);
+  flex-shrink: 0;
+}
+
+.slider-card.is-criterion-disabled {
+  border-style: dashed;
+  background: var(--onera-surface-2);
+}
+
+.slider-card.is-criterion-disabled:hover {
+  border-color: var(--onera-interactive-border);
+}
+
+.slider-card.is-criterion-disabled .slider-wrap {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.slider-card.is-criterion-disabled .slider-val {
+  color: var(--onera-muted);
+  font-style: italic;
+}
+
+.slider-card.is-criterion-disabled .criterion-toggle-label .field-label {
+  color: var(--onera-muted);
 }
 
 .slider-wrap {
@@ -2205,6 +2247,27 @@ html {
   background: var(--onera-coral-hover);
   border-color: var(--onera-coral-dot);
 }
+.qc-chip.is-loading {
+  border-color: var(--onera-sky-border);
+  background: var(--onera-sky-bg);
+  color: var(--onera-sky-fg);
+  cursor: default;
+  opacity: 0.92;
+}
+.qc-chip.is-loading:hover {
+  transform: none;
+  border-color: var(--onera-sky-border);
+}
+.qc-inline-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.75px solid currentColor;
+  border-right-color: transparent;
+  animation: onera-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
 
 .onera-table tbody tr.qc-row-error {
   background: rgba(220, 60, 72, 0.11);
@@ -2217,6 +2280,12 @@ html {
 }
 .onera-table tbody tr.qc-row-flagged:hover {
   background: rgba(220, 60, 72, 0.12);
+}
+.onera-table tbody tr.qc-row-processing {
+  background: rgba(43, 120, 197, 0.07);
+}
+.onera-table tbody tr.qc-row-processing:hover {
+  background: rgba(43, 120, 197, 0.10);
 }
 
 .study-status-pill {
@@ -2245,6 +2314,12 @@ html {
   background: var(--onera-sky-bg);
   color: var(--onera-sky-fg);
 }
+.study-status-pill.is-processing {
+  gap: 5px;
+  border-color: var(--onera-sky-border);
+  background: var(--onera-sky-bg);
+  color: var(--onera-sky-fg);
+}
 
 [data-theme="night"] .onera-table tbody tr.qc-row-error,
 .night .onera-table tbody tr.qc-row-error {
@@ -2261,6 +2336,14 @@ html {
 [data-theme="night"] .onera-table tbody tr.qc-row-flagged:hover,
 .night .onera-table tbody tr.qc-row-flagged:hover {
   background: rgba(224, 99, 112, 0.16);
+}
+[data-theme="night"] .onera-table tbody tr.qc-row-processing,
+.night .onera-table tbody tr.qc-row-processing {
+  background: rgba(110, 164, 222, 0.10);
+}
+[data-theme="night"] .onera-table tbody tr.qc-row-processing:hover,
+.night .onera-table tbody tr.qc-row-processing:hover {
+  background: rgba(110, 164, 222, 0.14);
 }
 
 [data-theme="dark"] .drilldown-banner,
@@ -2283,6 +2366,14 @@ html {
 [data-theme="dark"] .onera-table tbody tr.qc-row-flagged:hover,
 .dark .onera-table tbody tr.qc-row-flagged:hover {
   background: rgba(173, 97, 104, 0.17);
+}
+[data-theme="dark"] .onera-table tbody tr.qc-row-processing,
+.dark .onera-table tbody tr.qc-row-processing {
+  background: rgba(110, 164, 222, 0.11);
+}
+[data-theme="dark"] .onera-table tbody tr.qc-row-processing:hover,
+.dark .onera-table tbody tr.qc-row-processing:hover {
+  background: rgba(110, 164, 222, 0.15);
 }
 
 /* ---------- Extended Pre-Awakening Modules ---------- */
@@ -2656,6 +2747,20 @@ html {
   color: var(--onera-muted);
 }
 
+.onera-summary-card.progress-card-sm.progress-card-with-action {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+
+.progress-card-main {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .select-input.is-compact {
   width: auto;
   height: 26px;
@@ -2799,4 +2904,119 @@ html {
 
 .tip-danger {
   color: #eb848e;
+}
+
+/* Scoped Theme-Switch Transition for Pre-Awakening:
+ * Overrides the broad descendant rule from base.css so only top-level layout
+ * surfaces/containers and primary chrome animate (~480ms), avoiding thousands
+ * of per-node transitions in Batch Export QC matrices and large data tables. */
+html.onera-theme-transition body :not(.onera-theme-canvas-ghost),
+html.onera-theme-transition body :not(.onera-theme-canvas-ghost)::before,
+html.onera-theme-transition body :not(.onera-theme-canvas-ghost)::after {
+  transition: none !important;
+}
+
+html.onera-theme-transition body :is(
+  .onera-card,
+  .app-header,
+  .section-card,
+  .pipeline-setup-card,
+  .pipeline-ribbon,
+  .onera-summary-card,
+  .about-panel,
+  .about-card,
+  .drilldown-banner,
+  .mode-desc-bar,
+  .module-bar,
+  .scope-status-bar,
+  .study-subtabs-bar,
+  .art-confirm-bar,
+  .art-awakenings-panel,
+  .aperiodic-panel,
+  .side-config-panel,
+  .export-groups-box,
+  .gf-controls-bar,
+  .rem-controls-bar,
+  .phys-controls-bar,
+  .phys-modality-card,
+  .phys-absent-box,
+  .stim-contrast-bar,
+  .plot-card,
+  .plot-card-head,
+  .canvas-wrap,
+  .kpi-card,
+  .slider-card,
+  .section-header,
+  .pipeline-step,
+  .subpanel-divider,
+  .table-pagination,
+  .progress-track,
+  .onera-callout,
+  .onera-modal-backdrop,
+  .onera-modal-card,
+  .onera-modal-head,
+  .fig-export-menu,
+  .onera-combobox-menu,
+  .data-table-wrap,
+  .btn,
+  .segmented-ctrl,
+  .segmented-btn,
+  .text-input,
+  .select-input,
+  .onera-combobox-trigger,
+  .onera-ms-box,
+  .mod-tab-btn,
+  .gf-pill-btn,
+  .sheet-tab-btn,
+  .update-pill,
+  .app-title,
+  .plot-card-title,
+  .field-label,
+  .kpi-val,
+  .kpi-label
+) {
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition body .section-header h2 {
+  transition: color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition body .app-header::before {
+  transition: opacity 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition body input[type="range"]::-webkit-slider-thumb {
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition body .app-shell .onera-table,
+html.onera-theme-transition body .app-shell .onera-table *,
+html.onera-theme-transition body .app-shell .onera-table *::before,
+html.onera-theme-transition body .app-shell .onera-table *::after,
+html.onera-theme-transition body .app-shell .data-table-wrap table,
+html.onera-theme-transition body .app-shell .data-table-wrap table *,
+html.onera-theme-transition body .app-shell .batch-table-scroll table,
+html.onera-theme-transition body .app-shell .batch-table-scroll table *,
+html.onera-theme-transition body .app-shell .qc-chips-wrap,
+html.onera-theme-transition body .app-shell .qc-chips-wrap *,
+html.onera-theme-transition body .app-shell .qc-chip,
+html.onera-theme-transition body .app-shell .qc-row-flagged,
+html.onera-theme-transition body .app-shell .qc-row-processing,
+html.onera-theme-transition body .app-shell .qc-row-error,
+html.onera-theme-transition body .app-shell .study-status-pill,
+html.onera-theme-transition body .app-shell .study-tag-pill,
+html.onera-theme-transition body .app-shell .stage-pill,
+html.onera-theme-transition body .app-shell .aw-summary-chip,
+html.onera-theme-transition body .app-shell .meta-pill,
+html.onera-theme-transition body .app-shell .marker-pill,
+html.onera-theme-transition body .app-shell canvas:not(.onera-theme-canvas-ghost) {
+  transition: none !important;
 }

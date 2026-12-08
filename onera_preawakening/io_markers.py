@@ -14,6 +14,8 @@ Conventions & units:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import datetime
 import io
@@ -22,6 +24,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 import numpy as np
@@ -66,6 +69,7 @@ _SCORING_STATUS_TOKENS = {
     "agreed",
     "disagreement",
     "yasa tie-break",
+    "yasa tie-break (+ma diff)",
     "+ma diff",
 }
 _STRIP_SCORING_SUFFIX_RE = re.compile(r"(?:_events|_annotations|_hypnogram|_scored|_scoring|_stages)$", re.IGNORECASE)
@@ -369,13 +373,21 @@ def _scan_bv_label_counts(filepath: Path) -> tuple[float | int | None, dict[str,
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as fh:
             for lno, line in enumerate(fh):
-                if fs_val is None and lno < 15:
+                if fs_val is None and lno < 30:
                     m_fs = _RE_MARKER_FS.search(line)
                     if m_fs:
                         fv = float(m_fs.group(1))
                         if fv > 0:
                             fs_val = int(round(fv)) if abs(fv - round(fv)) < 1e-6 else fv
                 ls = line.strip()
+                if fs_val is None and lno < 30 and ls.lower().startswith("samplinginterval="):
+                    try:
+                        val_us = float(ls.split("=", 1)[1].strip())
+                        if val_us > 0:
+                            fv = 1_000_000.0 / val_us
+                            fs_val = int(round(fv)) if abs(fv - round(fv)) < 1e-6 else fv
+                    except Exception:
+                        pass
                 if not ls or ls[0] in (";", "["):
                     continue
                 if ls.startswith(("Sampling rate", "Brain Vision", "DataFile", "MarkerFile", "Codepage", "Type")):
@@ -407,7 +419,7 @@ def _scan_marker_label_counts_fast(
     vmrk_path: Path | None = None,
 ) -> tuple[float | int | None, dict[str, int]]:
     """Scan non-stage label counts with 3-tier fallback (primary -> companion ``.vmrk`` -> raw annotations)."""
-    fs_val: float | int | None = detect_marker_fs(filepath) if filepath is not None else None
+    fs_val: float | int | None = None
     counts: dict[str, int] = {}
 
     if filepath is not None and Path(filepath).is_file():
@@ -418,6 +430,8 @@ def _scan_marker_label_counts_fast(
             if fs_val is None:
                 fs_val = bv_fs
             counts.update(bv_counts)
+        elif fmt == "onera_json":
+            fs_val = detect_marker_fs(fp)
         elif fmt == "bids_tsv":
             counts.update(_scan_tsv_or_csv_label_counts(fp, "\t"))
         elif fmt == "mne_csv":
@@ -427,7 +441,7 @@ def _scan_marker_label_counts_fast(
     need_fallback = not counts
     if need_fallback and vmrk_path is not None and Path(vmrk_path).is_file():
         vp = Path(vmrk_path)
-        if filepath is None or _norm_fs_path(vp) != _norm_fs_path(filepath):
+        if filepath is None or os.path.normcase(os.path.abspath(str(vp))) != os.path.normcase(os.path.abspath(str(filepath))):
             if vp.suffix.lower() == ".tsv":
                 counts.update(_scan_tsv_or_csv_label_counts(vp, "\t"))
             else:
@@ -480,6 +494,15 @@ def scan_marker_file_fast(
     """Return ``(fs_hz, unique_non_stage_labels)`` across marker/companion/embedded sources."""
     fs_val, counts = _scan_marker_label_counts_fast(filepath, raw_path=raw_path, vmrk_path=vmrk_path)
     return fs_val, set(counts.keys())
+
+
+def scan_marker_label_counts_fast(
+    filepath: Path | None,
+    raw_path: Path | None = None,
+    vmrk_path: Path | None = None,
+) -> tuple[float | int | None, dict[str, int]]:
+    """Return ``(fs_hz, non_stage_label_counts)`` across marker/companion/embedded sources."""
+    return _scan_marker_label_counts_fast(filepath, raw_path=raw_path, vmrk_path=vmrk_path)
 
 
 def _extract_raw_non_stage_events(
@@ -997,7 +1020,12 @@ def get_raw_marker_offset_sec(
     return 0.0
 
 
-def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]]:
+def scan_sessions(
+    raw_root: Path,
+    marker_root: Path,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, dict[str, Any]]:
     """Discover, deduplicate, and pair raw EEG recordings with scoring/marker files.
 
     Applies format-priority deduplication, suppresses ``.onera_sessions`` sidecars when
@@ -1007,24 +1035,64 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
     external markers exist. Keys include ``id``, ``label``, ``marker_path``,
     ``marker_format``, ``raw_path``, ``vhdr_path`` (compat alias), and ``vmrk_path``.
     """
+    def _is_cancelled() -> bool:
+        return bool(cancel_check is not None and cancel_check())
+
+    if _is_cancelled():
+        return {}
+
     raw_root = Path(raw_root)
     marker_root = Path(marker_root)
+    raw_root_norm = _norm_fs_path(raw_root)
+    marker_root_norm = _norm_fs_path(marker_root)
+    raw_root_abs = os.path.normcase(os.path.abspath(str(raw_root)))
+    marker_root_abs = os.path.normcase(os.path.abspath(str(marker_root)))
+
+    def _fast_key(p: Path) -> str:
+        ap = os.path.normcase(os.path.abspath(str(p)))
+        if raw_root_abs != raw_root_norm and (ap == raw_root_abs or ap.startswith(raw_root_abs + os.sep)):
+            return raw_root_norm + ap[len(raw_root_abs):]
+        if marker_root_abs != marker_root_norm and (ap == marker_root_abs or ap.startswith(marker_root_abs + os.sep)):
+            return marker_root_norm + ap[len(marker_root_abs):]
+        return ap
 
     raw_candidates: list[tuple[int, str, Path]] = []
+    raw_dir_files: dict[str, dict[str, Path]] = {}
     if raw_root.exists():
+        raw_dirs_walked = 0
+        last_raw_emit = 0.0
         for dp, dnames, fnames in os.walk(raw_root):
+            if _is_cancelled():
+                return {}
             dnames[:] = sorted(d for d in dnames if not d.startswith("."))
+            dp_path = Path(dp)
+            dir_map: dict[str, Path] = {}
             for fn in sorted(fnames):
+                if _is_cancelled():
+                    return {}
                 if fn.startswith("."):
                     continue
+                vp = dp_path / fn
                 low = fn.lower()
+                dir_map[low] = vp
                 if low.endswith(_SKIP_ANNOT_SUFFIXES):
                     continue
-                vp = Path(dp) / fn
                 ext = ".fif" if low.endswith(".fif.gz") else vp.suffix.lower()
                 if low.endswith(".fif.gz") or ext in SUPPORTED_EEG_EXTS:
                     prio = _RAW_EXT_PRIORITY.get(ext, 9)
                     raw_candidates.append((prio, low, vp))
+            raw_dir_files[os.path.normcase(dp)] = dir_map
+            raw_dirs_walked += 1
+            if progress_cb is not None:
+                now = time.monotonic()
+                if raw_dirs_walked == 1 or (now - last_raw_emit) >= 0.10:
+                    last_raw_emit = now
+                    progress_cb({"phase": "walk_raw", "dirs": raw_dirs_walked, "files": len(raw_candidates)})
+        if progress_cb is not None and raw_dirs_walked > 0:
+            progress_cb({"phase": "walk_raw", "dirs": raw_dirs_walked, "files": len(raw_candidates)})
+
+    if _is_cancelled():
+        return {}
 
     raw_dedup: dict[tuple[str, str], Path] = {}
     for _prio, _fl, vp in sorted(raw_candidates, key=lambda x: (x[0], x[1])):
@@ -1038,12 +1106,22 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
     raw_by_norm: dict[str, list[tuple[str, str, str, Path, Path | None, str]]] = {}
 
     for vp in sorted(raw_dedup.values(), key=lambda p: natural_sort_key(p.as_posix())):
+        if _is_cancelled():
+            return {}
         rel_dir_path = vp.parent.relative_to(raw_root)
         rel_dir_key = "" if rel_dir_path == Path(".") else rel_dir_path.as_posix().lower()
         stem_low = get_recording_stem(vp).lower()
         norm_s = _norm_pair_stem(stem_low)
         rel_posix = vp.relative_to(raw_root).as_posix()
-        ent = (rel_dir_key, stem_low, norm_s, vp, resolve_raw_events_companion(vp), rel_posix)
+        siblings = raw_dir_files.get(os.path.normcase(str(vp.parent)), {})
+        if vp.suffix.lower() == ".vhdr":
+            comp_p = siblings.get(f"{vp.stem.lower()}.vmrk")
+            if comp_p is None:
+                comp_p = resolve_raw_vmrk(vp)
+        else:
+            bids_base = _STRIP_BIDS_MODALITY_RE.sub("", stem_low)
+            comp_p = siblings.get(f"{bids_base}_events.tsv") or siblings.get(f"{stem_low}_events.tsv")
+        ent = (rel_dir_key, stem_low, norm_s, vp, comp_p, rel_posix)
         raw_entries.append(ent)
         raw_by_rel_stem[(rel_dir_key, stem_low)] = ent
         raw_by_rel_norm.setdefault((rel_dir_key, norm_s), []).append(ent)
@@ -1061,21 +1139,112 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
     }
     marker_raw: list[tuple[int, str, Path, str]] = []
     primary_stems: set[tuple[str, str]] = set()
+    text_cands: list[tuple[Path, bool]] = []
 
     if marker_root.exists():
+        marker_dirs_walked = 0
+        last_marker_emit = 0.0
         for dp, dnames, fnames in os.walk(marker_root):
+            if _is_cancelled():
+                return {}
             dnames[:] = sorted(d for d in dnames if not d.startswith(".") or d == ".onera_sessions")
             is_sidecar_dir = Path(dp).name == ".onera_sessions"
+            dp_path = Path(dp)
             for fn in fnames:
+                if _is_cancelled():
+                    return {}
                 if fn.startswith("."):
                     continue
-                mp = Path(dp) / fn
-                fmt = _classify_marker_file(mp)
-                if fmt is None:
+                mp = dp_path / fn
+                name_low = fn.lower()
+                sfx = mp.suffix.lower()
+                if sfx == ".markers":
+                    fmt = "markers"
+                elif sfx == ".vmrk":
+                    fmt = "vmrk"
+                elif name_low.endswith(".onera.json"):
+                    fmt = "onera_json"
+                elif sfx in (".tsv", ".csv", ".txt"):
+                    text_cands.append((mp, is_sidecar_dir))
+                    continue
+                else:
                     continue
                 if fmt != "onera_json" and not is_sidecar_dir:
-                    primary_stems.add((os.path.normcase(str(mp.parent)), _get_marker_stem(mp).lower()))
-                marker_raw.append((fmt_priority.get(fmt, 9), fn.lower(), mp, fmt))
+                    primary_stems.add((os.path.normcase(dp), _get_marker_stem(mp).lower()))
+                marker_raw.append((fmt_priority.get(fmt, 9), name_low, mp, fmt))
+            marker_dirs_walked += 1
+            if progress_cb is not None:
+                now = time.monotonic()
+                if marker_dirs_walked == 1 or (now - last_marker_emit) >= 0.10:
+                    last_marker_emit = now
+                    progress_cb({
+                        "phase": "walk_markers",
+                        "dirs": marker_dirs_walked,
+                        "files": len(marker_raw) + len(text_cands),
+                    })
+        if progress_cb is not None and marker_dirs_walked > 0:
+            progress_cb({
+                "phase": "walk_markers",
+                "dirs": marker_dirs_walked,
+                "files": len(marker_raw) + len(text_cands),
+            })
+
+    if _is_cancelled():
+        return {}
+
+    if text_cands:
+        total_text = len(text_cands)
+        fmts: list[str | None] = [None] * total_text
+        if total_text >= 4:
+            done_cnt = 0
+            last_cls_emit = 0.0
+            cancelled_cls = False
+
+            def _classify_one(p: Path) -> str | None:
+                if _is_cancelled():
+                    return None
+                return _classify_marker_file(p)
+
+            ex = ThreadPoolExecutor(max_workers=min(8, total_text))
+            try:
+                fut_to_idx = {ex.submit(_classify_one, item[0]): idx for idx, item in enumerate(text_cands)}
+                for fut in as_completed(fut_to_idx):
+                    if _is_cancelled():
+                        cancelled_cls = True
+                        return {}
+                    idx = fut_to_idx[fut]
+                    fmts[idx] = fut.result()
+                    done_cnt += 1
+                    if progress_cb is not None:
+                        now = time.monotonic()
+                        if done_cnt == total_text or (now - last_cls_emit) >= 0.08:
+                            last_cls_emit = now
+                            progress_cb({
+                                "phase": "classify_markers",
+                                "done": done_cnt,
+                                "total": total_text,
+                                "name": text_cands[idx][0].name,
+                            })
+            finally:
+                ex.shutdown(wait=not cancelled_cls, cancel_futures=cancelled_cls)
+        else:
+            for idx, item in enumerate(text_cands):
+                if _is_cancelled():
+                    return {}
+                fmts[idx] = _classify_marker_file(item[0])
+                if progress_cb is not None:
+                    progress_cb({
+                        "phase": "classify_markers",
+                        "done": idx + 1,
+                        "total": total_text,
+                        "name": item[0].name,
+                    })
+        for (mp, is_sidecar_dir), fmt in zip(text_cands, fmts):
+            if fmt is None:
+                continue
+            if fmt != "onera_json" and not is_sidecar_dir:
+                primary_stems.add((os.path.normcase(str(mp.parent)), _get_marker_stem(mp).lower()))
+            marker_raw.append((fmt_priority.get(fmt, 9), mp.name.lower(), mp, fmt))
 
     marker_dedup: dict[tuple[str, str], tuple[Path, str]] = {}
     for _prio, _fl, mp, fmt in sorted(marker_raw, key=lambda x: (x[0], x[1])):
@@ -1167,17 +1336,21 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
     claimed_companions: set[str] = set()
     claimed_raw_paths: set[str] = set()
     for mp, fmt in marker_dedup.values():
+        if _is_cancelled():
+            return {}
         mv = _pair_raw(mp)
         paired_list.append((mp, fmt, mv))
         if mv is not None:
-            claimed_raw_paths.add(_norm_fs_path(mv[3]))
-            if mv[4] is not None and _norm_fs_path(mp) != _norm_fs_path(mv[4]):
-                claimed_companions.add(_norm_fs_path(mv[4]))
+            claimed_raw_paths.add(_fast_key(mv[3]))
+            if mv[4] is not None and _fast_key(mp) != _fast_key(mv[4]):
+                claimed_companions.add(_fast_key(mv[4]))
 
     catalog_items: list[tuple[str, dict[str, Any]]] = []
     for mp, fmt, mv in paired_list:
+        if _is_cancelled():
+            return {}
         # Skip raw companion .vmrk/_events.tsv already claimed by a paired primary scoring file.
-        if fmt in ("vmrk", "bids_tsv") and _norm_fs_path(mp) in claimed_companions:
+        if fmt in ("vmrk", "bids_tsv") and _fast_key(mp) in claimed_companions:
             continue
         rel = mp.relative_to(marker_root)
         rec_id = mp.name if rel.parent == Path(".") else rel.as_posix()
@@ -1199,11 +1372,13 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
             },
         ))
 
-    same_root = _norm_fs_path(raw_root) == _norm_fs_path(marker_root)
+    same_root = raw_root_norm == marker_root_norm
     no_external_markers = len(paired_list) == 0
     for ent in raw_entries:
+        if _is_cancelled():
+            return {}
         raw_p = ent[3]
-        if _norm_fs_path(raw_p) in claimed_raw_paths:
+        if _fast_key(raw_p) in claimed_raw_paths:
             continue
         if not (same_root or no_external_markers):
             continue
@@ -1225,6 +1400,8 @@ def scan_sessions(raw_root: Path, marker_root: Path) -> dict[str, dict[str, Any]
             },
         ))
 
+    if progress_cb is not None:
+        progress_cb({"phase": "pairing", "total": len(catalog_items)})
     catalog_items.sort(key=lambda kv: (natural_sort_key(kv[0]), kv[0]))
     return dict(catalog_items)
 

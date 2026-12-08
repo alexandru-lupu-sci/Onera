@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .paths import ICON_PATH
+from .paths import ICON_PATH, load_saved_theme
 
 SHARED_STATIC_DIR = Path(__file__).resolve().parent / "static"
 mimetypes.add_type("font/woff2", ".woff2")
@@ -257,7 +257,7 @@ def _on_server_ready(
             return
         if getattr(server, "started", False):
             if open_browser:
-                webbrowser.open(url)
+                webbrowser.open(f"{url}/?theme={load_saved_theme()}")
             print(f"\n{app_name} is running at {url}", flush=True)
             if auto_exit:
                 print(

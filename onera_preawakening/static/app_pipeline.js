@@ -19,6 +19,8 @@
     opts = opts || {};
     state.overview = ov;
     if (!ov || !ov.scanned) return;
+    state.scannedDirsKey = buildScanDirsKey(ov.data_dir, ov.markers_dir);
+    if ($("scan_callout")) $("scan_callout").classList.remove("hidden");
 
     if (ov.data_dir) {
       $("data_dir_input").value = ov.data_dir;
@@ -134,17 +136,24 @@
     renderStagesTable(ov.summary_table);
 
     widgets.hypnoMarkersMs.setOptions(ov.current_night_labels || [], tc.hypno_markers || []);
+    state.hypnoRendered = false;
     if (!ov.hypnogram) {
+      state.pendingHypnoOverview = null;
       $("hypno_empty_callout").classList.remove("hidden");
       $("hypno_plot_card").classList.add("hidden");
       $("yasa_stats_block").classList.add("hidden");
     } else {
+      state.pendingHypnoOverview = {
+        hypnogram: ov.hypnogram,
+        stats_table: ov.stats_table,
+        label: ov.current_recording_label || ""
+      };
       $("hypno_empty_callout").classList.add("hidden");
       $("hypno_plot_card").classList.remove("hidden");
       $("yasa_stats_block").classList.remove("hidden");
-      $("hypno_plot_title").textContent = "Whole-Night Hypnogram — " + (ov.current_recording_label || "");
-      charts.hypno.setData(ov.hypnogram);
-      renderYasaStats(ov.stats_table);
+      if (PA.isModuleVisible("hypno")) {
+        flushPendingHypnoOverview();
+      }
     }
 
     var pCfg = ov.preprocess_config || {};
@@ -258,10 +267,20 @@
   /** Update artifact confirmation badges, nav controls, and setup collapse button state. */
   function syncArtifactConfirmUI() {
     var ready = Boolean(state.preprocessed && state.artifactsConfirmed);
-    if ($("collapse_pipeline_btn")) $("collapse_pipeline_btn").classList.toggle("hidden", !ready);
+    var inDrilldown = Boolean(state.drilldownRecKey);
+    var autoColChk = $("auto_collapse_pipeline_chk");
+    if (autoColChk && autoColChk.parentElement) {
+      autoColChk.parentElement.classList.toggle("hidden", inDrilldown);
+    }
+    if ($("collapse_pipeline_btn")) $("collapse_pipeline_btn").classList.toggle("hidden", !ready || inDrilldown);
     if ($("nav_awake_wrap")) $("nav_awake_wrap").classList.toggle("hidden", !ready);
     if ($("nav_scope_wrap")) $("nav_scope_wrap").classList.toggle("hidden", !ready);
     syncScopeUI();
+
+    if (inDrilldown && PA.syncDrilldownActionButtons) {
+      PA.syncDrilldownActionButtons();
+      return;
+    }
 
     var pill = $("art_confirm_status_pill");
     if (pill) {
@@ -271,6 +290,7 @@
     }
     var btn = $("confirm_artifacts_btn");
     if (btn) {
+      btn.className = "btn btn-sage btn-primary-cta";
       btn.textContent = ready ? "✓ Apply & Collapse Setup" : "✓ Confirm Artifact Rejection & Unlock Analysis";
     }
     var hint = $("art_confirm_hint");
@@ -281,15 +301,19 @@
     }
   }
 
-  /** Unlock Zone B analysis modules upon artifact confirmation (or collapse setup panel). */
+  /** Unlock Zone B analysis modules upon artifact confirmation (or apply & return in drill-down). */
   function confirmArtifactRejection() {
+    if (state.drilldownRecKey) {
+      if (PA.commitStudyDrilldown) PA.commitStudyDrilldown();
+      return;
+    }
     if (!state.preprocessed) return;
     if (!state.artifactsConfirmed) {
       state.artifactsConfirmed = true;
       syncArtifactConfirmUI();
       PA.syncWorkspaceModules();
       PA.updatePipelineRibbon();
-      if ($("auto_collapse_pipeline_chk") && $("auto_collapse_pipeline_chk").checked && !state.drilldownRecKey) {
+      if ($("auto_collapse_pipeline_chk") && $("auto_collapse_pipeline_chk").checked) {
         PA.setPipelineCollapsed(true);
       }
     } else {
@@ -297,11 +321,37 @@
     }
   }
 
+  /** Draw whole-night hypnogram & YASA KPIs lazily when the Hypnogram module becomes visible. */
+  function flushPendingHypnoOverview() {
+    var pending = state.pendingHypnoOverview;
+    if (!pending || state.hypnoRendered) return;
+    state.hypnoRendered = true;
+    if ($("hypno_plot_title")) {
+      $("hypno_plot_title").textContent = "Whole-Night Hypnogram — " + (pending.label || "");
+    }
+    if (charts.hypno && pending.hypnogram) charts.hypno.setData(pending.hypnogram);
+    renderYasaStats(pending.stats_table);
+  }
+
+  /** Draw before/after filter validation PSD charts lazily when expanded. */
+  function flushPendingFilterValPsd() {
+    var fVal = state.pendingFilterValPsd;
+    if (!fVal || !fVal.before || !fVal.after || state.filterValPsdRendered) return;
+    state.filterValPsdRendered = true;
+    var b1 = charts.psdRaw.computeYBounds(fVal.before);
+    var b2 = charts.psdFilt.computeYBounds(fVal.after);
+    var sharedY = [Math.min(b1[0], b2[0]), Math.max(b1[1], b2[1])];
+    charts.psdRaw.setData(fVal.before, [], sharedY);
+    charts.psdFilt.setData(fVal.after, [], sharedY);
+  }
+
   /** Clear cached Zone B payloads and lock analysis modules when preprocessing resets. */
   function hidePostPreprocessSections(preserveWorkspace) {
     state.preprocessed = false;
     state.artifactsConfirmed = false;
     state.lastPrepMeta = null;
+    state.pendingFilterValPsd = null;
+    state.filterValPsdRendered = false;
     state.lastWholeTopoData = null;
     state.lastDynTopoData = null;
     state.lastAperiodicPayload = null;
@@ -368,14 +418,15 @@
     }
 
     var fVal = res.filter_validation;
+    state.filterValPsdRendered = false;
     if (fVal && fVal.before && fVal.after) {
+      state.pendingFilterValPsd = fVal;
       $("toggle_filter_psds_btn").classList.remove("hidden");
-      var b1 = charts.psdRaw.computeYBounds(fVal.before);
-      var b2 = charts.psdFilt.computeYBounds(fVal.after);
-      var sharedY = [Math.min(b1[0], b2[0]), Math.max(b1[1], b2[1])];
-      charts.psdRaw.setData(fVal.before, [], sharedY);
-      charts.psdFilt.setData(fVal.after, [], sharedY);
+      if (!$("filter_val_grid").classList.contains("hidden")) {
+        flushPendingFilterValPsd();
+      }
     } else {
+      state.pendingFilterValPsd = null;
       $("toggle_filter_psds_btn").classList.add("hidden");
       $("filter_val_grid").classList.add("hidden");
     }
@@ -399,17 +450,8 @@
     var artCfg = res.artifact_config || {};
     $("epoch_len_slider").value = res.epoch_len || 4;
     $("epoch_len_val").textContent = $("epoch_len_slider").value + " s";
-    $("emg_slider").value = artCfg.emg_uv != null ? artCfg.emg_uv : 100;
-    $("emg_val").textContent = $("emg_slider").value + " µV";
-    $("step_slider").value = artCfg.step_uv_ms != null ? artCfg.step_uv_ms : 50;
-    $("step_val").textContent = $("step_slider").value + " µV/ms";
-    $("ptp_slider").value = artCfg.ptp_uv != null ? artCfg.ptp_uv : 400;
-    $("ptp_val").textContent = $("ptp_slider").value + " µV";
-    $("flat_slider").value = artCfg.flat_uv != null ? artCfg.flat_uv : 0.5;
-    $("flat_val").textContent = $("flat_slider").value + " µV";
-    ["epoch_len_slider", "emg_slider", "step_slider", "ptp_slider", "flat_slider"].forEach(function (id) {
-      PA.syncSliderTrack($(id));
-    });
+    PA.syncSliderTrack($("epoch_len_slider"));
+    applyArtifactConfigToUI(artCfg);
 
     var spCfg = res.spectral_config || {};
     if (spCfg.band_preset) $("band_preset_select").value = spCfg.band_preset;
@@ -467,7 +509,10 @@
     PA.populateOptionalChannelSelect($("phys_resp_select"), allCh, pCfg.resp_ch || "AUTO", true, "Auto-detect");
 
     renderArtifactsPayload(res.artifacts);
-    PA.renderSpectralPayload(res.spectral);
+    state.lastSpectralPayload = res.spectral || null;
+    if (PA.isModuleVisible("spectral")) {
+      PA.renderSpectralPayload(res.spectral);
+    }
     PA.syncTopoControlsFromState(res.topo_config, res.artifacts);
     PA.syncTfrControlsFromState(res.tfr_config, res.artifacts);
     if (widgets.trajChanMs && res.artifacts && res.artifacts.eeg_channels) {
@@ -484,8 +529,11 @@
     var fromDrill = Boolean(state.drilldownRecKey && state.drilldownOpenArtifacts);
     if (fromDrill) state.drilldownOpenArtifacts = false;
 
-    if (keepSel) {
+    if (keepSel || state.drilldownRecKey) {
       state.artifactsConfirmed = true;
+      if (!keepSel && state.drilldownRecKey) {
+        PA.setPipelineCollapsed(false);
+      }
     } else {
       state.artifactsConfirmed = false;
       if (fromLiveJob) {
@@ -497,6 +545,9 @@
     syncArtifactConfirmUI();
     PA.syncWorkspaceModules();
     PA.updatePipelineRibbon();
+    if (state.drilldownRecKey && PA.onDrilldownPreprocessReady) {
+      PA.onDrilldownPreprocessReady();
+    }
     PA.updateDrilldownBanner();
 
     if (keepSel && state.pipelineCollapsed) {
@@ -714,24 +765,319 @@
   }
 
 
-  /** POST data/marker directory paths to `/api/scan` and populate the workspace overview. */
-  function scanDirectories() {
-    var dataDir = $("data_dir_input").value.trim();
-    var markersDir = $("markers_dir_input").value.trim();
-    $("scan_dirs_btn").disabled = true;
-    $("scan_callout").className = "onera-callout is-info";
-    $("scan_callout").textContent = "⏳ Scanning directories and pairing recordings...";
-    apiJson("/api/scan", {
+  /** Normalize a folder path string for cross-mode comparison (slashes, trailing slash, case). */
+  function normalizeFolderKey(p) {
+    var s = String(p || "").trim();
+    if ((s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') ||
+        (s.charAt(0) === "'" && s.charAt(s.length - 1) === "'")) {
+      s = s.slice(1, -1).trim();
+    }
+    s = s.replace(/\\/g, "/");
+    while (s.length > 1 && s.charAt(s.length - 1) === "/" && !/^[A-Za-z]:\/$/.test(s)) {
+      s = s.slice(0, -1);
+    }
+    return s.toLowerCase();
+  }
+
+  /** Build canonical `"raw||markers"` folder key matching server path normalization. */
+  function buildScanDirsKey(dataDir, markersDir) {
+    var d = normalizeFolderKey(dataDir);
+    var m = normalizeFolderKey(markersDir) || d;
+    return d ? (d + "||" + m) : "";
+  }
+
+  /** Mirror folder path inputs between Single Recording and Batch Export views. */
+  function syncFolderInputsFrom(sourceMode) {
+    var fromStudy = sourceMode === "batch";
+    var srcData = $(fromStudy ? "study_data_dir_input" : "data_dir_input");
+    var dstData = $(fromStudy ? "data_dir_input" : "study_data_dir_input");
+    var srcMark = $(fromStudy ? "study_markers_dir_input" : "markers_dir_input");
+    var dstMark = $(fromStudy ? "markers_dir_input" : "study_markers_dir_input");
+    if (srcData && dstData && dstData.value !== srcData.value) {
+      dstData.value = srcData.value;
+    }
+    if (srcMark && dstMark && dstMark.value !== srcMark.value) {
+      dstMark.value = srcMark.value;
+    }
+  }
+
+  /** Toggle live scan progress cards and scan buttons across both Single and Batch views. */
+  function setScanProgressVisible(visible) {
+    var show = Boolean(visible);
+    if ($("scan_progress_card")) $("scan_progress_card").classList.toggle("hidden", !show);
+    if ($("study_scan_progress_card")) $("study_scan_progress_card").classList.toggle("hidden", !show);
+    if (show) {
+      if ($("scan_callout")) $("scan_callout").classList.add("hidden");
+      if ($("study_scan_callout")) $("study_scan_callout").classList.add("hidden");
+    }
+    if ($("scan_dirs_btn")) $("scan_dirs_btn").disabled = show || Boolean(state.drilldownRecKey);
+    if ($("study_scan_dirs_btn")) $("study_scan_dirs_btn").disabled = show;
+  }
+
+  /** Update progress percentage, fill width, and status readout in both scan progress cards. */
+  function updateScanProgressUI(pct, subtitle, title) {
+    var num = Math.max(0, Math.min(100, Number(pct) || 0));
+    var pctTxt = num + "%";
+    if ($("scan_progress_pct")) $("scan_progress_pct").textContent = pctTxt;
+    if ($("scan_progress_fill")) $("scan_progress_fill").style.width = pctTxt;
+    if (subtitle && $("scan_progress_subtitle")) $("scan_progress_subtitle").textContent = subtitle;
+    if (title && $("scan_progress_title")) $("scan_progress_title").textContent = title;
+    if ($("study_scan_progress_pct")) $("study_scan_progress_pct").textContent = pctTxt;
+    if ($("study_scan_progress_fill")) $("study_scan_progress_fill").style.width = pctTxt;
+    if (subtitle && $("study_scan_progress_subtitle")) $("study_scan_progress_subtitle").textContent = subtitle;
+    if (title && $("study_scan_progress_title")) $("study_scan_progress_title").textContent = title;
+  }
+
+  /** Hydrate Single Recording overview and Batch Study catalog after a scan completes or reuses cache. */
+  function applyScanResult(ov, opts) {
+    opts = opts || {};
+    if (ov && ov.scanned) {
+      if (!opts.reused) {
+        state.studyCheckedMap = {};
+        state.studyResult = null;
+        state.studyCatalog = null;
+        if (PA.syncStudySubTabs) PA.syncStudySubTabs();
+      }
+      if ($("study_scan_callout")) $("study_scan_callout").classList.add("hidden");
+      renderOverview(ov);
+      if ((opts.source === "batch" || state.appMode === "batch") && PA.loadStudyCatalog) {
+        PA.loadStudyCatalog({ syncInputs: true });
+      }
+    } else if (opts.autoBoot && $("scan_callout")) {
+      $("scan_callout").className = "onera-callout is-info";
+      $("scan_callout").innerHTML = "Verify your Raw Data and Markers paths above, then click <strong>Scan &amp; Load</strong> to begin.";
+      $("scan_callout").classList.remove("hidden");
+    }
+  }
+
+  /** Generate a unique client-side scan identifier for cooperative cancellation. */
+  function createScanId() {
+    return "scan_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+  }
+
+  /** Stream SSE `/api/scan/progress/{jobId}` updates and render scan results on completion. */
+  function subscribeScanProgress(jobId, opts) {
+    opts = opts || {};
+    if (!jobId || state.cancelledScanJobIds[jobId]) return;
+    var reqSeq = (opts.reqSeq != null) ? opts.reqSeq : ++state.scanReqSeq;
+    if (state.activeScanES) {
+      try { state.activeScanES.close(); } catch (e) {}
+      state.activeScanES = null;
+    }
+    state.activeScanJobId = jobId;
+    setScanProgressVisible(true);
+    updateScanProgressUI(2, "Initializing directory scan...", "Scanning Study Folders");
+
+    var es = new EventSource("/api/scan/progress/" + encodeURIComponent(jobId));
+    state.activeScanES = es;
+    es.onmessage = function (ev) {
+      if (state.activeScanJobId !== jobId || reqSeq !== state.scanReqSeq || state.cancelledScanJobIds[jobId]) return;
+      var job = JSON.parse(ev.data || "{}");
+      updateScanProgressUI(job.pct || 0, job.subtitle, job.title);
+
+      if (job.status === "done") {
+        es.close();
+        if (state.activeScanES === es) state.activeScanES = null;
+        if (state.activeScanAbort) {
+          try { state.activeScanAbort.abort(); } catch (e) {}
+          state.activeScanAbort = null;
+        }
+        var resCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        state.activeScanAbort = resCtrl;
+        apiJson("/api/scan/result?job_id=" + encodeURIComponent(jobId), {
+          signal: resCtrl ? resCtrl.signal : undefined
+        }).then(function (ov) {
+          if (state.activeScanAbort === resCtrl) state.activeScanAbort = null;
+          if (reqSeq !== state.scanReqSeq || state.cancelledScanJobIds[jobId]) return;
+          if (state.activeScanJobId === jobId) state.activeScanJobId = null;
+          setScanProgressVisible(false);
+          applyScanResult(ov, opts);
+        }).catch(function (err) {
+          if (state.activeScanAbort === resCtrl) state.activeScanAbort = null;
+          if (reqSeq !== state.scanReqSeq || state.cancelledScanJobIds[jobId] || (err && err.name === "AbortError")) return;
+          if (state.activeScanJobId === jobId) state.activeScanJobId = null;
+          setScanProgressVisible(false);
+          if (!opts.autoBoot && $("scan_callout")) {
+            $("scan_callout").className = "onera-callout is-danger";
+            $("scan_callout").textContent = "❌ Scan failed: " + err.message;
+            $("scan_callout").classList.remove("hidden");
+          }
+          if ((opts.source === "batch" || state.appMode === "batch") && $("study_scan_callout")) {
+            $("study_scan_callout").className = "onera-callout is-danger";
+            $("study_scan_callout").textContent = "❌ Directory scan failed: " + err.message;
+            $("study_scan_callout").classList.remove("hidden");
+          }
+        });
+      } else if (job.status === "cancelled") {
+        es.close();
+        if (state.activeScanES === es) state.activeScanES = null;
+        if (state.activeScanJobId === jobId) state.activeScanJobId = null;
+        setScanProgressVisible(false);
+      } else if (job.status === "error") {
+        es.close();
+        if (state.activeScanES === es) state.activeScanES = null;
+        if (state.activeScanJobId === jobId) state.activeScanJobId = null;
+        setScanProgressVisible(false);
+        var msg = job.error || "Unknown error";
+        if (opts.autoBoot) {
+          if ($("scan_callout")) {
+            $("scan_callout").className = "onera-callout is-info";
+            $("scan_callout").innerHTML = "Verify your Raw Data and Markers paths above, then click <strong>Scan &amp; Load</strong> to begin.";
+            $("scan_callout").classList.remove("hidden");
+          }
+        } else {
+          if ($("scan_callout")) {
+            $("scan_callout").className = "onera-callout is-danger";
+            $("scan_callout").textContent = "❌ Scan failed: " + msg;
+            $("scan_callout").classList.remove("hidden");
+          }
+          if ((opts.source === "batch" || state.appMode === "batch") && $("study_scan_callout")) {
+            $("study_scan_callout").className = "onera-callout is-danger";
+            $("study_scan_callout").textContent = "❌ Directory scan failed: " + msg;
+            $("study_scan_callout").classList.remove("hidden");
+          }
+        }
+      }
+    };
+    es.onerror = function () {
+      if (es.readyState === EventSource.CLOSED) {
+        if (state.activeScanES === es) state.activeScanES = null;
+        if (state.activeScanJobId === jobId && reqSeq === state.scanReqSeq && !state.cancelledScanJobIds[jobId]) {
+          state.activeScanJobId = null;
+          setScanProgressVisible(false);
+        }
+      }
+    };
+  }
+
+  /** Abort in-flight scan requests, notify backend to stop scanning, and restore idle UI immediately. */
+  function cancelActiveScan() {
+    var jobId = state.activeScanJobId;
+    state.scanReqSeq += 1;
+    state.autoScannedStudyOnce = true;
+    if (jobId) state.cancelledScanJobIds[jobId] = true;
+    if (state.activeScanAbort) {
+      try { state.activeScanAbort.abort(); } catch (e) {}
+      state.activeScanAbort = null;
+    }
+    if (state.activeScanES) {
+      try { state.activeScanES.close(); } catch (e) {}
+      state.activeScanES = null;
+    }
+    state.activeScanJobId = null;
+    setScanProgressVisible(false);
+
+    if ($("scan_callout")) {
+      $("scan_callout").className = "onera-callout is-info";
+      $("scan_callout").textContent = (state.overview && state.overview.scanned)
+        ? "Scan stopped — current loaded study kept. Edit the paths above and click Scan & Load to rescan."
+        : "Scan stopped. Edit the folder paths above and click Scan & Load to try again.";
+      $("scan_callout").classList.remove("hidden");
+    }
+    if ($("study_scan_callout")) {
+      $("study_scan_callout").className = "onera-callout is-info";
+      $("study_scan_callout").textContent = (state.studyCatalog && state.studyCatalog.recordings && state.studyCatalog.recordings.length)
+        ? "Scan stopped — current recording list kept."
+        : "Scan stopped. Edit the folder paths above and click Scan Study Folders to try again.";
+      $("study_scan_callout").classList.remove("hidden");
+    }
+
+    fetch("/api/scan/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data_dir: dataDir, markers_dir: markersDir })
-    }).then(function (ov) {
-      renderOverview(ov);
+      body: JSON.stringify({ scan_id: jobId || null })
+    }).catch(function () {});
+  }
+
+  /** Start or reuse directory scan via `/api/scan/start` with live SSE progress updates. */
+  function scanDirectories(opts) {
+    opts = (opts && typeof opts === "object" && !(opts instanceof Event)) ? opts : {};
+    var source = opts.source === "batch" ? "batch" : "single";
+    var isAuto = Boolean(opts.autoBoot === true);
+    var force = opts.force !== false;
+    syncFolderInputsFrom(source);
+
+    var dataEl = $(source === "batch" ? "study_data_dir_input" : "data_dir_input");
+    var markersEl = $(source === "batch" ? "study_markers_dir_input" : "markers_dir_input");
+    var dataDir = (dataEl && dataEl.value || "").trim();
+    var markersDir = (markersEl && markersEl.value || "").trim();
+
+    var reqSeq = ++state.scanReqSeq;
+    var scanId = createScanId();
+    if (state.activeScanAbort) {
+      try { state.activeScanAbort.abort(); } catch (e) {}
+      state.activeScanAbort = null;
+    }
+    if (state.activeScanES) {
+      try { state.activeScanES.close(); } catch (e) {}
+      state.activeScanES = null;
+    }
+    state.activeScanJobId = scanId;
+
+    var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    state.activeScanAbort = ctrl;
+
+    setScanProgressVisible(true);
+    updateScanProgressUI(2, "Starting directory scan...", "Scanning Study Folders");
+
+    apiJson("/api/scan/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl ? ctrl.signal : undefined,
+      body: JSON.stringify({
+        data_dir: dataDir,
+        markers_dir: markersDir,
+        persist: !isAuto,
+        auto_boot: isAuto,
+        force: force,
+        scan_id: scanId
+      })
+    }).then(function (res) {
+      if (state.activeScanAbort === ctrl) state.activeScanAbort = null;
+      if (reqSeq !== state.scanReqSeq || state.cancelledScanJobIds[scanId] || (res && res.cancelled)) {
+        if (res && res.job_id && !state.cancelledScanJobIds[res.job_id]) {
+          state.cancelledScanJobIds[res.job_id] = true;
+          fetch("/api/scan/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scan_id: res.job_id })
+          }).catch(function () {});
+        }
+        return;
+      }
+      if (res && res.reused && res.overview) {
+        if (state.activeScanJobId === scanId) state.activeScanJobId = null;
+        setScanProgressVisible(false);
+        applyScanResult(res.overview, { source: source, autoBoot: isAuto, reused: true });
+      } else if (res && res.job_id) {
+        subscribeScanProgress(res.job_id, { source: source, autoBoot: isAuto, reused: false, reqSeq: reqSeq });
+      } else {
+        if (state.activeScanJobId === scanId) state.activeScanJobId = null;
+        setScanProgressVisible(false);
+      }
     }).catch(function (err) {
-      $("scan_callout").className = "onera-callout is-danger";
-      $("scan_callout").textContent = "❌ Scan failed: " + err.message;
-    }).finally(function () {
-      $("scan_dirs_btn").disabled = false;
+      if (state.activeScanAbort === ctrl) state.activeScanAbort = null;
+      if (reqSeq !== state.scanReqSeq || state.cancelledScanJobIds[scanId] || (err && err.name === "AbortError")) return;
+      if (state.activeScanJobId === scanId) state.activeScanJobId = null;
+      setScanProgressVisible(false);
+      if (isAuto) {
+        if ($("scan_callout")) {
+          $("scan_callout").className = "onera-callout is-info";
+          $("scan_callout").innerHTML = "Verify your Raw Data and Markers paths above, then click <strong>Scan &amp; Load</strong> to begin.";
+          $("scan_callout").classList.remove("hidden");
+        }
+      } else {
+        if ($("scan_callout")) {
+          $("scan_callout").className = "onera-callout is-danger";
+          $("scan_callout").textContent = "❌ Scan failed: " + err.message;
+          $("scan_callout").classList.remove("hidden");
+        }
+        if ((source === "batch" || state.appMode === "batch") && $("study_scan_callout")) {
+          $("study_scan_callout").className = "onera-callout is-danger";
+          $("study_scan_callout").textContent = "❌ Directory scan failed: " + err.message;
+          $("study_scan_callout").classList.remove("hidden");
+        }
+      }
     });
   }
 
@@ -753,6 +1099,7 @@
   function scheduleTargetUpdate(keepHypnoMarkers) {
     clearTimeout(state.targetTimer);
     state.targetTimer = setTimeout(function () {
+      state.targetTimer = null;
       var payload = {
         awake_marker: $("awake_marker_select").value,
         window_min: Number($("window_size_input").value) || 10,
@@ -1032,17 +1379,62 @@
     }).catch(function () {});
   }
 
+  var ARTIFACT_CRITERIA_UI = [
+    { key: "flat", chkId: "flat_enabled_chk", sliderId: "flat_slider", valId: "flat_val", cardId: "flat_slider_card", valKey: "flat_uv", enKey: "flat_enabled", unit: " µV", defVal: 0.5 },
+    { key: "ptp", chkId: "ptp_enabled_chk", sliderId: "ptp_slider", valId: "ptp_val", cardId: "ptp_slider_card", valKey: "ptp_uv", enKey: "ptp_enabled", unit: " µV", defVal: 400 },
+    { key: "step", chkId: "step_enabled_chk", sliderId: "step_slider", valId: "step_val", cardId: "step_slider_card", valKey: "step_uv_ms", enKey: "step_enabled", unit: " µV/ms", defVal: 50 },
+    { key: "emg", chkId: "emg_enabled_chk", sliderId: "emg_slider", valId: "emg_val", cardId: "emg_slider_card", valKey: "emg_uv", enKey: "emg_enabled", unit: " µV", defVal: 100 }
+  ];
+
+  /** Sync disabled/dimmed state and readout label for one artifact criterion card. */
+  function syncArtifactCriterionUI(key) {
+    var spec = ARTIFACT_CRITERIA_UI.find(function (c) { return c.key === key; });
+    if (!spec) return;
+    var chk = $(spec.chkId);
+    var sl = $(spec.sliderId);
+    var valEl = $(spec.valId);
+    var card = $(spec.cardId);
+    var enabled = chk ? Boolean(chk.checked) : true;
+    if (sl) {
+      sl.disabled = !enabled;
+      PA.syncSliderTrack(sl);
+    }
+    if (card) card.classList.toggle("is-criterion-disabled", !enabled);
+    if (valEl) {
+      valEl.textContent = enabled ? ((sl ? sl.value : spec.defVal) + spec.unit) : "Off";
+    }
+  }
+
+  /** Apply server ``artifact_config`` thresholds and ``*_enabled`` flags to Step 3 controls. */
+  function applyArtifactConfigToUI(artCfg) {
+    var cfg = artCfg || {};
+    ARTIFACT_CRITERIA_UI.forEach(function (spec) {
+      var sl = $(spec.sliderId);
+      var chk = $(spec.chkId);
+      if (sl) sl.value = cfg[spec.valKey] != null ? cfg[spec.valKey] : spec.defVal;
+      if (chk) chk.checked = cfg[spec.enKey] !== false;
+      syncArtifactCriterionUI(spec.key);
+    });
+  }
+
+  /** Read current Step 3 threshold values and enabled toggles for API submission. */
+  function readArtifactControlsPayload() {
+    var out = {};
+    ARTIFACT_CRITERIA_UI.forEach(function (spec) {
+      var sl = $(spec.sliderId);
+      var chk = $(spec.chkId);
+      out[spec.valKey] = sl ? Number(sl.value) : spec.defVal;
+      out[spec.enKey] = chk ? Boolean(chk.checked) : true;
+    });
+    return out;
+  }
+
   /** Debounce artifact threshold slider updates with sequence-guarded `/api/artifacts/evaluate`. */
   function scheduleArtifactEvaluate() {
     clearTimeout(state.artEvalTimer);
     state.artEvalTimer = setTimeout(function () {
       var seq = ++state.lastArtReqSeq;
-      var payload = {
-        flat_uv: Number($("flat_slider").value),
-        ptp_uv: Number($("ptp_slider").value),
-        step_uv_ms: Number($("step_slider").value),
-        emg_uv: Number($("emg_slider").value)
-      };
+      var payload = readArtifactControlsPayload();
       apiJson("/api/artifacts/evaluate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1078,6 +1470,8 @@
   }
 
   PA.renderOverview = renderOverview;
+  PA.flushPendingHypnoOverview = flushPendingHypnoOverview;
+  PA.flushPendingFilterValPsd = flushPendingFilterValPsd;
   PA.syncParticipantNavButtons = syncParticipantNavButtons;
   PA.syncParticipantBarSelector = syncParticipantBarSelector;
   PA.renderStagesTable = renderStagesTable;
@@ -1092,6 +1486,10 @@
   PA.fetchWithinSubjectModule = fetchWithinSubjectModule;
   PA.computeWithinSubjectSpectral = computeWithinSubjectSpectral;
   PA.renderArtifactsPayload = renderArtifactsPayload;
+  PA.buildScanDirsKey = buildScanDirsKey;
+  PA.syncFolderInputsFrom = syncFolderInputsFrom;
+  PA.subscribeScanProgress = subscribeScanProgress;
+  PA.cancelActiveScan = cancelActiveScan;
   PA.scanDirectories = scanDirectories;
   PA.selectRecording = selectRecording;
   PA.scheduleTargetUpdate = scheduleTargetUpdate;
@@ -1099,6 +1497,9 @@
   PA.subscribePreprocessProgress = subscribePreprocessProgress;
   PA.startPreprocessing = startPreprocessing;
   PA.selectAwakening = selectAwakening;
+  PA.syncArtifactCriterionUI = syncArtifactCriterionUI;
+  PA.applyArtifactConfigToUI = applyArtifactConfigToUI;
+  PA.readArtifactControlsPayload = readArtifactControlsPayload;
   PA.scheduleArtifactEvaluate = scheduleArtifactEvaluate;
   PA.computeSpectralNow = computeSpectralNow;
 })(window);

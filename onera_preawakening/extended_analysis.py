@@ -35,6 +35,7 @@ from onera_common.eeg_shared import read_raw_eeg, safe_get_raw_data
 from .core import (
     CLINICAL_BANDS,
     _detect_lr_pairs,
+    build_backward_bin_edges,
     classify_eeg_region,
     df_to_records,
     filter_valid_bands,
@@ -574,13 +575,14 @@ def compute_rem_density(
 
     is_bipolar_hv = bool(ch2) and (_is_vertical_eog(ch1) or _is_vertical_eog(ch2))
     montage_init = "Bipolar H+V" if is_bipolar_hv else ("Binocular (YASA)" if ch2 else "Single-Channel")
+    eog_montage_str = f"{montage_init}: {ch1}" + (f" / {ch2}" if ch2 else "")
     rem_dur_sec = float(np.sum(rem_mask)) / sf
     # 29.95 s tolerates slight rounding jitter on a nominal 30 s REM epoch.
     if rem_only and rem_dur_sec < 29.95:
         summary_df = pd.DataFrame([{
             "Recording": rec_label or "",
             "Awakening": awake_num,
-            "EOG_Montage": f"{ch1}" + (f" / {ch2}" if ch2 else ""),
+            "EOG_Montage": eog_montage_str,
             "Scope": "REM Epochs Only",
             "Analyzed_Dur_min": 0.0,
             "REMs_Count": 0,
@@ -619,7 +621,7 @@ def compute_rem_density(
         summary_df = pd.DataFrame([{
             "Recording": rec_label or "",
             "Awakening": awake_num,
-            "EOG_Montage": f"{ch1}" + (f" / {ch2}" if ch2 else ""),
+            "EOG_Montage": eog_montage_str,
             "Scope": "REM Epochs Only" if rem_only else "Full Window",
             "Analyzed_Dur_min": round(analyzed_dur_min, 2),
             "REMs_Count": 0,
@@ -1206,7 +1208,7 @@ def compute_complexity_analysis(
             "Perm_Entropy": perm_m,
             "Spectral_Entropy": spec_m,
             "Hjorth_Activity_uV2": act_m,
-            "Hjorth_Mobility": mob_m,
+            "Hjorth_Mobility_Hz": mob_m,
             "Hjorth_Complexity": comp_m,
         })
         per_channel.append({
@@ -1226,10 +1228,7 @@ def compute_complexity_analysis(
     dur_min = max(0.25, total_dur_min)
     bin_w_sec = max(15.0, min(300.0, float(bin_sec)))
     bin_w_min = bin_w_sec / 60.0
-    n_bins = max(1, int(math.ceil(dur_min / bin_w_min - 1e-9)))
-    bin_edges = [max(-dur_min, -i * bin_w_min) for i in range(n_bins, -1, -1)]
-    bin_edges[0] = -dur_min
-    bin_edges[-1] = 0.0
+    bin_edges = build_backward_bin_edges(dur_min, bin_w_min)
 
     ep_start_sec = valid_idx.astype(np.float64) * float(ep_dur)
     ep_t0_min = (ep_start_sec / 60.0) - dur_min
@@ -1271,7 +1270,7 @@ def compute_complexity_analysis(
         "mean_perm_entropy": round(float(comp_df["Perm_Entropy"].mean()), 4),
         "mean_spectral_entropy": round(float(comp_df["Spectral_Entropy"].mean()), 4),
         "mean_hjorth_activity": round(float(comp_df["Hjorth_Activity_uV2"].mean()), 2),
-        "mean_hjorth_mobility": round(float(comp_df["Hjorth_Mobility"].mean()), 4),
+        "mean_hjorth_mobility": round(float(comp_df["Hjorth_Mobility_Hz"].mean()), 4),
         "mean_hjorth_complexity": round(float(comp_df["Hjorth_Complexity"].mean()), 4),
     }
 
@@ -1936,12 +1935,12 @@ def compute_physiology_analysis(
         "EMG_Twitch_Count": emg_out.get("twitch_count"),
         "EMG_Twitch_Density_per_min": emg_out.get("twitch_density_per_min"),
         "Resp_Channel": resp_out.get("channel") or "None",
-        "Mean_Breathing_Rate_bpm": resp_out.get("mean_br_bpm"),
+        "Mean_Breathing_Rate_br_min": resp_out.get("mean_br_bpm"),
         "Breath_Variability_SD_s": resp_out.get("br_variability_sd_s"),
         "Stimulus_Marker": str(stim_mk.get("desc")) if stim_mk else "None",
         "HR_Delta_BPM": (ecg_out.get("stim_delta") or {}).get("delta"),
         "EMG_RMS_Delta_uV": (emg_out.get("stim_delta") or {}).get("delta"),
-        "Resp_Delta_bpm": (resp_out.get("stim_delta") or {}).get("delta"),
+        "Resp_Delta_br_min": (resp_out.get("stim_delta") or {}).get("delta"),
     }
     phys_df = pd.DataFrame([row_summary])
 

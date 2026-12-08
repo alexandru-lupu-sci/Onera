@@ -36,18 +36,153 @@
     if ($("markers_dir_input")) $("markers_dir_input").disabled = inDrilldown;
     if ($("scan_dirs_btn")) $("scan_dirs_btn").disabled = inDrilldown;
     PA.syncParticipantNavButtons();
+    syncDrilldownActionButtons();
   }
 
   /** Snapshot Zone A reference, channel exclusion/interpolation, and filter inputs for API submission. */
   function buildPreprocessUiPayload() {
+    var lRaw = Number($("l_freq_input") && $("l_freq_input").value);
+    var hRaw = Number($("h_freq_input") && $("h_freq_input").value);
+    var nRaw = Number($("notch_freq_input") && $("notch_freq_input").value);
     return {
       ref_channels: widgets.refChannelsMs ? widgets.refChannelsMs.getSelected() : [],
       bad_channels: widgets.badChannelsMs ? widgets.badChannelsMs.getSelected() : [],
       interp_channels: widgets.interpChannelsMs ? widgets.interpChannelsMs.getSelected() : [],
-      l_freq: Number($("l_freq_input") && $("l_freq_input").value),
-      h_freq: Number($("h_freq_input") && $("h_freq_input").value),
-      notch_freq: Number($("notch_freq_input") && $("notch_freq_input").value)
+      l_freq: (Number.isFinite(lRaw) && lRaw > 0) ? lRaw : 0.0,
+      h_freq: (Number.isFinite(hRaw) && hRaw > 0) ? hRaw : 45.0,
+      notch_freq: (Number.isFinite(nRaw) && nRaw > 0) ? nRaw : 0.0
     };
+  }
+
+  /** Read normalized Zone A targeting and preprocessing inputs for drill-down diffing. */
+  function readDrilldownZoneASettings() {
+    var prep = buildPreprocessUiPayload();
+    var winRaw = Number($("window_size_input") && $("window_size_input").value);
+    var fsRaw = Number($("fs_input") && $("fs_input").value);
+    var tolRaw = Number($("snap_wake_tol_input") && $("snap_wake_tol_input").value);
+    return {
+      awake_marker: String(($("awake_marker_select") && $("awake_marker_select").value) || ""),
+      window_min: (Number.isFinite(winRaw) && winRaw > 0) ? Math.max(0.5, winRaw) : 10.0,
+      event_markers: widgets.eventMarkersMs ? widgets.eventMarkersMs.getSelected() : [],
+      snap_to_wake: Boolean($("snap_to_wake_chk") && $("snap_to_wake_chk").checked),
+      snap_wake_tol_sec: Number.isFinite(tolRaw) ? Math.max(5.0, Math.min(600.0, tolRaw)) : 60.0,
+      fs: (Number.isFinite(fsRaw) && fsRaw >= 1) ? fsRaw : 500.0,
+      ref_channels: prep.ref_channels,
+      bad_channels: prep.bad_channels,
+      interp_channels: prep.interp_channels,
+      l_freq: prep.l_freq,
+      h_freq: prep.h_freq,
+      notch_freq: prep.notch_freq
+    };
+  }
+
+  /** Read normalized post-preprocessing drill-down inputs (artifacts, REM, physiology). */
+  function readDrilldownPostPrepSettings() {
+    var out = {};
+    if ($("epoch_len_slider")) out.epoch_len = Math.max(1.0, Number($("epoch_len_slider").value));
+    if ($("flat_slider")) out.flat_uv = Number($("flat_slider").value);
+    if ($("ptp_slider")) out.ptp_uv = Number($("ptp_slider").value);
+    if ($("step_slider")) out.step_uv_ms = Number($("step_slider").value);
+    if ($("emg_slider")) out.emg_uv = Number($("emg_slider").value);
+    if ($("flat_enabled_chk")) out.flat_enabled = Boolean($("flat_enabled_chk").checked);
+    if ($("ptp_enabled_chk")) out.ptp_enabled = Boolean($("ptp_enabled_chk").checked);
+    if ($("step_enabled_chk")) out.step_enabled = Boolean($("step_enabled_chk").checked);
+    if ($("emg_enabled_chk")) out.emg_enabled = Boolean($("emg_enabled_chk").checked);
+    if ($("rem_ch1_select") && $("rem_ch1_select").value) out.rem_eog_ch1 = $("rem_ch1_select").value;
+    if ($("rem_ch2_select") && $("rem_ch2_select").value) out.rem_eog_ch2 = $("rem_ch2_select").value;
+    if ($("rem_min_amp_input")) out.rem_min_amp_uv = Number($("rem_min_amp_input").value);
+    if ($("rem_dur_min_input")) out.rem_dur_min = Number($("rem_dur_min_input").value);
+    if ($("rem_dur_max_input")) out.rem_dur_max = Number($("rem_dur_max_input").value);
+    if ($("rem_scope_seg")) out.rem_only = PA.getSegmentedValue($("rem_scope_seg"), "rem") !== "full";
+    if ($("phys_ecg_select") && $("phys_ecg_select").value) out.phys_ecg_ch = $("phys_ecg_select").value;
+    if ($("phys_emg_select") && $("phys_emg_select").value) out.phys_emg_ch = $("phys_emg_select").value;
+    if ($("phys_resp_select") && $("phys_resp_select").value) out.phys_resp_ch = $("phys_resp_select").value;
+    return out;
+  }
+
+  /** Record hydrated post-preprocess baseline once per drill-down entry (unless Reset was clicked). */
+  function onDrilldownPreprocessReady() {
+    if (!state.drilldownRecKey || state.drilldownPrepReady) return;
+    if (!state.drilldownWasReset && state.drilldownBaseline) {
+      Object.assign(state.drilldownBaseline, readDrilldownPostPrepSettings());
+    }
+    state.drilldownPrepReady = true;
+    syncDrilldownActionButtons();
+  }
+
+  /** Compare two normalized drill-down settings values with tolerance on numbers. */
+  function drilldownValEqual(a, b) {
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+    if (typeof a === "boolean" || typeof b === "boolean") {
+      return Boolean(a) === Boolean(b);
+    }
+    if (typeof a === "number" || typeof b === "number") {
+      return Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= 1e-6;
+    }
+    return a === b;
+  }
+
+  /** Update drill-down primary CTA & banner return button labels based on whether overrides exist. */
+  function syncDrilldownActionButtons() {
+    if (!state.drilldownRecKey) return;
+    var dirty = Boolean(state.targetTimer) || hasDrilldownChanges();
+    var backBtn = $("drilldown_back_btn");
+    if (backBtn) {
+      backBtn.className = dirty ? "btn btn-sm btn-sage" : "btn btn-sm";
+      backBtn.textContent = dirty ? "✓ Apply & Return to Batch" : "← Back to Batch";
+      backBtn.title = dirty
+        ? "Save overrides, return immediately to Batch Export, and recalculate in the background"
+        : "No changes — return immediately to Batch Export";
+    }
+    var artBtn = $("confirm_artifacts_btn");
+    if (artBtn) {
+      artBtn.className = dirty ? "btn btn-sage btn-primary-cta" : "btn btn-primary-cta";
+      artBtn.textContent = dirty ? "✓ Apply & Return to Batch" : "← Back to Batch";
+    }
+    var pill = $("art_confirm_status_pill");
+    if (pill) {
+      pill.textContent = dirty ? "Overrides Pending" : "Batch Drill-Down";
+      pill.classList.toggle("is-sky", dirty);
+      pill.classList.toggle("is-sage", !dirty);
+    }
+    var hint = $("art_confirm_hint");
+    if (hint) {
+      hint.textContent = dirty
+        ? "Overrides ready — click Apply & Return to Batch to save and recalculate in the background."
+        : "No changes yet — return instantly to Batch Export, or adjust criteria above.";
+    }
+  }
+
+  /** Return true if any setting was modified (or unverified after reset) during drill-down. */
+  function hasDrilldownChanges() {
+    if (!state.drilldownBaseline) return true;
+    if (state.drilldownWasReset && !state.drilldownPrepReady) return true;
+    var cur = readDrilldownZoneASettings();
+    if (state.drilldownPrepReady) {
+      Object.assign(cur, readDrilldownPostPrepSettings());
+    }
+    var keys = Object.keys(cur);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!drilldownValEqual(cur[k], state.drilldownBaseline[k])) return true;
+    }
+    return false;
+  }
+
+  /** Build `/api/study/drilldown/commit` payload, omitting unhydrated post-prep fields when prep is incomplete. */
+  function buildDrilldownCommitPayload(fastExit) {
+    var payload = buildPreprocessUiPayload();
+    if (state.drilldownPrepReady) {
+      Object.assign(payload, readDrilldownPostPrepSettings());
+    }
+    payload.fast_exit = Boolean(fastExit);
+    return payload;
   }
 
   /** Switch between `"single"` and `"batch"` views, auto-committing active drill-down overrides. */
@@ -58,6 +193,9 @@
       return;
     }
     var prevMode = state.appMode;
+    if (!skipFetch && PA.syncFolderInputsFrom) {
+      PA.syncFolderInputsFrom(prevMode);
+    }
     state.appMode = targetMode;
     PA.setSegmentedValue($("app_mode_seg"), targetMode);
     if ($("mode_desc_bar")) {
@@ -69,35 +207,91 @@
     if ($("batch_study_view")) $("batch_study_view").classList.toggle("hidden", targetMode !== "batch");
     updateDrilldownBanner();
 
-    if (targetMode === "batch" && !skipFetch) {
-      if (prevMode === "single" && state.overview && !state.drilldownRecKey) {
-        apiJson("/api/preprocess/config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(buildPreprocessUiPayload())
-        }).catch(function () {}).finally(function () {
+    if (skipFetch) return;
+
+    var curData = (($("data_dir_input") && $("data_dir_input").value) || "").trim();
+    var curMark = (($("markers_dir_input") && $("markers_dir_input").value) || "").trim();
+    var curKey = PA.buildScanDirsKey ? PA.buildScanDirsKey(curData, curMark) : "";
+    var pathsChanged = Boolean(curData && state.scannedDirsKey && curKey && curKey !== state.scannedDirsKey);
+
+    if (targetMode === "batch") {
+      var prepSync = (prevMode === "single" && state.overview && !state.drilldownRecKey)
+        ? apiJson("/api/preprocess/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildPreprocessUiPayload())
+          }).catch(function () {})
+        : Promise.resolve();
+      prepSync.finally(function () {
+        if (state.activeScanES || state.activeScanAbort) return;
+        if (pathsChanged && isNonRootFolderPath(curData)) {
+          scanStudyDirectories({ force: true });
+        } else {
           loadStudyCatalog();
-        });
-      } else {
-        loadStudyCatalog();
+        }
+      });
+    } else if (targetMode === "single") {
+      if (state.activeScanES || state.activeScanAbort) return;
+      if (pathsChanged && isNonRootFolderPath(curData)) {
+        PA.scanDirectories({ source: "single", force: true });
+      } else if (state.needsSingleRefreshFromGlobal) {
+        state.needsSingleRefreshFromGlobal = false;
+        (state.drilldownExitPromise || Promise.resolve()).then(function () {
+          return apiJson("/api/state");
+        }).then(function (initSt) {
+          if (initSt.scanned) PA.renderOverview(initSt);
+          if (initSt.artifact_config && PA.applyArtifactConfigToUI) {
+            PA.applyArtifactConfigToUI(initSt.artifact_config);
+          }
+          if ($("epoch_len_slider") && initSt.epoch_len != null) {
+            $("epoch_len_slider").value = initSt.epoch_len;
+            $("epoch_len_val").textContent = initSt.epoch_len + " s";
+            PA.syncSliderTrack($("epoch_len_slider"));
+          }
+        }).catch(function () {});
       }
-    } else if (targetMode === "single" && !skipFetch && state.needsSingleRefreshFromGlobal) {
-      state.needsSingleRefreshFromGlobal = false;
-      apiJson("/api/state").then(function (initSt) {
-        if (initSt.scanned) PA.renderOverview(initSt);
-        if (initSt.artifact_config) {
-          var ac = initSt.artifact_config;
-          if ($("flat_slider") && ac.flat_uv != null) { $("flat_slider").value = ac.flat_uv; $("flat_val").textContent = ac.flat_uv + " µV"; }
-          if ($("ptp_slider") && ac.ptp_uv != null) { $("ptp_slider").value = ac.ptp_uv; $("ptp_val").textContent = ac.ptp_uv + " µV"; }
-          if ($("step_slider") && ac.step_uv_ms != null) { $("step_slider").value = ac.step_uv_ms; $("step_val").textContent = ac.step_uv_ms + " µV/ms"; }
-          if ($("emg_slider") && ac.emg_uv != null) { $("emg_slider").value = ac.emg_uv; $("emg_val").textContent = ac.emg_uv + " µV"; }
-        }
-        if ($("epoch_len_slider") && initSt.epoch_len != null) {
-          $("epoch_len_slider").value = initSt.epoch_len;
-          $("epoch_len_val").textContent = initSt.epoch_len + " s";
-        }
-      }).catch(function () {});
     }
+  }
+
+  /** Return true if any background per-recording drill-down recalculation is active. */
+  function hasActiveStudyReprocess() {
+    var map = state.reprocessingRecKeys || {};
+    return Object.keys(map).length > 0;
+  }
+
+  /** Return true when Master Export & Stats Export actions should wait on active batch/recalculation jobs. */
+  function isStudyBusyForExport() {
+    return Boolean(state.activeStudyES) || hasActiveStudyReprocess();
+  }
+
+  /** Disable/enable Master Export buttons and display a status notice while background recalculation runs. */
+  function syncStudyExportGuardUI() {
+    var busy = isStudyBusyForExport();
+    var recalcActive = hasActiveStudyReprocess();
+    var guardTitle = busy ? "Waiting for background participant recalculation to finish..." : "";
+
+    var saveBtn = $("study_export_save_btn");
+    if (saveBtn && !saveBtn.dataset.origText) {
+      saveBtn.disabled = busy;
+      saveBtn.title = guardTitle;
+    }
+    ["study_export_download_btn", "download_gf_stats_csv_btn", "download_gf_stats_xlsx_btn"].forEach(function (id) {
+      var b = $(id);
+      if (b) {
+        b.disabled = busy;
+        b.title = guardTitle;
+      }
+    });
+    var callout = $("study_export_recalc_callout");
+    if (callout) {
+      if (recalcActive || state.activeStudyES) {
+        callout.textContent = "⏳ Recalculating updated participant in the background — Master Export buttons will unlock automatically as soon as it finishes.";
+        callout.classList.remove("hidden");
+      } else {
+        callout.classList.add("hidden");
+      }
+    }
+    syncStudySelectedPill();
   }
 
   /** Refresh selected recording count badge and disable Batch Run when 0 files or job active. */
@@ -107,7 +301,7 @@
     var nSel = recs.filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); }).length;
     $("study_selected_pill").textContent = nSel + " / " + recs.length + " selected";
     if ($("study_run_btn")) {
-      $("study_run_btn").disabled = nSel === 0 || Boolean(state.activeStudyES);
+      $("study_run_btn").disabled = nSel === 0 || Boolean(state.activeStudyES) || hasActiveStudyReprocess();
     }
   }
 
@@ -119,12 +313,16 @@
     var exclTxt = (gs.bad_channels && gs.bad_channels.length) ? gs.bad_channels.join(", ") : "None";
     var interpTxt = (gs.interp_channels && gs.interp_channels.length) ? gs.interp_channels.join(", ") : "None";
     var ac = gs.artifact_config || {};
+    var flatTxt = ac.flat_enabled === false ? "Flat Off" : ("Flat " + (ac.flat_uv != null ? ac.flat_uv : 0.5) + "µV");
+    var ptpTxt = ac.ptp_enabled === false ? "PTP Off" : ("PTP " + (ac.ptp_uv != null ? ac.ptp_uv : 400) + "µV");
+    var stepTxt = ac.step_enabled === false ? "Step Off" : ("Step " + (ac.step_uv_ms != null ? ac.step_uv_ms : 50));
+    var emgTxt = ac.emg_enabled === false ? "EMG Off" : ("EMG " + (ac.emg_uv != null ? ac.emg_uv : 100) + "µV");
     wrap.innerHTML =
       "<span class='meta-pill'><span class='meta-pill-lbl'>Marker:</span> <strong>" + escHtml(gs.awake_marker || "Start_DreamReport") + "</strong> (" + (gs.window_min || 10) + " min" + (gs.snap_to_wake ? ", Align Wake" : "") + ")</span>" +
       "<span class='meta-pill'><span class='meta-pill-lbl'>Ref:</span> <strong>" + escHtml(refTxt) + "</strong></span>" +
       "<span class='meta-pill'><span class='meta-pill-lbl'>Filter:</span> <strong>" + (gs.l_freq || 0.3) + "&ndash;" + (gs.h_freq || 45) + " Hz</strong> (Notch " + (gs.notch_freq ? (gs.notch_freq + " Hz") : "Off") + ")</span>" +
       "<span class='meta-pill'><span class='meta-pill-lbl'>Bad Ch:</span> Excl <code>" + escHtml(exclTxt) + "</code> · Interp <code>" + escHtml(interpTxt) + "</code></span>" +
-      "<span class='meta-pill'><span class='meta-pill-lbl'>Artifacts (" + (gs.epoch_len || 4) + "s):</span> EMG " + (ac.emg_uv != null ? ac.emg_uv : 100) + "µV · Step " + (ac.step_uv_ms != null ? ac.step_uv_ms : 50) + " · PTP " + (ac.ptp_uv != null ? ac.ptp_uv : 400) + "µV · Flat " + (ac.flat_uv != null ? ac.flat_uv : 0.5) + "µV</span>";
+      "<span class='meta-pill'><span class='meta-pill-lbl'>Artifacts (" + (gs.epoch_len || 4) + "s):</span> " + flatTxt + " · " + ptpTxt + " · " + stepTxt + " · " + emgTxt + "</span>";
   }
 
   /** Render the filterable Batch recording checklist table with participant, night, and override badges. */
@@ -228,12 +426,23 @@
     return ["C:\\", "C:/", "/", "~", "."].indexOf(s) < 0;
   }
 
-  /** Fetch `/api/study/catalog`, preserve checked boxes, and auto-scan valid prefilled paths once. */
-  function loadStudyCatalog() {
+  /** Fetch `/api/study/catalog`, preserve checked boxes, and reuse cached or in-flight scans. */
+  function loadStudyCatalog(opts) {
+    opts = opts || {};
     return apiJson("/api/study/catalog").then(function (cat) {
       state.studyCatalog = cat;
-      if (cat.data_dir && $("study_data_dir_input")) $("study_data_dir_input").value = cat.data_dir;
-      if (cat.markers_dir && $("study_markers_dir_input")) $("study_markers_dir_input").value = cat.markers_dir;
+      var catKey = PA.buildScanDirsKey ? PA.buildScanDirsKey(cat.data_dir, cat.markers_dir) : "";
+      var inpData = $("study_data_dir_input") ? $("study_data_dir_input").value.trim() : "";
+      var inpMark = $("study_markers_dir_input") ? $("study_markers_dir_input").value.trim() : "";
+      var inpKey = PA.buildScanDirsKey ? PA.buildScanDirsKey(inpData, inpMark) : "";
+      var allowInputSync = Boolean(opts.syncInputs) || !inpData || !catKey || inpKey === catKey;
+      if (allowInputSync) {
+        if (cat.data_dir && $("study_data_dir_input")) $("study_data_dir_input").value = cat.data_dir;
+        if (cat.markers_dir && $("study_markers_dir_input")) $("study_markers_dir_input").value = cat.markers_dir;
+      }
+      if (cat.scanned && cat.data_dir && catKey) {
+        state.scannedDirsKey = catKey;
+      }
       if (cat.qc_config) {
         if ($("study_qc_pct_input") && cat.qc_config.min_clean_pct != null) $("study_qc_pct_input").value = cat.qc_config.min_clean_pct;
         if ($("study_qc_ep_input") && cat.qc_config.min_clean_epochs != null) $("study_qc_ep_input").value = cat.qc_config.min_clean_epochs;
@@ -248,55 +457,92 @@
       state.studyCheckedMap = nextMap;
       renderStudyGlobalSummary(cat.global_summary);
       renderStudyChecklist();
-      if (cat.has_results) {
+      if (cat.active_scan_job_id && !state.activeScanES && PA.subscribeScanProgress) {
+        PA.subscribeScanProgress(cat.active_scan_job_id, { source: "batch", autoBoot: false });
+        return;
+      }
+      if (cat.has_results && !opts.skipResultFetch) {
         fetchStudyResult();
-      } else if (!cat.scanned && !state.autoScannedStudyOnce) {
+      } else if (!cat.has_results && !cat.scanned && !cat.scan_in_progress && !state.activeScanES && !state.autoScannedStudyOnce) {
         var candDir = ($("study_data_dir_input") && $("study_data_dir_input").value) || ($("data_dir_input") && $("data_dir_input").value) || "";
         if (isNonRootFolderPath(candDir)) {
           state.autoScannedStudyOnce = true;
           if ($("study_data_dir_input") && !$("study_data_dir_input").value.trim()) {
             $("study_data_dir_input").value = candDir.trim();
           }
-          scanStudyDirectories();
+          scanStudyDirectories({ force: false });
         }
       }
     }).catch(function () {});
   }
 
-  /** Scan Batch raw/marker folders via `/api/scan`, refresh overview, and reload study catalog. */
-  function scanStudyDirectories() {
-    var dataDir = ($("study_data_dir_input") && $("study_data_dir_input").value.trim()) || "";
-    var markersDir = ($("study_markers_dir_input") && $("study_markers_dir_input").value.trim()) || "";
-    $("study_scan_dirs_btn").disabled = true;
-    apiJson("/api/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data_dir: dataDir, markers_dir: markersDir })
-    }).then(function (ov) {
-      PA.renderOverview(ov);
-      state.studyCheckedMap = {};
-      return loadStudyCatalog();
-    }).catch(function (err) {
-      $("study_run_callout").className = "onera-callout is-danger";
-      $("study_run_callout").textContent = "❌ Directory scan failed: " + err.message;
-      $("study_run_callout").classList.remove("hidden");
-    }).finally(function () {
-      $("study_scan_dirs_btn").disabled = false;
+  /** Scan Batch raw/marker folders via shared live-progress scan pipeline. */
+  function scanStudyDirectories(opts) {
+    var cleanOpts = (opts && typeof opts === "object" && !(opts instanceof Event)) ? opts : {};
+    PA.scanDirectories({
+      source: "batch",
+      force: cleanOpts.force !== false
     });
   }
 
-  /** Fetch `/api/study/result` and refresh QC Matrix, Group Figures, and Export preview tabs. */
-  function fetchStudyResult() {
-    return apiJson("/api/study/result").then(function (res) {
+  /** Fetch `/api/study/result` and refresh QC Matrix (or full Group Figures & Export preview tabs). */
+  function fetchStudyResult(opts) {
+    opts = opts || {};
+    var matrixOnly = Boolean(opts.matrixOnly);
+    var seq = ++state.studyResultReqSeq;
+    var url = matrixOnly ? "/api/study/result?include_sheets=0" : "/api/study/result";
+    return apiJson(url).then(function (res) {
+      if (seq !== state.studyResultReqSeq) return res;
+      if (matrixOnly && state.studyResult && state.studyResult.sheets && res && res.sheets == null) {
+        res.sheets = state.studyResult.sheets;
+      }
       state.studyResult = res;
+      if (res && Array.isArray(res.active_reprocess_jobs)) {
+        res.active_reprocess_jobs.forEach(function (item) {
+          if (item && item.recording_key && item.job_id) {
+            var curEntry = state.reprocessingRecKeys[item.recording_key];
+            if (!curEntry || curEntry.jobId !== item.job_id) {
+              subscribeStudyReprocessProgress(item.recording_key, item.job_id);
+            }
+          }
+        });
+      }
       renderStudyMatrix(res);
+      syncStudyExportGuardUI();
+      if (matrixOnly) {
+        if ($("study_results_subtabs") && res && res.rows && res.rows.length) {
+          $("study_results_subtabs").classList.remove("hidden");
+        }
+        return res;
+      }
       renderStudyExport(res);
       syncStudySubTabs();
-      if (state.studySubtab === "figures" && res && res.rows && res.rows.length) {
+      if (state.appMode === "batch" && state.studySubtab === "figures" && res && res.rows && res.rows.length) {
         scheduleGroupFigures(20);
       }
       return res;
     }).catch(function () {});
+  }
+
+  /** Restore saved QC Matrix table scroll position (and optional window scroll after drill-down). */
+  function restoreStudyMatrixScroll(includeWindow) {
+    var ret = includeWindow ? state.studyMatrixReturnScroll : null;
+    if (includeWindow) state.studyMatrixReturnScroll = null;
+    var apply = function () {
+      var wrap = $("study_matrix_wrap");
+      var scrollBox = wrap ? wrap.querySelector(".data-table-wrap") : null;
+      if (scrollBox && scrollBox.offsetParent !== null) {
+        scrollBox.scrollTop = ret ? ret.top : (state.studyMatrixScrollTop || 0);
+        scrollBox.scrollLeft = ret ? ret.left : (state.studyMatrixScrollLeft || 0);
+      }
+      if (ret && typeof ret.winY === "number") {
+        window.scrollTo({ top: ret.winY, behavior: "auto" });
+      }
+    };
+    apply();
+    if (typeof global.requestAnimationFrame === "function") {
+      global.requestAnimationFrame(apply);
+    }
   }
 
   /** Toggle visibility across Batch sub-tabs (`qc`, `figures`, `export`) and refresh charts. */
@@ -314,7 +560,9 @@
     if ($("study_matrix_card")) $("study_matrix_card").classList.toggle("hidden", tab !== "qc");
     if ($("study_group_figures_card")) $("study_group_figures_card").classList.toggle("hidden", tab !== "figures");
     if ($("study_export_card")) $("study_export_card").classList.toggle("hidden", tab !== "export");
-    if (tab === "figures") {
+    if (tab === "qc") {
+      restoreStudyMatrixScroll(false);
+    } else if (tab === "figures") {
       scheduleGroupFigures(15);
     }
   }
@@ -561,6 +809,8 @@
       state.activeStudyES = null;
     }
     state.lastStudyCompletedCount = -1;
+    state.lastStudyMatrixRev = -1;
+    state.studyStopRequested = false;
 
     var minPct = Number($("study_qc_pct_input") && $("study_qc_pct_input").value);
     var minEp = Number($("study_qc_ep_input") && $("study_qc_ep_input").value);
@@ -576,48 +826,61 @@
     $("study_run_btn").disabled = true;
     $("study_cancel_btn").classList.remove("hidden");
     $("study_cancel_btn").disabled = false;
+    $("study_cancel_btn").textContent = "Stop analysis here";
 
-    apiJson("/api/study/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        recording_keys: chosen,
-        min_clean_pct: minPct,
-        min_clean_epochs: Math.round(minEp)
-      })
+    (state.drilldownExitPromise || Promise.resolve()).then(function () {
+      return apiJson("/api/study/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recording_keys: chosen,
+          min_clean_pct: minPct,
+          min_clean_epochs: Math.round(minEp)
+        })
+      });
     }).then(function (res) {
       subscribeStudyProgress(res.job_id);
     }).catch(function (err) {
+      state.studyStopRequested = false;
       $("study_progress_card").classList.add("hidden");
       $("study_cancel_btn").classList.add("hidden");
+      $("study_cancel_btn").textContent = "Stop analysis here";
       $("study_run_btn").disabled = false;
+      syncStudyExportGuardUI();
       $("study_run_callout").className = "onera-callout is-danger";
       $("study_run_callout").textContent = "❌ Could not start Batch Export: " + err.message;
       $("study_run_callout").classList.remove("hidden");
     });
   }
 
-  /** Stream `/api/study/progress/{jobId}` SSE updates and live-refresh QC matrix per recording. */
+  /** Stream `/api/study/progress/{jobId}` SSE updates and live-refresh QC matrix progressively. */
   function subscribeStudyProgress(jobId) {
     var es = new EventSource("/api/study/progress/" + encodeURIComponent(jobId));
     state.activeStudyES = es;
+    syncStudyExportGuardUI();
     es.onmessage = function (ev) {
       var job = JSON.parse(ev.data || "{}");
       $("study_progress_pct").textContent = (job.pct || 0) + "%";
       $("study_progress_fill").style.width = (job.pct || 0) + "%";
-      if (job.subtitle) $("study_progress_subtitle").textContent = job.subtitle;
-
-      if (typeof job.completed_count === "number" && job.completed_count !== state.lastStudyCompletedCount) {
-        state.lastStudyCompletedCount = job.completed_count;
-        fetchStudyResult();
+      if (state.studyStopRequested) {
+        var subTxt = job.subtitle || "";
+        $("study_progress_subtitle").textContent = subTxt.indexOf("Waiting for last participant QC") === 0
+          ? subTxt
+          : "Waiting for last participant QC...";
+      } else if (job.subtitle) {
+        $("study_progress_subtitle").textContent = job.subtitle;
       }
 
       if (job.status === "done" || job.status === "cancelled" || job.status === "error") {
+        if (typeof job.completed_count === "number") state.lastStudyCompletedCount = job.completed_count;
+        if (typeof job.matrix_rev === "number") state.lastStudyMatrixRev = job.matrix_rev;
         es.close();
         state.activeStudyES = null;
+        state.studyStopRequested = false;
         $("study_progress_card").classList.add("hidden");
         $("study_cancel_btn").classList.add("hidden");
-        syncStudySelectedPill();
+        $("study_cancel_btn").textContent = "Stop analysis here";
+        syncStudyExportGuardUI();
         fetchStudyResult();
 
         var c = $("study_run_callout");
@@ -627,29 +890,248 @@
           c.classList.remove("hidden");
         } else if (job.status === "cancelled") {
           c.className = "onera-callout is-warn";
-          c.textContent = "⏹ Batch Export cancelled safely. Partial completed recordings remain inspectable below.";
+          c.textContent = "⏹ Analysis stopped after completing the current participant. Completed recordings remain available below.";
           c.classList.remove("hidden");
         } else {
           c.classList.add("hidden");
         }
+        return;
+      }
+
+      var compChanged = typeof job.completed_count === "number" && job.completed_count !== state.lastStudyCompletedCount;
+      var revChanged = typeof job.matrix_rev === "number" && job.matrix_rev !== state.lastStudyMatrixRev;
+      if (compChanged) {
+        state.lastStudyCompletedCount = job.completed_count;
+        if (typeof job.matrix_rev === "number") state.lastStudyMatrixRev = job.matrix_rev;
+        fetchStudyResult();
+      } else if (revChanged) {
+        state.lastStudyMatrixRev = job.matrix_rev;
+        fetchStudyResult({ matrixOnly: true });
       }
     };
     es.onerror = function () {
       if (es.readyState === EventSource.CLOSED) {
         state.activeStudyES = null;
+        state.studyStopRequested = false;
         $("study_cancel_btn").classList.add("hidden");
-        syncStudySelectedPill();
+        $("study_cancel_btn").textContent = "Stop analysis here";
+        syncStudyExportGuardUI();
       }
     };
   }
 
-  /** Request cooperative cancellation of the active Batch study queue. */
+  /** Request graceful stop after the currently active participant finishes all awakenings. */
   function cancelStudyBatch() {
+    state.studyStopRequested = true;
     $("study_cancel_btn").disabled = true;
+    $("study_cancel_btn").textContent = "Waiting for last participant QC...";
+    if ($("study_progress_subtitle")) {
+      $("study_progress_subtitle").textContent = "Waiting for last participant QC...";
+    }
     apiJson("/api/study/cancel", { method: "POST" }).catch(function () {});
   }
 
-  /** Render the per-recording QC Matrix table with clickable flagged/OK awakening chips. */
+  /** Stream `/api/study/progress/{jobId}` for one background drill-down recalculation and update its QC row live. */
+  function subscribeStudyReprocessProgress(recKey, jobId) {
+    if (!recKey || !jobId) return;
+    var prev = state.reprocessingRecKeys[recKey];
+    if (prev && prev.es) {
+      try { prev.es.close(); } catch (e) {}
+    }
+    var lastRev = -1;
+    var es = new EventSource("/api/study/progress/" + encodeURIComponent(jobId));
+    state.reprocessingRecKeys[recKey] = { jobId: jobId, es: es };
+    syncStudyExportGuardUI();
+
+    function cleanup() {
+      try { es.close(); } catch (e) {}
+      var cur = state.reprocessingRecKeys[recKey];
+      if (cur && cur.es === es) {
+        delete state.reprocessingRecKeys[recKey];
+      }
+      syncStudyExportGuardUI();
+    }
+
+    es.onmessage = function (ev) {
+      var job = JSON.parse(ev.data || "{}");
+      if (job.status === "done" || job.status === "error" || job.status === "cancelled") {
+        cleanup();
+        fetchStudyResult();
+        loadStudyCatalog({ skipResultFetch: true });
+        if (job.status === "error" && $("study_run_callout")) {
+          $("study_run_callout").className = "onera-callout is-danger";
+          $("study_run_callout").textContent = "❌ Failed to recalculate participant: " + (job.error || "Unknown error");
+          $("study_run_callout").classList.remove("hidden");
+        }
+        return;
+      }
+      if (typeof job.matrix_rev === "number" && job.matrix_rev !== lastRev) {
+        lastRev = job.matrix_rev;
+        fetchStudyResult({ matrixOnly: true });
+      }
+    };
+    es.onerror = function () {
+      if (es.readyState === EventSource.CLOSED) {
+        cleanup();
+        fetchStudyResult();
+      }
+    };
+  }
+
+  /** Build a deterministic signature for one QC Matrix row so untouched rows skip DOM churn. */
+  function buildStudyMatrixRowSig(r) {
+    var awSig = (r.awakenings_qc || []).map(function (aw) {
+      return [aw.awakening_num, aw.flagged ? 1 : 0, aw.n_clean, aw.n_total, aw.clean_pct, aw.flag_reason || ""].join(":");
+    }).join(",");
+    return [
+      r.status || "",
+      r.processing_stage || "",
+      r.tst_min != null ? r.tst_min : "",
+      r.se_pct != null ? r.se_pct : "",
+      r.overall_clean_pct != null ? r.overall_clean_pct : "",
+      r.n_awakenings || 0,
+      r.completed_awakenings || 0,
+      r.n_flagged || 0,
+      r.has_overrides ? 1 : 0,
+      r.overrides_applied || "",
+      r.error_msg || "",
+      awSig
+    ].join("|");
+  }
+
+  /** Update one existing QC Matrix `<tr>` in place, keeping processing spinners smooth. */
+  function patchStudyMatrixRow(tr, r) {
+    var isProcessing = r.status === "processing";
+    var isPending = r.status === "pending";
+    var canDrilldown = !isProcessing && !isPending;
+
+    tr.className = canDrilldown ? "is-clickable" : "";
+    if (r.status === "error") tr.classList.add("qc-row-error");
+    else if (r.status === "flagged") tr.classList.add("qc-row-flagged");
+    else if (isProcessing) tr.classList.add("qc-row-processing");
+    tr.onclick = canDrilldown ? function () { enterStudyDrilldown(r.recording_key, null); } : null;
+
+    var tdRec = tr.children[0];
+    var tdPn = tr.children[1];
+    var tdWn = tr.children[2];
+    var tdClean = tr.children[3];
+    var tdChips = tr.children[4];
+    var tdOv = tr.children[5];
+    var tdStatus = tr.children[6];
+
+    tdRec.innerHTML = "<strong>" + escHtml(r.label || r.recording_key) + "</strong>";
+    tdPn.textContent = (r.participant || "—") + " · " + (r.night || "—");
+
+    var tst = r.tst_min != null ? (Number(r.tst_min).toFixed(1) + " min") : "—";
+    var se = r.se_pct != null ? (Number(r.se_pct).toFixed(1) + "%") : "—";
+    tdWn.textContent = tst + " · " + se;
+
+    tdClean.innerHTML = r.overall_clean_pct != null
+      ? ("<strong>" + Number(r.overall_clean_pct).toFixed(1) + "%</strong>")
+      : "—";
+
+    var chipsWrap = tdChips.firstElementChild;
+    if (!chipsWrap || !chipsWrap.classList.contains("qc-chips-wrap")) {
+      chipsWrap = document.createElement("div");
+      chipsWrap.className = "qc-chips-wrap";
+      tdChips.innerHTML = "";
+      tdChips.appendChild(chipsWrap);
+    }
+    chipsWrap.innerHTML = "";
+
+    var awList = r.awakenings_qc || [];
+    awList.forEach(function (aw) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "qc-chip " + (aw.flagged ? "is-flagged" : "is-ok");
+      btn.textContent = "A#" + aw.awakening_num;
+      btn.title = "A#" + aw.awakening_num + ": " + aw.clean_pct + "% clean (" +
+        aw.n_clean + "/" + aw.n_total + " epochs)" +
+        (aw.flagged && aw.flag_reason ? (" — " + aw.flag_reason) : "") +
+        (canDrilldown ? " — Click to inspect" : " — Processing...");
+      if (canDrilldown) {
+        btn.onclick = function (ev) {
+          ev.stopPropagation();
+          enterStudyDrilldown(r.recording_key, aw.index);
+        };
+      } else {
+        btn.disabled = true;
+      }
+      chipsWrap.appendChild(btn);
+    });
+
+    if (isProcessing) {
+      var loadChip = document.createElement("span");
+      loadChip.className = "qc-chip is-loading";
+      var chipSp = document.createElement("span");
+      chipSp.className = "qc-inline-spinner";
+      chipSp.setAttribute("aria-hidden", "true");
+      var chipTxt = document.createElement("span");
+      var totalAw = Number(r.n_awakenings || 0);
+      if (r.processing_stage === "recalculating" && awList.length === 0) {
+        chipTxt.textContent = "Recalculating…";
+      } else if (r.processing_stage === "preprocessing" && awList.length === 0) {
+        chipTxt.textContent = "Preprocessing…";
+      } else if (totalAw > 0 && awList.length < totalAw) {
+        chipTxt.textContent = "A#" + (awList.length + 1);
+      } else {
+        chipTxt.textContent = "Loading…";
+      }
+      loadChip.appendChild(chipSp);
+      loadChip.appendChild(chipTxt);
+      chipsWrap.appendChild(loadChip);
+    } else if (!awList.length) {
+      chipsWrap.innerHTML = PA.mutedDashHtml();
+    }
+
+    tdOv.innerHTML = r.has_overrides
+      ? ("<span class='meta-pill is-sky'>" + escHtml(r.overrides_applied) + "</span>")
+      : PA.mutedDashHtml();
+
+    if (isProcessing) {
+      var totalAwStatus = Number(r.n_awakenings || 0);
+      var statusLabel = (r.processing_stage === "recalculating" && awList.length === 0)
+        ? "Recalculating…"
+        : (totalAwStatus > 0
+          ? ("Processing (" + awList.length + "/" + totalAwStatus + ")")
+          : "Processing…");
+      var existingPill = tdStatus.firstElementChild;
+      if (existingPill && existingPill.classList.contains("study-status-pill") && existingPill.classList.contains("is-processing")) {
+        var txtNode = existingPill.querySelector(".qc-status-text");
+        if (txtNode) txtNode.textContent = statusLabel;
+      } else {
+        var procPill = document.createElement("span");
+        procPill.className = "study-status-pill is-processing";
+        var procSp = document.createElement("span");
+        procSp.className = "qc-inline-spinner";
+        procSp.setAttribute("aria-hidden", "true");
+        var procTxt = document.createElement("span");
+        procTxt.className = "qc-status-text";
+        procTxt.textContent = statusLabel;
+        procPill.appendChild(procSp);
+        procPill.appendChild(procTxt);
+        tdStatus.innerHTML = "";
+        tdStatus.appendChild(procPill);
+      }
+    } else {
+      var stClass = r.status === "ok" ? "is-ok" : (r.status === "error" ? "is-error" : (r.status === "flagged" ? "is-flagged" : "is-pending"));
+      var stLabel = r.status === "ok"
+        ? "Clean OK"
+        : (r.status === "error"
+          ? ("Error: " + (r.error_msg || "Failed"))
+          : (r.status === "flagged"
+            ? (r.n_flagged + " Flagged")
+            : "Pending"));
+      var pill = document.createElement("span");
+      pill.className = "study-status-pill " + stClass;
+      pill.textContent = stLabel;
+      if (r.error_msg) pill.title = r.error_msg;
+      tdStatus.innerHTML = "";
+      tdStatus.appendChild(pill);
+    }
+  }
+
+  /** Render the per-recording QC Matrix table progressively while preserving scroll position. */
   function renderStudyMatrix(res) {
     var card = $("study_matrix_card");
     if (!card || !res || !res.rows || !res.rows.length) {
@@ -668,106 +1150,82 @@
 
     var filter = state.studyMatrixFilter || "all";
     var rows = res.rows.filter(function (row) {
-      if (filter === "flagged") return row.status === "flagged" || row.status === "error";
+      if (filter === "flagged") {
+        return row.status === "flagged" || row.status === "error" || row.status === "processing";
+      }
       return true;
     });
 
-    var wrapOuter = document.createElement("div");
-    wrapOuter.className = "data-table-wrap";
-    var table = document.createElement("table");
-    table.className = "onera-table";
-    table.innerHTML =
-      "<thead><tr>" +
-      "<th>Recording</th>" +
-      "<th>Participant / Night</th>" +
-      "<th>Whole-Night (TST · SE%)</th>" +
-      "<th>Overall Clean %</th>" +
-      "<th>Awakenings QC</th>" +
-      "<th>Overrides</th>" +
-      "<th>Status</th>" +
-      "</tr></thead><tbody></tbody>";
+    var wrap = $("study_matrix_wrap");
+    if (!wrap) return;
+    var scrollBox = wrap.querySelector(".data-table-wrap");
+    var tbody = scrollBox ? scrollBox.querySelector("tbody") : null;
+    if (!scrollBox || !tbody) {
+      wrap.innerHTML = "";
+      scrollBox = document.createElement("div");
+      scrollBox.className = "data-table-wrap";
+      scrollBox.addEventListener("scroll", function () {
+        if (scrollBox.offsetParent !== null) {
+          state.studyMatrixScrollTop = scrollBox.scrollTop;
+          state.studyMatrixScrollLeft = scrollBox.scrollLeft;
+        }
+      }, { passive: true });
+      var table = document.createElement("table");
+      table.className = "onera-table";
+      table.innerHTML =
+        "<thead><tr>" +
+        "<th>Recording</th>" +
+        "<th>Participant / Night</th>" +
+        "<th>Whole-Night (TST · SE%)</th>" +
+        "<th>Overall Clean %</th>" +
+        "<th>Awakenings QC</th>" +
+        "<th>Overrides</th>" +
+        "<th>Status</th>" +
+        "</tr></thead><tbody></tbody>";
+      tbody = table.querySelector("tbody");
+      scrollBox.appendChild(table);
+      wrap.appendChild(scrollBox);
+    }
 
-    var tbody = table.querySelector("tbody");
-    rows.forEach(function (r) {
-      var tr = document.createElement("tr");
-      tr.className = "is-clickable";
-      if (r.status === "error") tr.classList.add("qc-row-error");
-      else if (r.status === "flagged") tr.classList.add("qc-row-flagged");
-      tr.onclick = function () { enterStudyDrilldown(r.recording_key, null); };
+    var isVisible = scrollBox.offsetParent !== null;
+    var savedTop = isVisible ? scrollBox.scrollTop : (state.studyMatrixScrollTop || 0);
+    var savedLeft = isVisible ? scrollBox.scrollLeft : (state.studyMatrixScrollLeft || 0);
 
-      var tdRec = document.createElement("td");
-      tdRec.innerHTML = "<strong>" + escHtml(r.label || r.recording_key) + "</strong>";
-
-      var tdPn = document.createElement("td");
-      tdPn.textContent = (r.participant || "—") + " · " + (r.night || "—");
-
-      var tdWn = document.createElement("td");
-      var tst = r.tst_min != null ? (Number(r.tst_min).toFixed(1) + " min") : "—";
-      var se = r.se_pct != null ? (Number(r.se_pct).toFixed(1) + "%") : "—";
-      tdWn.textContent = tst + " · " + se;
-
-      var tdClean = document.createElement("td");
-      tdClean.innerHTML = r.overall_clean_pct != null
-        ? ("<strong>" + Number(r.overall_clean_pct).toFixed(1) + "%</strong>")
-        : "—";
-
-      var tdChips = document.createElement("td");
-      var chipsWrap = document.createElement("div");
-      chipsWrap.className = "qc-chips-wrap";
-      (r.awakenings_qc || []).forEach(function (aw) {
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "qc-chip " + (aw.flagged ? "is-flagged" : "is-ok");
-        btn.textContent = "A#" + aw.awakening_num;
-        btn.title = "A#" + aw.awakening_num + ": " + aw.clean_pct + "% clean (" +
-          aw.n_clean + "/" + aw.n_total + " epochs)" +
-          (aw.flagged && aw.flag_reason ? (" — " + aw.flag_reason) : "") +
-          " — Click to inspect";
-        btn.onclick = function (ev) {
-          ev.stopPropagation();
-          enterStudyDrilldown(r.recording_key, aw.index);
-        };
-        chipsWrap.appendChild(btn);
-      });
-      if (!r.awakenings_qc || !r.awakenings_qc.length) {
-        chipsWrap.innerHTML = PA.mutedDashHtml();
+    var existingByKey = {};
+    var wantedKeys = {};
+    rows.forEach(function (r) { wantedKeys[r.recording_key] = true; });
+    Array.prototype.slice.call(tbody.children).forEach(function (tr) {
+      var rk = tr.dataset.recKey;
+      if (rk && wantedKeys[rk]) {
+        existingByKey[rk] = tr;
+      } else {
+        tbody.removeChild(tr);
       }
-      tdChips.appendChild(chipsWrap);
-
-      var tdOv = document.createElement("td");
-      tdOv.innerHTML = r.has_overrides
-        ? ("<span class='meta-pill is-sky'>" + escHtml(r.overrides_applied) + "</span>")
-        : PA.mutedDashHtml();
-
-      var tdStatus = document.createElement("td");
-      var stClass = r.status === "ok" ? "is-ok" : (r.status === "error" ? "is-error" : (r.status === "flagged" ? "is-flagged" : "is-pending"));
-      var stLabel = r.status === "ok"
-        ? "Clean OK"
-        : (r.status === "error"
-          ? ("Error: " + (r.error_msg || "Failed"))
-          : (r.status === "flagged"
-            ? (r.n_flagged + " Flagged")
-            : "Pending"));
-      var pill = document.createElement("span");
-      pill.className = "study-status-pill " + stClass;
-      pill.textContent = stLabel;
-      if (r.error_msg) pill.title = r.error_msg;
-      tdStatus.appendChild(pill);
-
-      tr.appendChild(tdRec);
-      tr.appendChild(tdPn);
-      tr.appendChild(tdWn);
-      tr.appendChild(tdClean);
-      tr.appendChild(tdChips);
-      tr.appendChild(tdOv);
-      tr.appendChild(tdStatus);
-      tbody.appendChild(tr);
     });
 
-    wrapOuter.appendChild(table);
-    var wrap = $("study_matrix_wrap");
-    wrap.innerHTML = "";
-    wrap.appendChild(wrapOuter);
+    rows.forEach(function (r, idx) {
+      var tr = existingByKey[r.recording_key];
+      if (!tr) {
+        tr = document.createElement("tr");
+        tr.dataset.recKey = r.recording_key;
+        for (var c = 0; c < 7; c++) tr.appendChild(document.createElement("td"));
+      }
+      var rowSig = buildStudyMatrixRowSig(r);
+      if (tr.dataset.rowSig !== rowSig) {
+        patchStudyMatrixRow(tr, r);
+        tr.dataset.rowSig = rowSig;
+      }
+      if (tbody.children[idx] !== tr) {
+        tbody.insertBefore(tr, tbody.children[idx] || null);
+      }
+    });
+
+    if (isVisible) {
+      scrollBox.scrollTop = savedTop;
+      scrollBox.scrollLeft = savedLeft;
+      state.studyMatrixScrollTop = savedTop;
+      state.studyMatrixScrollLeft = savedLeft;
+    }
   }
 
   /** Collect checked combined study sheet keys from the export selector checkboxes. */
@@ -851,6 +1309,7 @@
 
   /** Download the combined study workbook (`xlsx`, `xlsx_wide`, or `csv`/`zip`). */
   function downloadStudyFile() {
+    if (isStudyBusyForExport()) return;
     var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
     var payload = {
       fmt: fmt,
@@ -870,17 +1329,22 @@
 
   /** Save the combined study workbook directly to the configured destination directory on disk. */
   function saveStudyFile() {
+    if (isStudyBusyForExport()) return;
+    var btn = $("study_export_save_btn");
+    if (btn && btn.disabled) return;
     var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
+    var payload = {
+      fmt: fmt,
+      save_dir: ($("study_export_dir_input") && $("study_export_dir_input").value) || "",
+      filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
+      sheets: getSelectedStudySheets(),
+      wide_scope: state.studyExportWideScope || "summary"
+    };
+    PA.setButtonBusy(btn, true, "Saving…");
     apiJson("/api/study/export/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fmt: fmt,
-        save_dir: ($("study_export_dir_input") && $("study_export_dir_input").value) || "",
-        filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
-        sheets: getSelectedStudySheets(),
-        wide_scope: state.studyExportWideScope || "summary"
-      })
+      body: JSON.stringify(payload)
     }).then(function (res) {
       var st = $("study_export_save_callout");
       st.className = "onera-callout is-success";
@@ -891,29 +1355,57 @@
       st.className = "onera-callout is-danger";
       st.textContent = "❌ Failed to save study workbook: " + err.message;
       st.classList.remove("hidden");
+    }).finally(function () {
+      PA.setButtonBusy(btn, false);
     });
   }
 
   /** Switch temporarily to Single-Recording view on `recKey` to tune per-recording overrides. */
   function enterStudyDrilldown(recKey, segIdx) {
+    if (state.enteringDrilldown) return;
+    state.enteringDrilldown = true;
+    if (document.body) document.body.style.cursor = "progress";
+
+    var matrixWrap = $("study_matrix_wrap");
+    var scrollBox = matrixWrap ? matrixWrap.querySelector(".data-table-wrap") : null;
+    state.studyMatrixReturnScroll = {
+      top: scrollBox ? scrollBox.scrollTop : (state.studyMatrixScrollTop || 0),
+      left: scrollBox ? scrollBox.scrollLeft : (state.studyMatrixScrollLeft || 0),
+      winY: window.scrollY || window.pageYOffset || 0
+    };
     state.drilldownOpenArtifacts = segIdx != null;
-    apiJson("/api/study/drilldown/enter", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        recording_key: recKey,
-        segment_idx: segIdx != null ? Number(segIdx) : null
-      })
+    state.drilldownPrepReady = false;
+    state.drilldownWasReset = false;
+    state.drilldownBaseline = null;
+
+    (state.drilldownExitPromise || Promise.resolve()).then(function () {
+      return apiJson("/api/study/drilldown/enter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recording_key: recKey,
+          segment_idx: segIdx != null ? Number(segIdx) : null
+        })
+      });
     }).then(function (res) {
+      // Clear any previously opened/pinned Zone B modules so drill-down lands directly on Step 3 without hidden DSP fetches.
+      state.activeModule = null;
+      state.pinnedModules.clear();
+      state.viewScope = "single";
+      if ($("nav_scope_seg")) PA.setSegmentedValue($("nav_scope_seg"), "single");
+
       state.drilldownRecKey = res.recording_key;
       state.drilldownRecLabel = res.recording_label || res.recording_key;
       state.activeSegmentIdx = res.target_segment_idx || 0;
       switchAppMode("single", true);
       PA.setPipelineCollapsed(false);
       if (res.overview) PA.renderOverview(res.overview);
+      state.drilldownBaseline = Object.assign({}, res.drilldown_baseline || {}, readDrilldownZoneASettings());
       updateDrilldownBanner();
 
-      if (res.job_id) {
+      if (res.preprocess_result) {
+        PA.renderPreprocessResult(res.preprocess_result, true);
+      } else if (res.job_id) {
         PA.subscribePreprocessProgress(res.job_id);
       } else {
         PA.hidePostPreprocessSections();
@@ -924,69 +1416,169 @@
       c.className = "onera-callout is-danger";
       c.textContent = "❌ Could not open recording drill-down: " + err.message;
       c.classList.remove("hidden");
+    }).finally(function () {
+      state.enteringDrilldown = false;
+      if (document.body) document.body.style.cursor = "";
     });
   }
 
-  /** Persist drill-down UI overrides, recompute the recording, and return to Batch view. */
+  /** Persist drill-down UI overrides, return immediately to Batch, and recalculate in background. */
   function commitStudyDrilldown() {
-    if (state.committingDrilldown) return;
-    state.committingDrilldown = true;
-    var backBtn = $("drilldown_back_btn");
-    var resetBtn = $("drilldown_reset_btn");
-    var prevBackText = backBtn ? backBtn.textContent : "← Back to Batch Export";
-    if (backBtn) {
-      backBtn.disabled = true;
-      backBtn.textContent = "Saving & Recalculating...";
+    if (state.committingDrilldown || !state.drilldownRecKey) return;
+
+    clearTimeout(state.artEvalTimer);
+    clearTimeout(state.remTimer);
+    clearTimeout(state.physTimer);
+    var hadPendingTarget = Boolean(state.targetTimer);
+    clearTimeout(state.targetTimer);
+    state.targetTimer = null;
+
+    var changed = hadPendingTarget || hasDrilldownChanges();
+    var hasCachedStudy = Boolean(state.studyResult && state.studyResult.rows && state.studyResult.rows.length);
+
+    if (state.activePreprocessES) {
+      try { state.activePreprocessES.close(); } catch (e) {}
+      state.activePreprocessES = null;
     }
-    if (resetBtn) resetBtn.disabled = true;
+    if ($("prep_progress_card")) $("prep_progress_card").classList.add("hidden");
+    if ($("run_preprocess_btn")) $("run_preprocess_btn").disabled = false;
 
-    var uiState = buildPreprocessUiPayload();
-    if ($("epoch_len_slider")) uiState.epoch_len = Number($("epoch_len_slider").value);
-    if ($("flat_slider")) uiState.flat_uv = Number($("flat_slider").value);
-    if ($("ptp_slider")) uiState.ptp_uv = Number($("ptp_slider").value);
-    if ($("step_slider")) uiState.step_uv_ms = Number($("step_slider").value);
-    if ($("emg_slider")) uiState.emg_uv = Number($("emg_slider").value);
-    if ($("rem_ch1_select") && $("rem_ch1_select").value) uiState.rem_eog_ch1 = $("rem_ch1_select").value;
-    if ($("rem_ch2_select") && $("rem_ch2_select").value) uiState.rem_eog_ch2 = $("rem_ch2_select").value;
-    if ($("rem_min_amp_input")) uiState.rem_min_amp_uv = Number($("rem_min_amp_input").value);
-    if ($("rem_dur_min_input")) uiState.rem_dur_min = Number($("rem_dur_min_input").value);
-    if ($("rem_dur_max_input")) uiState.rem_dur_max = Number($("rem_dur_max_input").value);
-    if ($("rem_scope_seg")) uiState.rem_only = PA.getSegmentedValue($("rem_scope_seg"), "rem") !== "full";
-    if ($("phys_ecg_select") && $("phys_ecg_select").value) uiState.phys_ecg_ch = $("phys_ecg_select").value;
-    if ($("phys_emg_select") && $("phys_emg_select").value) uiState.phys_emg_ch = $("phys_emg_select").value;
-    if ($("phys_resp_select") && $("phys_resp_select").value) uiState.phys_resp_ch = $("phys_resp_select").value;
-
-    apiJson("/api/study/drilldown/commit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(uiState)
-    }).then(function (res) {
+    if (!changed && hasCachedStudy) {
+      var fastPayload = buildDrilldownCommitPayload(true);
       state.drilldownRecKey = null;
       state.drilldownRecLabel = "";
       state.drilldownOpenArtifacts = false;
+      state.drilldownBaseline = null;
+      state.drilldownPrepReady = false;
+      state.drilldownWasReset = false;
       state.needsSingleRefreshFromGlobal = true;
-      state.studyResult = res;
       switchAppMode("batch", true);
-      loadStudyCatalog().then(function () {
-        renderStudyMatrix(res);
-        renderStudyExport(res);
-        syncStudySubTabs();
+      restoreStudyMatrixScroll(true);
+
+      var exitReq = apiJson("/api/study/drilldown/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(fastPayload)
+      }).then(function (res) {
+        if (res && !res.unchanged && res.rows) {
+          state.studyResult = res;
+          renderStudyMatrix(res);
+          renderStudyExport(res);
+          syncStudySubTabs();
+        }
+      }).catch(function () {}).finally(function () {
+        if (state.drilldownExitPromise === exitReq) state.drilldownExitPromise = null;
       });
-    }).catch(function (err) {
-      alert("Failed to commit overrides back to Batch Export: " + err.message);
-    }).finally(function () {
-      state.committingDrilldown = false;
-      if (backBtn) {
-        backBtn.disabled = false;
-        backBtn.textContent = prevBackText;
+      state.drilldownExitPromise = exitReq;
+      return;
+    }
+
+    var recKey = state.drilldownRecKey;
+    var uiState = buildDrilldownCommitPayload(false);
+    uiState.background = true;
+
+    var targetPayload = hadPendingTarget ? (function () {
+      var z = readDrilldownZoneASettings();
+      return {
+        awake_marker: z.awake_marker,
+        window_min: z.window_min,
+        event_markers: z.event_markers,
+        fs: z.fs,
+        hypno_markers: widgets.hypnoMarkersMs ? widgets.hypnoMarkersMs.getSelected() : null,
+        snap_to_wake: z.snap_to_wake,
+        snap_wake_tol_sec: z.snap_wake_tol_sec
+      };
+    })() : null;
+
+    // Optimistically mark the participant row as processing before returning to Batch Export.
+    state.reprocessingRecKeys[recKey] = { jobId: null, es: null };
+    if (state.studyResult && Array.isArray(state.studyResult.rows)) {
+      state.studyResult.rows.forEach(function (row) {
+        if (row.recording_key === recKey) {
+          row.status = "processing";
+          row.processing_stage = "recalculating";
+          row.awakenings_qc = [];
+          row.completed_awakenings = 0;
+          row.overall_clean_pct = null;
+          row.n_flagged = 0;
+        }
+      });
+    }
+
+    state.drilldownRecKey = null;
+    state.drilldownRecLabel = "";
+    state.drilldownOpenArtifacts = false;
+    state.drilldownBaseline = null;
+    state.drilldownPrepReady = false;
+    state.drilldownWasReset = false;
+    state.needsSingleRefreshFromGlobal = true;
+
+    switchAppMode("batch", true);
+    if (state.studyResult) renderStudyMatrix(state.studyResult);
+    syncStudySubTabs();
+    restoreStudyMatrixScroll(true);
+    syncStudyExportGuardUI();
+
+    var flushTargetPromise = targetPayload
+      ? apiJson("/api/target/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(targetPayload)
+        }).catch(function () {})
+      : Promise.resolve();
+
+    var bgCommitReq = flushTargetPromise.then(function () {
+      return apiJson("/api/study/drilldown/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(uiState)
+      });
+    }).then(function (res) {
+      if (!res || res.unchanged) {
+        var curE = state.reprocessingRecKeys[recKey];
+        if (curE && !curE.jobId) delete state.reprocessingRecKeys[recKey];
+        syncStudyExportGuardUI();
+        fetchStudyResult();
+        return;
       }
-      if (resetBtn) resetBtn.disabled = false;
+      if (res.rows) {
+        if (state.studyResult && state.studyResult.sheets && res.sheets == null) {
+          res.sheets = state.studyResult.sheets;
+        }
+        state.studyResult = res;
+        renderStudyMatrix(res);
+        syncStudySubTabs();
+      }
+      if (res.background && res.reprocess_job_id) {
+        subscribeStudyReprocessProgress(recKey, res.reprocess_job_id);
+      } else {
+        var curE2 = state.reprocessingRecKeys[recKey];
+        if (curE2 && !curE2.jobId) delete state.reprocessingRecKeys[recKey];
+        syncStudyExportGuardUI();
+        if (res.rows) renderStudyExport(res);
+      }
+      loadStudyCatalog({ skipResultFetch: true });
+    }).catch(function (err) {
+      var curErr = state.reprocessingRecKeys[recKey];
+      if (curErr && !curErr.jobId) delete state.reprocessingRecKeys[recKey];
+      syncStudyExportGuardUI();
+      fetchStudyResult();
+      if ($("study_run_callout")) {
+        $("study_run_callout").className = "onera-callout is-danger";
+        $("study_run_callout").textContent = "❌ Failed to commit overrides back to Batch Export: " + err.message;
+        $("study_run_callout").classList.remove("hidden");
+      }
+    }).finally(function () {
+      if (state.drilldownExitPromise === bgCommitReq) state.drilldownExitPromise = null;
     });
+    state.drilldownExitPromise = bgCommitReq;
   }
 
   /** Discard per-recording overrides and restore global Batch pipeline settings in drill-down. */
   function resetStudyDrilldown() {
     if (!state.drilldownRecKey) return;
+    state.drilldownWasReset = true;
+    state.drilldownPrepReady = false;
     apiJson("/api/study/drilldown/reset", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -997,7 +1589,9 @@
       PA.setPipelineCollapsed(false);
       if (res.overview) PA.renderOverview(res.overview);
       updateDrilldownBanner();
-      if (res.job_id) {
+      if (res.preprocess_result) {
+        PA.renderPreprocessResult(res.preprocess_result, true);
+      } else if (res.job_id) {
         PA.subscribePreprocessProgress(res.job_id);
       } else {
         PA.hidePostPreprocessSections();
@@ -1015,11 +1609,27 @@
     });
     if ($("drilldown_reset_btn")) $("drilldown_reset_btn").onclick = resetStudyDrilldown;
     if ($("drilldown_back_btn")) $("drilldown_back_btn").onclick = commitStudyDrilldown;
-    if ($("study_scan_dirs_btn")) $("study_scan_dirs_btn").onclick = scanStudyDirectories;
+    if ($("single_recording_view")) {
+      $("single_recording_view").addEventListener("input", function () {
+        if (state.drilldownRecKey) syncDrilldownActionButtons();
+      });
+      $("single_recording_view").addEventListener("change", function () {
+        if (state.drilldownRecKey) syncDrilldownActionButtons();
+      });
+    }
+    if ($("study_scan_dirs_btn")) {
+      $("study_scan_dirs_btn").onclick = function () { scanStudyDirectories({ force: true }); };
+    }
+    if ($("study_stop_scan_btn")) {
+      $("study_stop_scan_btn").onclick = function () { PA.cancelActiveScan(); };
+    }
     ["study_data_dir_input", "study_markers_dir_input"].forEach(function (id) {
       if ($(id)) {
+        $(id).addEventListener("input", function () {
+          if (PA.syncFolderInputsFrom) PA.syncFolderInputsFrom("batch");
+        });
         $(id).addEventListener("keydown", function (e) {
-          if (e.key === "Enter") scanStudyDirectories();
+          if (e.key === "Enter") scanStudyDirectories({ force: true });
         });
       }
     });
@@ -1197,6 +1807,9 @@
   }
 
   PA.updateDrilldownBanner = updateDrilldownBanner;
+  PA.syncDrilldownActionButtons = syncDrilldownActionButtons;
+  PA.hasActiveStudyReprocess = hasActiveStudyReprocess;
+  PA.syncStudyExportGuardUI = syncStudyExportGuardUI;
   PA.buildPreprocessUiPayload = buildPreprocessUiPayload;
   PA.switchAppMode = switchAppMode;
   PA.syncStudySelectedPill = syncStudySelectedPill;
@@ -1225,5 +1838,6 @@
   PA.enterStudyDrilldown = enterStudyDrilldown;
   PA.commitStudyDrilldown = commitStudyDrilldown;
   PA.resetStudyDrilldown = resetStudyDrilldown;
+  PA.onDrilldownPreprocessReady = onDrilldownPreprocessReady;
   PA.bindStudyControls = bindStudyControls;
 })(window);

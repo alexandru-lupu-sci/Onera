@@ -13,6 +13,11 @@ from onera_prefs import get_pref, set_prefs
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
 VALID_THEMES = ("light", "night", "dark")
+THEME_BACKGROUND_COLORS: dict[str, str] = {
+    "light": "#f6f7f9",
+    "night": "#0e141f",
+    "dark": "#000000",
+}
 LEGACY_HUB_PREFS_PATH = REPO_ROOT / ".onera_sessions" / "hub_prefs.json"
 
 
@@ -130,3 +135,9 @@ def save_theme(theme: str) -> None:
     if cleaned not in VALID_THEMES:
         cleaned = "light"
     set_prefs("hub", {"theme": cleaned})
+
+
+def theme_background_color(theme: str | None = None) -> str:
+    """Return the exact 6-digit hex page background matching *theme* (or the saved theme)."""
+    resolved = load_saved_theme() if theme is None else str(theme).strip().lower()
+    return THEME_BACKGROUND_COLORS.get(resolved, THEME_BACKGROUND_COLORS["light"])

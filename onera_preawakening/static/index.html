@@ -3,6 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      var t = "light";
+      try {
+        var q = new URLSearchParams(window.location.search || "").get("theme");
+        if (q === "light" || q === "night" || q === "dark") {
+          t = q;
+          try { localStorage.setItem("onera-theme-v2", q); } catch (e) {}
+        } else {
+          var s = localStorage.getItem("onera-theme-v2");
+          if (s === "light" || s === "night" || s === "dark") t = s;
+        }
+      } catch (e) {}
+      var r = document.documentElement;
+      r.dataset.theme = t;
+      r.classList.toggle("dark", t === "dark");
+      r.classList.toggle("night", t === "night");
+    })();
+  </script>
+  <style>
+    :where(html, body) { background-color: #f6f7f9; color: #1e242c; }
+    :where(html[data-theme="night"], html[data-theme="night"] body) { background-color: #0e141f; color: #e8edf5; }
+    :where(html[data-theme="dark"], html[data-theme="dark"] body) { background-color: #000000; color: #d4d8de; }
+  </style>
   <title>Onera PreAwakening</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/base.css" />
@@ -19,9 +43,6 @@
         </button>
         <div class="header-brand">
           <h1 class="app-title">Onera PreAwakening</h1>
-          <div class="app-byline">
-            Alexandru Lupu
-          </div>
         </div>
         <div class="header-actions">
           <div id="app_mode_seg" class="segmented-ctrl" role="group" aria-label="Workspace Mode">
@@ -94,7 +115,7 @@
       </div>
       <div class="drilldown-banner-actions">
         <button type="button" id="drilldown_reset_btn" class="btn btn-sm" title="Discard per-recording overrides and restore Global Batch Settings">↺ Reset to Global</button>
-        <button type="button" id="drilldown_back_btn" class="btn btn-sm btn-sage">← Back to Batch Export</button>
+        <button type="button" id="drilldown_back_btn" class="btn btn-sm btn-sage">← Back to Batch</button>
       </div>
     </div>
 
@@ -151,6 +172,20 @@
               <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
             </div>
             <button type="button" id="scan_dirs_btn" class="btn btn-sky">Scan &amp; Load</button>
+          </div>
+
+          <div id="scan_progress_card" class="onera-summary-card progress-card-sm progress-card-with-action hidden" role="status" aria-live="polite">
+            <div class="progress-card-main">
+              <div class="progress-card-head">
+                <span id="scan_progress_title">Scanning Study Folders</span>
+                <span id="scan_progress_pct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="scan_progress_fill" class="progress-fill"></div>
+              </div>
+              <div id="scan_progress_subtitle" class="progress-card-sub">Initializing directory scan...</div>
+            </div>
+            <button type="button" id="stop_scan_btn" class="btn btn-sm btn-coral">Stop Scan</button>
           </div>
 
           <div id="scan_callout" class="onera-callout is-info">
@@ -318,40 +353,52 @@
                 <input id="epoch_len_slider" type="range" min="2" max="30" step="1" value="4" />
               </div>
             </div>
-            <div class="slider-card">
+            <div id="flat_slider_card" class="slider-card">
               <div class="slider-head">
-                <span class="field-label">Max EMG PTP</span>
-                <span id="emg_val" class="slider-val">100 µV</span>
+                <label class="criterion-toggle-label" title="Enable or disable Min Flatline artifact check">
+                  <input type="checkbox" id="flat_enabled_chk" class="criterion-toggle-chk" checked />
+                  <span class="field-label">Min Flatline</span>
+                </label>
+                <span id="flat_val" class="slider-val">0.5 µV</span>
               </div>
               <div class="slider-wrap">
-                <input id="emg_slider" type="range" min="20" max="300" step="10" value="100" />
+                <input id="flat_slider" type="range" min="0.1" max="2.0" step="0.1" value="0.5" />
               </div>
             </div>
-            <div class="slider-card">
+            <div id="ptp_slider_card" class="slider-card">
               <div class="slider-head">
-                <span class="field-label">Max Step</span>
-                <span id="step_val" class="slider-val">50 µV/ms</span>
-              </div>
-              <div class="slider-wrap">
-                <input id="step_slider" type="range" min="10" max="100" step="5" value="50" />
-              </div>
-            </div>
-            <div class="slider-card">
-              <div class="slider-head">
-                <span class="field-label">Max EEG PTP</span>
+                <label class="criterion-toggle-label" title="Enable or disable Max EEG PTP artifact check">
+                  <input type="checkbox" id="ptp_enabled_chk" class="criterion-toggle-chk" checked />
+                  <span class="field-label">Max EEG PTP</span>
+                </label>
                 <span id="ptp_val" class="slider-val">400 µV</span>
               </div>
               <div class="slider-wrap">
                 <input id="ptp_slider" type="range" min="100" max="1000" step="25" value="400" />
               </div>
             </div>
-            <div class="slider-card">
+            <div id="step_slider_card" class="slider-card">
               <div class="slider-head">
-                <span class="field-label">Min Flatline</span>
-                <span id="flat_val" class="slider-val">0.5 µV</span>
+                <label class="criterion-toggle-label" title="Enable or disable Voltage Step artifact check">
+                  <input type="checkbox" id="step_enabled_chk" class="criterion-toggle-chk" checked />
+                  <span class="field-label">Max Step</span>
+                </label>
+                <span id="step_val" class="slider-val">50 µV/ms</span>
               </div>
               <div class="slider-wrap">
-                <input id="flat_slider" type="range" min="0.1" max="2.0" step="0.1" value="0.5" />
+                <input id="step_slider" type="range" min="10" max="100" step="5" value="50" />
+              </div>
+            </div>
+            <div id="emg_slider_card" class="slider-card">
+              <div class="slider-head">
+                <label class="criterion-toggle-label" title="Enable or disable Max EMG PTP artifact check">
+                  <input type="checkbox" id="emg_enabled_chk" class="criterion-toggle-chk" checked />
+                  <span class="field-label">Max EMG PTP</span>
+                </label>
+                <span id="emg_val" class="slider-val">100 µV</span>
+              </div>
+              <div class="slider-wrap">
+                <input id="emg_slider" type="range" min="20" max="300" step="10" value="100" />
               </div>
             </div>
           </div>
@@ -1582,6 +1629,22 @@
             <button type="button" id="study_scan_dirs_btn" class="btn btn-sky">Scan Study Folders</button>
           </div>
 
+          <div id="study_scan_progress_card" class="onera-summary-card progress-card-sm progress-card-with-action hidden" role="status" aria-live="polite">
+            <div class="progress-card-main">
+              <div class="progress-card-head">
+                <span id="study_scan_progress_title">Scanning Study Folders</span>
+                <span id="study_scan_progress_pct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="study_scan_progress_fill" class="progress-fill"></div>
+              </div>
+              <div id="study_scan_progress_subtitle" class="progress-card-sub">Initializing directory scan...</div>
+            </div>
+            <button type="button" id="study_stop_scan_btn" class="btn btn-sm btn-coral">Stop Scan</button>
+          </div>
+
+          <div id="study_scan_callout" class="onera-callout is-info hidden"></div>
+
           <div class="study-checklist-toolbar">
             <input id="study_search_input" type="text" class="text-input table-search" placeholder="Filter by participant, night, or filename..." />
             <div class="section-header-actions">
@@ -1626,7 +1689,7 @@
             </div>
             <div class="section-header-actions">
               <button type="button" id="study_run_btn" class="btn btn-sage">▶ Run Batch Analysis</button>
-              <button type="button" id="study_cancel_btn" class="btn btn-coral hidden">✕ Cancel</button>
+              <button type="button" id="study_cancel_btn" class="btn btn-coral hidden">Stop analysis here</button>
             </div>
           </div>
 
@@ -1669,7 +1732,7 @@
         <div class="section-body">
           <div id="study_matrix_summary_pills" class="meta-pills-row"></div>
           <div class="onera-callout is-info">
-            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect waveforms or adjust channels/thresholds for that recording alone, and click <strong>Back to Batch Export</strong> to update.
+            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect waveforms or adjust channels/artifact criteria for that recording alone, and click <strong>Apply &amp; Return to Batch</strong> to recalculate in the background.
           </div>
           <div id="study_matrix_wrap" class="batch-table-scroll"></div>
         </div>
@@ -1967,6 +2030,8 @@
               </label>
             </div>
           </div>
+
+          <div id="study_export_recalc_callout" class="onera-callout is-info hidden"></div>
 
           <div class="form-row">
             <div class="field min-w-215">

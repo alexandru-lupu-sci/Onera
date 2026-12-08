@@ -42,11 +42,21 @@ from .spectral_features import (
 )
 
 
-def _attach_study_qc(df: pd.DataFrame, qc_flag_str: str | None, audit_str: str) -> pd.DataFrame:
-    """Mutate non-empty ``df`` in place to attach ``QC_Flag`` and ``Overrides_Applied`` when ``qc_flag_str`` is set."""
-    if df is not None and not df.empty and qc_flag_str is not None:
+def _attach_study_qc(
+    df: pd.DataFrame,
+    qc_flag_str: str | None,
+    audit_str: str,
+    *,
+    include_study_qc_cols: bool = True,
+) -> pd.DataFrame:
+    """Attach ``QC_Flag`` and/or ``Overrides_Applied`` onto non-empty ``df`` when active."""
+    if df is None or df.empty:
+        return df
+    if include_study_qc_cols and qc_flag_str is not None:
         df["QC_Flag"] = qc_flag_str
         df["Overrides_Applied"] = audit_str or "None"
+    elif audit_str:
+        df["Overrides_Applied"] = audit_str
     return df
 
 
@@ -62,7 +72,7 @@ def process_awakening_segment(
     awake_marker: str,
     event_markers: list[str],
     ep_dur: float,
-    artifact_config: dict[str, float],
+    artifact_config: dict[str, Any],
     h_freq: float,
     notch_freq: float,
     selected_bands: list[tuple[float, float, str]],
@@ -133,6 +143,10 @@ def process_awakening_segment(
         ptp_uv=float(artifact_config["ptp_uv"]),
         step_uv_ms=float(artifact_config["step_uv_ms"]),
         emg_uv=float(artifact_config["emg_uv"]),
+        flat_enabled=bool(artifact_config.get("flat_enabled", True)),
+        ptp_enabled=bool(artifact_config.get("ptp_enabled", True)),
+        step_enabled=bool(artifact_config.get("step_enabled", True)),
+        emg_enabled=bool(artifact_config.get("emg_enabled", True)),
     )
     n_clean = int(len(valid_idx))
     clean_pct = round(100.0 * n_clean / max(1, n_total), 1) if n_total > 0 else 0.0
@@ -238,8 +252,7 @@ def process_awakening_segment(
                 segment_idx=aw_i,
             )
             if not rem_sum_df.empty:
-                if include_study_qc_cols:
-                    _attach_study_qc(rem_sum_df, qc_flag_str, audit_str)
+                _attach_study_qc(rem_sum_df, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                 tables["rem"] = rem_sum_df
         except Exception:
             if not tolerant:
@@ -260,8 +273,7 @@ def process_awakening_segment(
                 segment_idx=aw_i,
             )
             if not phys_df.empty:
-                if include_study_qc_cols:
-                    _attach_study_qc(phys_df, qc_flag_str, audit_str)
+                _attach_study_qc(phys_df, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                 tables["physiology"] = phys_df
         except Exception:
             if not tolerant:
@@ -313,7 +325,7 @@ def process_awakening_segment(
                     n_total=n_total,
                     include_regional_rows=include_regional_bandpower,
                     qc_flag=qc_flag_str if include_study_qc_cols else None,
-                    overrides_applied=(audit_str or "None") if include_study_qc_cols else None,
+                    overrides_applied=(audit_str or "None") if include_study_qc_cols else (audit_str or None),
                 )
                 tables["bandpower"] = bp_df_full
 
@@ -327,8 +339,7 @@ def process_awakening_segment(
                     segment_idx=aw_i,
                 )
                 if not ap_df_b.empty:
-                    if include_study_qc_cols:
-                        _attach_study_qc(ap_df_b, qc_flag_str, audit_str)
+                    _attach_study_qc(ap_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                     tables["aperiodic"] = ap_df_b
 
             if "trajectory" in groups:
@@ -346,8 +357,7 @@ def process_awakening_segment(
                     segment_idx=aw_i,
                 )
                 if not traj_df_b.empty:
-                    if include_study_qc_cols:
-                        _attach_study_qc(traj_df_b, qc_flag_str, audit_str)
+                    _attach_study_qc(traj_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                     tables["trajectory"] = traj_df_b
 
             # Compute Posterior Hot Zone at most ONCE per awakening and share across asymmetry, wPLI, and group cache.
@@ -363,8 +373,7 @@ def process_awakening_segment(
                     hot_zone=hz_b,
                 )
                 if not asym_df_b.empty:
-                    if include_study_qc_cols:
-                        _attach_study_qc(asym_df_b, qc_flag_str, audit_str)
+                    _attach_study_qc(asym_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                     tables["asymmetry"] = asym_df_b
 
             if "complexity" in groups:
@@ -384,8 +393,7 @@ def process_awakening_segment(
                         eeg_picks=eeg_p,
                     )
                     if not comp_df_b.empty:
-                        if include_study_qc_cols:
-                            _attach_study_qc(comp_df_b, qc_flag_str, audit_str)
+                        _attach_study_qc(comp_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                         tables["complexity"] = comp_df_b
                 except Exception:
                     if not tolerant:
@@ -405,8 +413,7 @@ def process_awakening_segment(
                         eeg_picks=eeg_p,
                     )
                     if not conn_sum_b.empty:
-                        if include_study_qc_cols:
-                            _attach_study_qc(conn_sum_b, qc_flag_str, audit_str)
+                        _attach_study_qc(conn_sum_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
                         tables["connectivity"] = conn_sum_b
                 except Exception:
                     if not tolerant:
@@ -428,12 +435,10 @@ def process_awakening_segment(
             ma_summary=ma_sum_b,
         )
         if "micro" in groups and not micro_df_b.empty:
-            if include_study_qc_cols:
-                _attach_study_qc(micro_df_b, qc_flag_str, audit_str)
+            _attach_study_qc(micro_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
             tables["micro"] = micro_df_b
         if "coupling" in groups and not coup_df_b.empty:
-            if include_study_qc_cols:
-                _attach_study_qc(coup_df_b, qc_flag_str, audit_str)
+            _attach_study_qc(coup_df_b, qc_flag_str, audit_str, include_study_qc_cols=include_study_qc_cols)
             tables["coupling"] = coup_df_b
 
     group_entry: dict[str, Any] | None = None
@@ -493,6 +498,7 @@ def process_awakening_segment(
         "aw_qc": aw_qc,
         "tables": tables,
         "group_entry": group_entry,
+        "epoch_metrics": (eeg_ptp, eeg_step, emg_ptp, sf),
     }
 
 

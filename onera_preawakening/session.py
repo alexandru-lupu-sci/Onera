@@ -20,6 +20,9 @@ Units & indexing:
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import copy
 import datetime
 from pathlib import Path
@@ -47,13 +50,24 @@ from .core import (
     sanitize_json_value,
 )
 from .dsp_core import (
+    ARTIFACT_CRITERIA_SPECS,
+    PreprocessLRUCache,
+    build_file_fingerprint,
+    build_preprocess_cache_key,
     compute_bandpower_table,
     compute_psd_curve_summary,
     compute_stft_spectrogram,
     compute_welch_psd_mt,
     evaluate_artifact_masks,
     extract_epoch_metrics,
+    format_disabled_criteria_audit,
+    get_disabled_artifact_criteria,
+    normalize_artifact_config,
+    normalize_filter_freqs,
     preprocess_awakening_segments,
+    resolve_effective_marker_fs,
+    resolve_study_preprocess_config,
+    _is_leg_emg_channel,
 )
 from .export_manager import (
     BATCH_GROUP_LABELS,
@@ -78,12 +92,13 @@ from .group_analysis import (
     compute_within_subject_module as _compute_within_subject_module_impl,
 )
 from .io_markers import (
+    _norm_fs_path,
     analyze_sleep_stages,
     compute_whole_night_hypnogram_payload,
     detect_marker_fs,
     detect_raw_fs,
     extract_window_stages_and_markers,
-    scan_marker_file_fast,
+    scan_marker_label_counts_fast,
     scan_sessions,
 )
 from .spectral_features import (
@@ -94,8 +109,11 @@ from .spectral_features import (
 )
 from .study_runner import (
     build_override_audit_str,
+    build_recording_staging_key,
     build_study_catalog_entries,
     build_study_result_payload,
+    build_wake_snap_summary,
+    compute_default_hypno_markers,
     process_single_study_recording,
 )
 from .topomap import (
@@ -175,6 +193,10 @@ class PreAwakeningManager:
             "notch_freq": 50.0,
         }
         self.raw_segment_cache: dict[tuple[Any, ...], list[np.ndarray]] = {}
+        self.preprocess_cache = PreprocessLRUCache(max_entries=8, max_bytes=1024 * 1024 * 1024)
+        self.study_flagged_prep_cache = PreprocessLRUCache(max_entries=24, max_bytes=1536 * 1024 * 1024)
+        self.recording_meta_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+        self.recording_staging_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         self.preprocessed_segments: list[mne.io.BaseRaw] = []
         self.preprocessed_stale: bool = False
         self.preprocess_meta: dict[str, Any] | None = None
@@ -187,12 +209,7 @@ class PreAwakeningManager:
         self.rejected_intervals: list[tuple[float, float]] = []
         self.all_awakenings_metric_cache: dict[tuple[int, float], tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
 
-        self.artifact_config: dict[str, float] = {
-            "flat_uv": 0.5,
-            "ptp_uv": 400.0,
-            "step_uv_ms": 50.0,
-            "emg_uv": 100.0,
-        }
+        self.artifact_config: dict[str, Any] = normalize_artifact_config(None)
         self.last_artifact_payload: dict[str, Any] | None = None
 
         self.spectral_config: dict[str, str] = {
@@ -261,20 +278,27 @@ class PreAwakeningManager:
         self.study_results: dict[str, dict[str, Any]] = {}
         self.study_selected_keys: list[str] = []
         self.study_cancel_event = threading.Event()
+        self._active_study_job_id: str | None = None
+        self._study_reprocess_seq: dict[str, int] = {}
+        self._active_reprocess_jobs: dict[str, str] = {}
         self.within_subject_cache: list[dict[str, Any]] | None = None
         self.within_subject_cache_key: tuple[Any, ...] | None = None
         self.drilldown_recording_key: str | None = None
         self.pending_drilldown_state: dict[str, Any] | None = None
+        self.drilldown_entry_settings: dict[str, Any] | None = None
+        self.drilldown_entry_overrides: dict[str, Any] | None = None
+        self._preprocess_job_seq: int = 0
+        self._scanned_paths_key: tuple[str, str] | None = None
+        self._active_scan_job_id: str | None = None
+        self._active_scan_paths_key: tuple[str, str] | None = None
+        self._scan_job_seq: int = 0
+        self._scan_job_results: dict[str, dict[str, Any]] = {}
+        self._scan_cancel_events: dict[str, threading.Event] = {}
+        self._cancelled_scan_ids: OrderedDict[str, None] = OrderedDict()
         self.jobs: dict[str, dict[str, Any]] = {}
-
-        if saved_data_dir:
-            try:
-                raw_p = _normalize_user_path(saved_data_dir, fallback=".")
-                m_p = _normalize_user_path(self.markers_dir, fallback=str(raw_p)) if self.markers_dir else raw_p
-                if raw_p.is_dir() and m_p.is_dir():
-                    self.scan_directories(self.data_dir, self.markers_dir, persist=False)
-            except Exception:
-                pass
+        # Defer scanning saved network/disk folders until the frontend hydrates over HTTP
+        # so Uvicorn binds its port immediately instead of blocking module import.
+        self._auto_scan_saved: bool = bool(saved_data_dir)
 
     def _cfg_notch_freq(self) -> float:
         """Return configured notch frequency (Hz), defaulting to 50.0 only when ``None``."""
@@ -282,9 +306,9 @@ class PreAwakeningManager:
         # Explicit None check preserves 0.0 (notch disabled) instead of treating falsy 0.0 as 50.0.
         return 50.0 if v is None else float(v)
 
-    def _create_job(self, kind: str, title: str) -> str:
+    def _create_job(self, kind: str, title: str, job_id: str | None = None) -> str:
         """Register a running job (``kind``: ``preprocess`` | ``batch`` | ``study_batch``) under ``_jobs_lock``."""
-        job_id = uuid.uuid4().hex[:12]
+        job_id = job_id or uuid.uuid4().hex[:12]
         with self._jobs_lock:
             self.jobs[job_id] = {
                 "job_id": job_id,
@@ -294,10 +318,21 @@ class PreAwakeningManager:
                 "title": title,
                 "subtitle": "Initializing...",
                 "completed_count": 0,
+                "matrix_rev": 0,
                 "error": None,
                 "created_at": time.time(),
             }
         return job_id
+
+    def _mark_job_cancelled_if_running(self, job_id: str, subtitle: str = "Scan cancelled.") -> bool:
+        """Transition a running job to ``cancelled`` under ``_jobs_lock``."""
+        with self._jobs_lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.get("status") != "running":
+                return False
+            job["status"] = "cancelled"
+            job["subtitle"] = subtitle
+            return True
 
     def _update_job(
         self,
@@ -308,6 +343,7 @@ class PreAwakeningManager:
         status: str | None = None,
         error: str | None = None,
         completed_count: int | None = None,
+        bump_matrix_rev: bool = False,
     ) -> None:
         """Update job progress/status fields under ``_jobs_lock`` (clamps ``pct`` to 0–100; no-op if unknown)."""
         with self._jobs_lock:
@@ -324,6 +360,8 @@ class PreAwakeningManager:
                 job["error"] = error
             if completed_count is not None:
                 job["completed_count"] = int(completed_count)
+            if bump_matrix_rev:
+                job["matrix_rev"] = int(job.get("matrix_rev", 0)) + 1
 
     def get_job_status(self, job_id: str) -> dict[str, Any] | None:
         """Return a shallow copy of ``jobs[job_id]`` (or ``None``) under ``_jobs_lock``."""
@@ -451,9 +489,40 @@ class PreAwakeningManager:
 
         marker_path = self.current_session.get("marker_path")
         raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
+        raw_vmrk_path = self.current_session.get("vmrk_path")
         rec_label = self.current_session["label"]
         snap_on = bool(self.target_config.get("snap_to_wake", False))
         snap_tol = float(self.target_config.get("snap_wake_tol_sec", 60.0))
+        req_hypno = list(self.target_config.get("hypno_markers") or [])
+        lookup_hypno = tuple(req_hypno) if req_hypno else None
+
+        staging_key = build_recording_staging_key(
+            raw_path=Path(raw_path) if raw_path is not None else None,
+            marker_path=marker_path,
+            raw_vmrk_path=raw_vmrk_path,
+            rec_label=rec_label,
+            fs=self.fs,
+            awake_marker=self.target_config["awake_marker"],
+            window_min=self.target_config["window_min"],
+            event_markers=self.target_config.get("event_markers", []),
+            snap_to_wake=snap_on,
+            snap_wake_tol_sec=snap_tol,
+            hypno_markers=lookup_hypno,
+        )
+        cached_stage = self.recording_staging_cache.get(staging_key) if staging_key is not None else None
+        if cached_stage is not None:
+            self.recording_staging_cache.move_to_end(staging_key)
+            self.df_markers = cached_stage["df_markers"].copy()
+            self.df_stages = cached_stage["df_stages"].copy()
+            self.awakenings = cached_stage["awakenings"].copy()
+            self.summary_df = cached_stage["summary_df"].copy()
+            self.stats_df = cached_stage["stats_df"].copy()
+            self.hypno_payload = copy.deepcopy(cached_stage["hypno_payload"])
+            self.current_night_labels = list(cached_stage["current_night_labels"])
+            self.target_config["hypno_markers"] = list(cached_stage["hypno_markers"])
+            self.wake_snap_summary = copy.deepcopy(cached_stage["wake_snap_summary"])
+            return
+
         self.df_markers, self.df_stages, self.awakenings, self.summary_df = analyze_sleep_stages(
             marker_path=marker_path,
             rec_label=rec_label,
@@ -466,42 +535,18 @@ class PreAwakeningManager:
             raw_path=raw_path,
             raw_hdr=raw_hdr,
         )
-        if snap_on and not self.awakenings.empty and "Wake_Snapped" in self.awakenings.columns:
-            sn_mask = self.awakenings["Wake_Snapped"].astype(bool)
-            n_sn = int(sn_mask.sum())
-            abs_shifts = [abs(float(v)) for v in self.awakenings.loc[sn_mask, "Wake_Snap_Sec"].tolist()]
-            self.wake_snap_summary = {
-                "enabled": True,
-                "n_total": int(len(self.awakenings)),
-                "n_snapped": n_sn,
-                "max_snap_sec": snap_tol,
-                "median_abs_shift_sec": round(float(np.median(abs_shifts)), 1) if abs_shifts else 0.0,
-            }
-        else:
-            self.wake_snap_summary = {
-                "enabled": snap_on,
-                "n_total": int(len(self.awakenings)),
-                "n_snapped": 0,
-                "max_snap_sec": snap_tol,
-                "median_abs_shift_sec": 0.0,
-            }
-
-        if self.df_markers.empty or "Type" not in self.df_markers.columns:
-            self.current_night_labels = []
-        else:
-            non_stage = self.df_markers[~self.df_markers["Type"].str.contains("Sleep Stage|New Segment", case=False, na=False)]
-            self.current_night_labels = [
-                str(m).strip()
-                for m in non_stage["Description"].dropna().unique().tolist()
-                if str(m).strip() != ""
-            ]
-
+        self.wake_snap_summary = build_wake_snap_summary(
+            self.awakenings, snap_to_wake=snap_on, snap_tol_sec=snap_tol
+        )
+        self.current_night_labels, default_hypno = compute_default_hypno_markers(
+            self.df_markers,
+            self.target_config["awake_marker"],
+            self.target_config.get("event_markers", []),
+        )
         valid_night_set = set(self.current_night_labels)
-        cur_hypno = [m for m in self.target_config.get("hypno_markers", []) if m in valid_night_set]
+        cur_hypno = [m for m in req_hypno if m in valid_night_set]
         if not cur_hypno:
-            awake_val = self.target_config["awake_marker"]
-            events_set = set(self.target_config.get("event_markers", []))
-            cur_hypno = [m for m in self.current_night_labels if m == awake_val or m in events_set]
+            cur_hypno = default_hypno
         self.target_config["hypno_markers"] = cur_hypno
 
         self.hypno_payload, self.stats_df = compute_whole_night_hypnogram_payload(
@@ -512,15 +557,43 @@ class PreAwakeningManager:
             window_min=self.target_config["window_min"],
             awake_marker=self.target_config["awake_marker"],
             selected_hypno_markers=cur_hypno,
-            raw_vmrk_path=self.current_session.get("vmrk_path"),
+            raw_vmrk_path=raw_vmrk_path,
             marker_path=marker_path,
             awakenings=self.awakenings,
             snap_to_wake=snap_on,
             meas_date=self.current_meas_date,
             raw_fs=self.raw_sfreq,
         )
+        if staging_key is not None:
+            self._put_staging_cache_locked(staging_key, {
+                "df_markers": self.df_markers.copy(),
+                "df_stages": self.df_stages.copy(),
+                "awakenings": self.awakenings.copy(),
+                "summary_df": self.summary_df.copy(),
+                "stats_df": self.stats_df.copy(),
+                "hypno_payload": copy.deepcopy(self.hypno_payload),
+                "current_night_labels": list(self.current_night_labels),
+                "hypno_markers": list(cur_hypno),
+                "wake_snap_summary": copy.deepcopy(self.wake_snap_summary),
+            })
 
-    def _load_recording_metadata_locked(self, recording_key: str) -> None:
+    def _put_meta_cache_locked(self, meta_key: tuple[Any, ...], entry: dict[str, Any]) -> None:
+        """Store fingerprinted channel/header metadata in bounded 128-entry LRU (caller holds ``_lock``)."""
+        if meta_key in self.recording_meta_cache:
+            self.recording_meta_cache.move_to_end(meta_key)
+        self.recording_meta_cache[meta_key] = entry
+        while len(self.recording_meta_cache) > 128:
+            self.recording_meta_cache.popitem(last=False)
+
+    def _put_staging_cache_locked(self, staging_key: tuple[Any, ...], entry: dict[str, Any]) -> None:
+        """Store fingerprinted marker/staging/hypnogram bundle in bounded 128-entry LRU (caller holds ``_lock``)."""
+        if staging_key in self.recording_staging_cache:
+            self.recording_staging_cache.move_to_end(staging_key)
+        self.recording_staging_cache[staging_key] = entry
+        while len(self.recording_staging_cache) > 128:
+            self.recording_staging_cache.popitem(last=False)
+
+    def _load_recording_metadata_locked(self, recording_key: str, *, skip_recompute: bool = False) -> None:
         """Switch active recording, probe EEG header (fallback ``["M1", "M2"]``), clear downstream caches, and update staging."""
         sess = self.recording_catalog.get(recording_key)
         if sess is None:
@@ -531,24 +604,55 @@ class PreAwakeningManager:
         self.raw_sfreq = None
 
         raw_path = sess.get("raw_path") or sess.get("vhdr_path")
+        marker_path = sess.get("marker_path")
+        meta_key: tuple[Any, ...] | None = None
+        try:
+            if raw_path is not None and Path(raw_path).is_file():
+                meta_key = (
+                    build_file_fingerprint(Path(raw_path), include_companion=True),
+                    build_file_fingerprint(marker_path) if marker_path is not None else None,
+                )
+        except OSError:
+            meta_key = None
+
+        cached_meta = self.recording_meta_cache.get(meta_key) if meta_key is not None else None
         raw_hdr = None
         ch_names: list[str] = []
-        if raw_path is not None and Path(raw_path).is_file():
-            try:
-                raw_hdr = read_raw_eeg(raw_path, preload=False)
-                ch_names = list(raw_hdr.ch_names)
-                self.raw_sfreq = float(raw_hdr.info["sfreq"]) if raw_hdr.info.get("sfreq") else None
-                m_dt = raw_hdr.info.get("meas_date")
-                if isinstance(m_dt, datetime.datetime):
-                    self.current_meas_date = m_dt
-            except Exception:
-                ch_names = ["M1", "M2"]
+        if cached_meta is not None:
+            self.recording_meta_cache.move_to_end(meta_key)
+            ch_names = list(cached_meta["available_channels"])
+            self.raw_sfreq = cached_meta["raw_sfreq"]
+            self.current_meas_date = cached_meta["meas_date"]
+            det_fs = cached_meta["detected_fs"]
         else:
-            ch_names = ["M1", "M2"]
+            if raw_path is not None and Path(raw_path).is_file():
+                try:
+                    raw_hdr = read_raw_eeg(raw_path, preload=False)
+                    ch_names = list(raw_hdr.ch_names)
+                    self.raw_sfreq = float(raw_hdr.info["sfreq"]) if raw_hdr.info.get("sfreq") else None
+                    m_dt = raw_hdr.info.get("meas_date")
+                    if isinstance(m_dt, datetime.datetime):
+                        self.current_meas_date = m_dt
+                except Exception:
+                    ch_names = ["M1", "M2"]
+            else:
+                ch_names = ["M1", "M2"]
 
-        det_fs = detect_marker_fs(sess.get("marker_path"))
-        if det_fs is None:
-            det_fs = detect_raw_fs(raw_path, raw_hdr=raw_hdr)
+            det_fs = detect_marker_fs(marker_path)
+            if det_fs is None:
+                det_fs = detect_raw_fs(raw_path, raw_hdr=raw_hdr)
+            if meta_key is not None and raw_hdr is not None:
+                self._put_meta_cache_locked(meta_key, {
+                    "available_channels": list(ch_names),
+                    "raw_sfreq": self.raw_sfreq,
+                    "meas_date": self.current_meas_date,
+                    "detected_fs": det_fs,
+                })
+
+        if raw_hdr is not None or cached_meta is not None:
+            sess["n_channels"] = len(ch_names)
+        if det_fs is not None:
+            sess["detected_fs"] = det_fs
         self.detected_session_fs = det_fs
         self.fs = float(det_fs if det_fs is not None else 500)
 
@@ -568,7 +672,8 @@ class PreAwakeningManager:
         self.rem_config["eog_ch2"] = "AUTO"
         self.physiology_config = {"ecg_ch": "AUTO", "emg_ch": "AUTO", "resp_ch": "AUTO"}
         self._clear_downstream_analysis_locked()
-        self._recompute_stages_and_hypno_locked(raw_hdr=raw_hdr)
+        if not skip_recompute:
+            self._recompute_stages_and_hypno_locked(raw_hdr=raw_hdr)
 
     def _serialize_session_overview_locked(self) -> dict[str, Any]:
         """Build JSON-safe session overview dict (includes legacy ``vhdr_name``/``has_vhdr`` aliases; caller holds ``_lock``)."""
@@ -636,10 +741,42 @@ class PreAwakeningManager:
         self.epoch_len = float(epoch_len)
 
         seg = self.preprocessed_segments[idx]
-        eeg_ep, eeg_ptp, eeg_step, emg_ptp, eeg_picks, emg_picks, ep_samps = extract_epoch_metrics(
-            seg, self.epoch_len
-        )
         sfreq = float(seg.info["sfreq"])
+        ep_key = round(self.epoch_len, 3)
+        ep_samps = int(round(self.epoch_len * sfreq))
+        n_times = int(seg.n_times)
+        n_ep_expected = (n_times // ep_samps) if ep_samps >= 2 else 0
+        eeg_picks = mne.pick_types(seg.info, eeg=True)
+        emg_picks = np.array(
+            [
+                p
+                for p in mne.pick_types(seg.info, emg=True)
+                if not _is_leg_emg_channel(seg.ch_names[p])
+            ],
+            dtype=int,
+        )
+        cached_m = self.all_awakenings_metric_cache.get((idx, ep_key))
+        if (
+            cached_m is not None
+            and cached_m[0].shape == (n_ep_expected, len(eeg_picks))
+            and cached_m[2].shape == (n_ep_expected, len(emg_picks))
+        ):
+            eeg_ptp, eeg_step, emg_ptp, _ = cached_m
+            n_used = n_ep_expected * ep_samps
+            if n_ep_expected > 0 and len(eeg_picks) > 0:
+                raw_data = getattr(seg, "_data", None)
+                if raw_data is None:
+                    raw_data = seg.get_data()
+                eeg_ep = np.ascontiguousarray(
+                    raw_data[eeg_picks, :n_used].reshape(len(eeg_picks), n_ep_expected, ep_samps).transpose(1, 0, 2)
+                )
+            else:
+                eeg_ep = np.empty((n_ep_expected, 0, ep_samps), dtype=np.float64)
+        else:
+            eeg_ep, eeg_ptp, eeg_step, emg_ptp, eeg_picks, emg_picks, ep_samps = extract_epoch_metrics(
+                seg, self.epoch_len
+            )
+            self.all_awakenings_metric_cache[(idx, ep_key)] = (eeg_ptp, eeg_step, emg_ptp, sfreq)
         eeg_names = [seg.ch_names[p] for p in eeg_picks]
         emg_names = [seg.ch_names[p] for p in emg_picks]
         n_ep = int(eeg_ptp.shape[0])
@@ -707,23 +844,37 @@ class PreAwakeningManager:
             return []
         ep_len = float(self.epoch_len)
         ep_key = round(ep_len, 3)
-        flat_uv = float(self.artifact_config["flat_uv"])
-        ptp_uv = float(self.artifact_config["ptp_uv"])
-        step_uv_ms = float(self.artifact_config["step_uv_ms"])
-        emg_uv = float(self.artifact_config["emg_uv"])
+        art_cfg = normalize_artifact_config(self.artifact_config)
+        flat_uv = art_cfg["flat_uv"]
+        ptp_uv = art_cfg["ptp_uv"]
+        step_uv_ms = art_cfg["step_uv_ms"]
+        emg_uv = art_cfg["emg_uv"]
 
         items: list[dict[str, Any]] = []
         for idx, seg in enumerate(self.preprocessed_segments):
             ck = (idx, ep_key)
             cached = self.all_awakenings_metric_cache.get(ck)
             if cached is None:
-                _, eeg_ptp, eeg_step, emg_ptp, _, _, _ = extract_epoch_metrics(seg, ep_len)
+                _, eeg_ptp, eeg_step, emg_ptp, _, _, _ = extract_epoch_metrics(
+                    seg, ep_len, return_epochs=False
+                )
                 sf = float(seg.info["sfreq"])
                 cached = (eeg_ptp, eeg_step, emg_ptp, sf)
                 self.all_awakenings_metric_cache[ck] = cached
             eeg_ptp, eeg_step, emg_ptp, sf = cached
             valid_idx, rej_mask, _, _, _, _ = evaluate_artifact_masks(
-                eeg_ptp, eeg_step, emg_ptp, sf, flat_uv, ptp_uv, step_uv_ms, emg_uv
+                eeg_ptp,
+                eeg_step,
+                emg_ptp,
+                sf,
+                flat_uv,
+                ptp_uv,
+                step_uv_ms,
+                emg_uv,
+                flat_enabled=art_cfg["flat_enabled"],
+                ptp_enabled=art_cfg["ptp_enabled"],
+                step_enabled=art_cfg["step_enabled"],
+                emg_enabled=art_cfg["emg_enabled"],
             )
             n_ep = int(rej_mask.shape[0])
             n_clean = int(len(valid_idx))
@@ -762,15 +913,20 @@ class PreAwakeningManager:
         n_ep = bundle["n_ep"]
         total_dur_min = bundle["total_dur_min"]
 
+        art_cfg = normalize_artifact_config(self.artifact_config)
         valid_idx, rej_mask, drop_counts, chan_fail_counts, emg_fail_counts, criterion_chan_counts = evaluate_artifact_masks(
             eeg_ptp=eeg_ptp,
             eeg_step=eeg_step,
             emg_ptp=emg_ptp,
             sfreq=sfreq,
-            flat_uv=self.artifact_config["flat_uv"],
-            ptp_uv=self.artifact_config["ptp_uv"],
-            step_uv_ms=self.artifact_config["step_uv_ms"],
-            emg_uv=self.artifact_config["emg_uv"],
+            flat_uv=art_cfg["flat_uv"],
+            ptp_uv=art_cfg["ptp_uv"],
+            step_uv_ms=art_cfg["step_uv_ms"],
+            emg_uv=art_cfg["emg_uv"],
+            flat_enabled=art_cfg["flat_enabled"],
+            ptp_enabled=art_cfg["ptp_enabled"],
+            step_enabled=art_cfg["step_enabled"],
+            emg_enabled=art_cfg["emg_enabled"],
         )
 
         rejected_intervals: list[tuple[float, float]] = []
@@ -829,43 +985,76 @@ class PreAwakeningManager:
                     })
             return items
 
-        flat_v = float(self.artifact_config["flat_uv"])
-        ptp_v = float(self.artifact_config["ptp_uv"])
-        step_v = float(self.artifact_config["step_uv_ms"])
-        emg_v = float(self.artifact_config["emg_uv"])
+        flat_v = art_cfg["flat_uv"]
+        ptp_v = art_cfg["ptp_uv"]
+        step_v = art_cfg["step_uv_ms"]
+        emg_v = art_cfg["emg_uv"]
+        flat_on = art_cfg["flat_enabled"]
+        ptp_on = art_cfg["ptp_enabled"]
+        step_on = art_cfg["step_enabled"]
+        emg_on = art_cfg["emg_enabled"]
+        disabled_names = [
+            dis_lbl
+            for _, en_k, _, _, dis_lbl, _ in ARTIFACT_CRITERIA_SPECS
+            if not art_cfg[en_k]
+        ]
+        n_enabled = 4 - len(disabled_names)
+        if n_enabled == 4:
+            retained_reason = "Passed all 4 artifact checks across all EEG & EMG channels."
+        elif n_enabled == 0:
+            retained_reason = "All artifact rejection criteria are disabled — all epochs retained."
+        else:
+            retained_reason = f"Passed {n_enabled} active artifact check(s) ({', '.join(disabled_names)} disabled)."
         artifact_breakdown: dict[str, dict[str, Any]] = {
             "Retained (Clean)": {
                 "count": int(drop_counts.get("Retained (Clean)", 0)),
                 "pct": round(100.0 * int(drop_counts.get("Retained (Clean)", 0)) / max(1, n_ep), 1),
-                "reason": "Passed all 4 artifact checks across all EEG & EMG channels.",
+                "reason": retained_reason,
                 "channels": [],
+                "enabled": True,
             },
             "Min Amplitude (Flatline)": {
                 "count": int(drop_counts.get("Min Amplitude (Flatline)", 0)),
                 "pct": round(100.0 * int(drop_counts.get("Min Amplitude (Flatline)", 0)) / max(1, n_ep), 1),
-                "reason": f"EEG peak-to-peak < {flat_v:g} µV (flat or detached electrode).",
+                "reason": (
+                    f"EEG peak-to-peak < {flat_v:g} µV (flat or detached electrode)."
+                    if flat_on else "Disabled for this recording (criterion skipped)."
+                ),
                 "channels": _top_criterion_channels(eeg_names, criterion_chan_counts.get("Min Amplitude (Flatline)")),
+                "enabled": flat_on,
             },
             "Max Amplitude (PTP)": {
                 "count": int(drop_counts.get("Max Amplitude (PTP)", 0)),
                 "pct": round(100.0 * int(drop_counts.get("Max Amplitude (PTP)", 0)) / max(1, n_ep), 1),
-                "reason": f"EEG peak-to-peak > {ptp_v:g} µV (gross movement / pop artifact).",
+                "reason": (
+                    f"EEG peak-to-peak > {ptp_v:g} µV (gross movement / pop artifact)."
+                    if ptp_on else "Disabled for this recording (criterion skipped)."
+                ),
                 "channels": _top_criterion_channels(eeg_names, criterion_chan_counts.get("Max Amplitude (PTP)")),
+                "enabled": ptp_on,
             },
             "Voltage Step": {
                 "count": int(drop_counts.get("Voltage Step", 0)),
                 "pct": round(100.0 * int(drop_counts.get("Voltage Step", 0)) / max(1, n_ep), 1),
-                "reason": f"EEG sample-to-sample jump > {step_v:g} µV/ms (sharp transient).",
+                "reason": (
+                    f"EEG sample-to-sample jump > {step_v:g} µV/ms (sharp transient)."
+                    if step_on else "Disabled for this recording (criterion skipped)."
+                ),
                 "channels": _top_criterion_channels(eeg_names, criterion_chan_counts.get("Voltage Step")),
+                "enabled": step_on,
             },
             "EMG Activity": {
                 "count": int(drop_counts.get("EMG Activity", 0)),
                 "pct": round(100.0 * int(drop_counts.get("EMG Activity", 0)) / max(1, n_ep), 1),
                 "reason": (
-                    f"High-frequency EMG peak-to-peak > {emg_v:g} µV (muscle activity / arousal)."
-                    if emg_names else "No EMG channels detected in recording."
+                    "Disabled for this recording (criterion skipped)."
+                    if not emg_on else (
+                        f"High-frequency EMG peak-to-peak > {emg_v:g} µV (muscle activity / arousal)."
+                        if emg_names else "No EMG channels detected in recording."
+                    )
                 ),
                 "channels": _top_criterion_channels(emg_names, criterion_chan_counts.get("EMG Activity")),
+                "enabled": emg_on,
             },
         }
 
@@ -897,6 +1086,7 @@ class PreAwakeningManager:
             "psd_after": psd_after,
             "total_dur_min": round(total_dur_min, 4),
             "eeg_channels": eeg_names,
+            "artifact_config": art_cfg,
         })
         return self.last_artifact_payload
 
@@ -967,38 +1157,206 @@ class PreAwakeningManager:
             state["drilldown_recording_key"] = self.drilldown_recording_key
             state["has_study_results"] = bool(self.study_results)
             state["study_qc_config"] = dict(self.study_qc_config)
+            state["auto_scan_saved"] = bool(self._auto_scan_saved and not self.scanned)
+            state["active_scan_job_id"] = self._get_running_scan_job_id_locked()
             return state
 
-    def scan_directories(self, data_dir: str, markers_dir: str, persist: bool = True) -> dict[str, Any]:
-        """Scan ``data_dir``/``markers_dir`` unlocked, reset session & study state, load first recording, and return overview."""
+    @staticmethod
+    def _resolve_scan_paths(data_dir: str, markers_dir: str) -> tuple[Path, Path, tuple[str, str]]:
+        """Normalize raw/marker directory strings and return ``(raw_path, marker_path, scan_key)``."""
         raw_path = _normalize_user_path(data_dir, fallback=".")
         m_str = str(markers_dir or "").strip()
         marker_path = _normalize_user_path(m_str, fallback=str(raw_path)) if m_str else raw_path
+        scan_key = (_norm_fs_path(raw_path), _norm_fs_path(marker_path))
+        return raw_path, marker_path, scan_key
 
-        catalog = scan_sessions(raw_path, marker_path)
-        if persist and raw_path.is_dir():
-            set_prefs(
-                "preawakening",
-                {"data_dir": str(raw_path), "markers_dir": str(marker_path)},
+    def _get_running_scan_job_id_locked(self) -> str | None:
+        """Return active running scan ``job_id`` or clear stale state (caller holds ``_lock``)."""
+        jid = self._active_scan_job_id
+        if jid is None:
+            return None
+        with self._jobs_lock:
+            is_running = (self.jobs.get(jid) or {}).get("status") == "running"
+        if is_running:
+            return jid
+        self._active_scan_job_id = None
+        self._active_scan_paths_key = None
+        return None
+
+    def _run_scan_core(
+        self,
+        raw_path: Path,
+        marker_path: Path,
+        scan_key: tuple[str, str],
+        *,
+        persist: bool = True,
+        auto_boot: bool = False,
+        progress_cb: Callable[[int, str], None] | None = None,
+        my_seq: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
+        """Execute directory scan, marker indexing, and first-recording load unlocked; return overview or ``None`` if cancelled/superseded."""
+        last_pct = 0
+
+        def _is_cancelled() -> bool:
+            return (cancel_event is not None and cancel_event.is_set()) or (
+                my_seq is not None and self._scan_job_seq != my_seq
             )
+
+        def _emit(pct: int, msg: str) -> None:
+            nonlocal last_pct
+            if progress_cb is None or _is_cancelled():
+                return
+            clamped = max(last_pct, min(99, int(pct)))
+            last_pct = clamped
+            progress_cb(clamped, msg)
+
+        if _is_cancelled():
+            return None
+
+        if auto_boot and not (raw_path.is_dir() and marker_path.is_dir()):
+            with self._lock:
+                if _is_cancelled():
+                    return None
+                self._auto_scan_saved = False
+                return self._serialize_session_overview_locked()
+
+        _emit(3, "Scanning raw EEG folders...")
+
+        def _on_walk_progress(ev: dict[str, Any]) -> None:
+            if _is_cancelled():
+                return
+            phase = ev.get("phase")
+            if phase == "walk_raw":
+                dirs = int(ev.get("dirs") or 0)
+                files = int(ev.get("files") or 0)
+                pct = 4 + int(14 * (1.0 - 1.0 / (1.0 + dirs / 12.0)))
+                _emit(pct, f"Scanning raw EEG folders ({dirs} folder(s), {files} EEG file(s))...")
+            elif phase == "walk_markers":
+                dirs = int(ev.get("dirs") or 0)
+                files = int(ev.get("files") or 0)
+                pct = 18 + int(12 * (1.0 - 1.0 / (1.0 + dirs / 12.0)))
+                _emit(pct, f"Scanning marker folders ({dirs} folder(s), {files} marker file(s))...")
+            elif phase == "classify_markers":
+                done_c = int(ev.get("done") or 0)
+                tot_c = max(1, int(ev.get("total") or 1))
+                name = str(ev.get("name") or "")
+                pct = 30 + int(round(8.0 * done_c / tot_c))
+                _emit(pct, f"Inspecting marker files ({done_c}/{tot_c}): {name}...")
+            elif phase == "pairing":
+                tot_r = int(ev.get("total") or 0)
+                _emit(39, f"Matched {tot_r} recording(s)...")
+
+        catalog = scan_sessions(
+            raw_path,
+            marker_path,
+            progress_cb=_on_walk_progress if progress_cb is not None else None,
+            cancel_check=_is_cancelled,
+        )
+        if _is_cancelled():
+            return None
+
+        sess_vals = list(catalog.values())
         unique_labels: set[str] = set()
-        for sess in catalog.values():
-            _, lbls = scan_marker_file_fast(
+        total_recs = len(sess_vals)
+
+        def _scan_one(sess: dict[str, Any]) -> tuple[dict[str, Any], float | int | None, dict[str, int], bool]:
+            if _is_cancelled():
+                return sess, None, {}, False
+            rp = sess.get("raw_path") or sess.get("vhdr_path")
+            has_raw = bool(rp is not None and Path(rp).is_file())
+            if _is_cancelled():
+                return sess, None, {}, False
+            fs_val, counts = scan_marker_label_counts_fast(
                 sess.get("marker_path"),
-                raw_path=sess.get("raw_path") or sess.get("vhdr_path"),
+                raw_path=rp,
                 vmrk_path=sess.get("vmrk_path"),
             )
-            unique_labels.update(lbls)
+            return sess, fs_val, counts, has_raw
+
+        def _record_scanned(sess: dict[str, Any], fs_val: float | int | None, counts: dict[str, int], has_raw: bool) -> None:
+            sess["detected_fs"] = fs_val
+            sess["label_counts"] = dict(counts)
+            sess["n_markers"] = len(counts)
+            sess["has_raw"] = has_raw
+            unique_labels.update(counts.keys())
+
+        if total_recs >= 4:
+            done_cnt = 0
+            last_idx_emit = 0.0
+            cancelled_exec = False
+            ex = ThreadPoolExecutor(max_workers=min(8, total_recs))
+            try:
+                futs = [ex.submit(_scan_one, s) for s in sess_vals]
+                for fut in as_completed(futs):
+                    if _is_cancelled():
+                        cancelled_exec = True
+                        return None
+                    s_obj, fs_val, counts, has_raw = fut.result()
+                    if _is_cancelled():
+                        cancelled_exec = True
+                        return None
+                    _record_scanned(s_obj, fs_val, counts, has_raw)
+                    done_cnt += 1
+                    if progress_cb is not None:
+                        now = time.monotonic()
+                        if done_cnt == 1 or done_cnt == total_recs or (now - last_idx_emit) >= 0.08:
+                            last_idx_emit = now
+                            pct = 40 + int(round(50.0 * done_cnt / max(1, total_recs)))
+                            lbl = str(s_obj.get("label") or s_obj.get("id") or "")
+                            _emit(pct, f"Indexing recordings ({done_cnt}/{total_recs}): {lbl}...")
+            finally:
+                ex.shutdown(wait=not cancelled_exec, cancel_futures=cancelled_exec)
+        else:
+            last_idx_emit = 0.0
+            for i_s, sess in enumerate(sess_vals, 1):
+                if _is_cancelled():
+                    return None
+                s_obj, fs_val, counts, has_raw = _scan_one(sess)
+                if _is_cancelled():
+                    return None
+                _record_scanned(s_obj, fs_val, counts, has_raw)
+                if progress_cb is not None:
+                    now = time.monotonic()
+                    if i_s == 1 or i_s == total_recs or (now - last_idx_emit) >= 0.08:
+                        last_idx_emit = now
+                        pct = 40 + int(round(50.0 * i_s / max(1, total_recs)))
+                        lbl = str(s_obj.get("label") or s_obj.get("id") or "")
+                        _emit(pct, f"Indexing recordings ({i_s}/{total_recs}): {lbl}...")
+
+        if _is_cancelled():
+            return None
+
         unique_labels.discard("")
         sorted_labels = sorted(unique_labels)
 
+        if catalog:
+            first_sess = next(iter(catalog.values()))
+            first_lbl = str(first_sess.get("label") or first_sess.get("id") or "")
+            _emit(92, f"Loading first recording: {first_lbl}...")
+        else:
+            _emit(92, "Finalizing scan...")
+
         with self._lock:
+            if _is_cancelled():
+                return None
+            if persist and raw_path.is_dir():
+                set_prefs(
+                    "preawakening",
+                    {"data_dir": str(raw_path), "markers_dir": str(marker_path)},
+                )
             self.data_dir = str(raw_path)
             self.markers_dir = str(marker_path)
             self.scanned = True
+            self._scanned_paths_key = scan_key
+            self._auto_scan_saved = False
             self.recording_catalog = catalog
             self.all_unique_labels = sorted_labels
             self.raw_segment_cache.clear()
+            self.preprocess_cache.clear()
+            self.study_flagged_prep_cache.clear()
+            self.recording_meta_cache.clear()
+            self.recording_staging_cache.clear()
             self._clear_downstream_analysis_locked()
             self.study_results = {}
             self.study_selected_keys = []
@@ -1006,6 +1364,8 @@ class PreAwakeningManager:
             self.study_global_snapshot = None
             self.drilldown_recording_key = None
             self.pending_drilldown_state = None
+            self.drilldown_entry_settings = None
+            self.drilldown_entry_overrides = None
 
             if sorted_labels:
                 self.target_config["awake_marker"] = (
@@ -1029,6 +1389,198 @@ class PreAwakeningManager:
                 self.available_channels = []
                 self._recompute_stages_and_hypno_locked()
 
+            return self._serialize_session_overview_locked()
+
+    def scan_directories(
+        self,
+        data_dir: str,
+        markers_dir: str,
+        persist: bool = True,
+        auto_boot: bool = False,
+        force: bool = True,
+    ) -> dict[str, Any]:
+        """Normalize ``data_dir``/``markers_dir`` unlocked, reset session & study state, load first recording, and return overview."""
+        raw_path, marker_path, scan_key = self._resolve_scan_paths(data_dir, markers_dir)
+        with self._lock:
+            if not force and self.scanned and self._scanned_paths_key == scan_key:
+                return self._serialize_session_overview_locked()
+            prev_id = self._active_scan_job_id
+            if prev_id:
+                prev_ev = self._scan_cancel_events.get(prev_id)
+                if prev_ev is not None:
+                    prev_ev.set()
+                self._mark_job_cancelled_if_running(prev_id, "Scan superseded by a newer scan.")
+                self._active_scan_job_id = None
+                self._active_scan_paths_key = None
+            self._scan_job_seq += 1
+            my_seq = self._scan_job_seq
+
+        ov = self._run_scan_core(
+            raw_path,
+            marker_path,
+            scan_key,
+            persist=persist,
+            auto_boot=auto_boot,
+            progress_cb=None,
+            my_seq=my_seq,
+        )
+        if ov is not None:
+            return ov
+        with self._lock:
+            return self._serialize_session_overview_locked()
+
+    def start_scan_job(
+        self,
+        data_dir: str,
+        markers_dir: str,
+        persist: bool = True,
+        auto_boot: bool = False,
+        force: bool = True,
+        scan_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reuse matching scanned folders when ``force=False``, join active scan, or launch background scan job."""
+        raw_path, marker_path, scan_key = self._resolve_scan_paths(data_dir, markers_dir)
+        clean_id = (str(scan_id).strip()[:64] if scan_id else "") or None
+        with self._lock:
+            if clean_id and clean_id in self._cancelled_scan_ids:
+                return {
+                    "reused": False,
+                    "joined": False,
+                    "cancelled": True,
+                    "job_id": clean_id,
+                    "overview": None,
+                }
+            if not force:
+                if self.scanned and self._scanned_paths_key == scan_key:
+                    return {
+                        "reused": True,
+                        "joined": False,
+                        "job_id": None,
+                        "overview": self._serialize_session_overview_locked(),
+                    }
+                running_id = self._get_running_scan_job_id_locked()
+                if running_id is not None and self._active_scan_paths_key == scan_key:
+                    return {
+                        "reused": False,
+                        "joined": True,
+                        "job_id": running_id,
+                        "overview": None,
+                    }
+
+            prev_id = self._active_scan_job_id
+            if prev_id:
+                prev_ev = self._scan_cancel_events.get(prev_id)
+                if prev_ev is not None:
+                    prev_ev.set()
+                self._mark_job_cancelled_if_running(prev_id, "Scan superseded by a newer scan.")
+
+            self._scan_job_seq += 1
+            my_seq = self._scan_job_seq
+            job_id = self._create_job("scan", "Scanning Study Folders", job_id=clean_id)
+            cancel_ev = threading.Event()
+            self._scan_cancel_events[job_id] = cancel_ev
+            self._active_scan_job_id = job_id
+            self._active_scan_paths_key = scan_key
+
+        def _worker() -> None:
+            try:
+                ov = self._run_scan_core(
+                    raw_path,
+                    marker_path,
+                    scan_key,
+                    persist=persist,
+                    auto_boot=auto_boot,
+                    progress_cb=lambda pct, msg: self._update_job(job_id, pct=pct, subtitle=msg),
+                    my_seq=my_seq,
+                    cancel_event=cancel_ev,
+                )
+                if ov is None:
+                    with self._lock:
+                        if self._active_scan_job_id == job_id:
+                            self._active_scan_job_id = None
+                            self._active_scan_paths_key = None
+                    cancel_msg = "Scan cancelled." if cancel_ev.is_set() else "Scan superseded by a newer scan."
+                    self._mark_job_cancelled_if_running(job_id, cancel_msg)
+                    return
+
+                with self._lock:
+                    if cancel_ev.is_set() or self._scan_job_seq != my_seq:
+                        if self._active_scan_job_id == job_id:
+                            self._active_scan_job_id = None
+                            self._active_scan_paths_key = None
+                        self._mark_job_cancelled_if_running(
+                            job_id,
+                            "Scan cancelled." if cancel_ev.is_set() else "Scan superseded by a newer scan.",
+                        )
+                        return
+                    self._scan_job_results[job_id] = ov
+                    while len(self._scan_job_results) > 5:
+                        oldest_id = next(iter(self._scan_job_results))
+                        self._scan_job_results.pop(oldest_id, None)
+                    if self._active_scan_job_id == job_id:
+                        self._active_scan_job_id = None
+                        self._active_scan_paths_key = None
+
+                done_sub = (
+                    f"Found {ov.get('n_recordings', 0)} recording(s) ({ov.get('n_paired', 0)} paired with raw EEG)."
+                    if ov.get("scanned")
+                    else "Ready to scan."
+                )
+                self._update_job(job_id, pct=100, status="done", subtitle=done_sub)
+            except Exception as exc:
+                with self._lock:
+                    if self._active_scan_job_id == job_id:
+                        self._active_scan_job_id = None
+                        self._active_scan_paths_key = None
+                    cancelled = cancel_ev.is_set() or self._scan_job_seq != my_seq
+                if cancelled:
+                    cancel_msg = "Scan cancelled." if cancel_ev.is_set() else "Scan superseded by a newer scan."
+                    self._mark_job_cancelled_if_running(job_id, cancel_msg)
+                else:
+                    self._update_job(job_id, status="error", error=str(exc), subtitle=f"Scan failed: {exc}")
+            finally:
+                with self._lock:
+                    self._scan_cancel_events.pop(job_id, None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {
+            "reused": False,
+            "joined": False,
+            "job_id": job_id,
+            "overview": None,
+        }
+
+    def cancel_scan_job(self, job_id: str | None = None) -> dict[str, Any]:
+        """Signal cooperative cancellation for an active or in-flight directory scan job."""
+        with self._lock:
+            target_id = (str(job_id).strip()[:64] if job_id else "") or self._active_scan_job_id
+            if not target_id:
+                return {"cancelled": False, "scan_id": None, "job_id": None}
+            self._cancelled_scan_ids[target_id] = None
+            while len(self._cancelled_scan_ids) > 64:
+                self._cancelled_scan_ids.popitem(last=False)
+            ev = self._scan_cancel_events.get(target_id)
+            if ev is not None:
+                ev.set()
+            if self._active_scan_job_id == target_id:
+                self._scan_job_seq += 1
+                self._active_scan_job_id = None
+                self._active_scan_paths_key = None
+            self._scan_job_results.pop(target_id, None)
+            self._mark_job_cancelled_if_running(target_id, "Scan cancelled.")
+            return {"cancelled": True, "scan_id": target_id, "job_id": target_id}
+
+    def get_scan_result(self, job_id: str | None = None) -> dict[str, Any]:
+        """Return serialized scan overview for ``job_id`` or current session state under ``_lock``."""
+        with self._lock:
+            if job_id:
+                if job_id in self._cancelled_scan_ids:
+                    raise ValueError("Scan was cancelled.")
+                job = self.get_job_status(job_id)
+                if job is not None and job.get("status") == "cancelled":
+                    raise ValueError("Scan was cancelled.")
+                if job_id in self._scan_job_results:
+                    return self._scan_job_results[job_id]
             return self._serialize_session_overview_locked()
 
     def select_recording(self, recording_key: str) -> dict[str, Any]:
@@ -1138,8 +1690,169 @@ class PreAwakeningManager:
                 "preprocessed_stale": self.preprocessed_stale,
             })
 
+    def _lookup_preprocessed_cache_locked(self, prep_key: tuple[Any, ...] | None) -> dict[str, Any] | None:
+        """Check recent LRU cache first, then flagged/overridden pool without duplicating entries (caller holds ``_lock``)."""
+        if prep_key is None:
+            return None
+        hit = self.preprocess_cache.get(prep_key)
+        if hit is not None:
+            return hit
+        return self.study_flagged_prep_cache.get(prep_key)
+
+    def _study_prep_cache_get(self, prep_key: tuple[Any, ...]) -> dict[str, Any] | None:
+        """Thread-safe lookup of preprocessed segments across bounded in-memory LRU pools."""
+        with self._lock:
+            return self._lookup_preprocessed_cache_locked(prep_key)
+
+    def _study_prep_cache_put(
+        self,
+        prep_key: tuple[Any, ...],
+        prep_res: dict[str, Any],
+        rec_status: str,
+        has_overrides: bool = False,
+    ) -> None:
+        """Store preprocessed segments in disjoint LRU pools, preserving flagged/overridden nights for drill-down."""
+        with self._lock:
+            if rec_status == "flagged" or has_overrides:
+                self.study_flagged_prep_cache.put(prep_key, prep_res)
+                self.preprocess_cache.pop(prep_key)
+            elif prep_key not in self.study_flagged_prep_cache:
+                self.preprocess_cache.put(prep_key, prep_res)
+
+    def _study_staging_cache_get(self, staging_key: tuple[Any, ...]) -> dict[str, Any] | None:
+        """Thread-safe lookup of fingerprinted marker/staging/hypnogram bundle."""
+        with self._lock:
+            entry = self.recording_staging_cache.get(staging_key)
+            if entry is None:
+                return None
+            self.recording_staging_cache.move_to_end(staging_key)
+            meta_k = entry.get("_meta_key")
+            avail_chs = entry.get("_available_channels")
+            if meta_k is None or avail_chs is None:
+                return None
+            return {
+                "available_channels": list(avail_chs),
+                "df_markers": entry["df_markers"].copy(),
+                "df_stages": entry["df_stages"].copy(),
+                "awakenings": entry["awakenings"].copy(),
+                "summary_df": entry["summary_df"].copy(),
+                "stats_df": entry["stats_df"].copy(),
+            }
+
+    def _study_staging_cache_put(self, staging_key: tuple[Any, ...], bundle: dict[str, Any]) -> None:
+        """Thread-safe insertion into fingerprinted ``recording_meta_cache`` and ``recording_staging_cache``."""
+        with self._lock:
+            raw_p = bundle.get("raw_path")
+            marker_p = bundle.get("marker_path")
+            meta_k: tuple[Any, ...] | None = None
+            try:
+                if raw_p is not None:
+                    meta_k = (
+                        build_file_fingerprint(Path(raw_p), include_companion=True),
+                        build_file_fingerprint(marker_p) if marker_p is not None else None,
+                    )
+            except OSError:
+                meta_k = None
+            if meta_k is not None:
+                self._put_meta_cache_locked(meta_k, {
+                    "available_channels": list(bundle["available_channels"]),
+                    "raw_sfreq": bundle.get("raw_sfreq"),
+                    "meas_date": bundle.get("meas_date"),
+                    "detected_fs": bundle.get("detected_fs"),
+                })
+            self._put_staging_cache_locked(staging_key, {
+                "_meta_key": meta_k,
+                "_available_channels": list(bundle["available_channels"]),
+                "df_markers": bundle["df_markers"].copy(),
+                "df_stages": bundle["df_stages"].copy(),
+                "awakenings": bundle["awakenings"].copy(),
+                "summary_df": bundle["summary_df"].copy(),
+                "stats_df": bundle["stats_df"].copy(),
+                "hypno_payload": copy.deepcopy(bundle.get("hypno_payload")),
+                "current_night_labels": list(bundle.get("current_night_labels") or ()),
+                "hypno_markers": list(bundle.get("hypno_markers") or ()),
+                "wake_snap_summary": copy.deepcopy(bundle.get("wake_snap_summary") or {}),
+            })
+
+    def _build_current_prep_cache_key_locked(self, snap_cfg: dict[str, Any] | None = None) -> tuple[Any, ...] | None:
+        """Build strict preprocessing cache key for ``current_session`` and active settings (caller holds ``_lock``)."""
+        if self.current_session is None:
+            return None
+        raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
+        if raw_path is None:
+            return None
+        cfg = snap_cfg or self.preprocess_config
+        return build_preprocess_cache_key(
+            raw_path=Path(raw_path),
+            marker_path=self.current_session.get("marker_path"),
+            raw_vmrk_path=self.current_session.get("vmrk_path"),
+            ch_names=self.available_channels,
+            awake_marker=str(self.target_config.get("awake_marker") or ""),
+            window_min=float(self.target_config.get("window_min", 10.0)),
+            marker_fs=float(self.fs),
+            snap_to_wake=bool(self.target_config.get("snap_to_wake", False)),
+            snap_wake_tol_sec=float(self.target_config.get("snap_wake_tol_sec", 60.0)),
+            awakenings=self.awakenings,
+            bad_channels=list(cfg.get("bad_channels", [])),
+            interp_channels=list(cfg.get("interp_channels", [])),
+            ref_channels=list(cfg.get("ref_channels", [])),
+            fallback_default_refs=False,
+            l_freq=cfg.get("l_freq", 0.3),
+            h_freq=cfg.get("h_freq", 45.0),
+            notch_freq=cfg.get("notch_freq", 50.0),
+            disabled_artifact_criteria=get_disabled_artifact_criteria(self.artifact_config),
+        )
+
+    def _apply_preprocessed_result_locked(
+        self,
+        prep_res: dict[str, Any],
+        *,
+        snap_win_min: float,
+        snap_cfg: dict[str, Any],
+        snap_rec_label: str,
+        cache_hit: bool,
+    ) -> None:
+        """Commit preprocessed segments, reset downstream caches, and evaluate initial epoch/spectral state (caller holds ``_lock``)."""
+        segments = list(prep_res["segments"])
+        self.preprocessed_segments = segments
+        self.all_awakenings_metric_cache.clear()
+        for ep_k, metrics_list in (prep_res.get("epoch_metrics_by_len") or {}).items():
+            if len(metrics_list) == len(segments):
+                r_k = round(float(ep_k), 3)
+                for aw_i, m_tup in enumerate(metrics_list):
+                    self.all_awakenings_metric_cache[(aw_i, r_k)] = m_tup
+        self.within_subject_cache = None
+        self.within_subject_cache_key = None
+        self.preprocessed_stale = False
+        self.filter_val_psd = prep_res.get("val_psd")
+        pend = self.pending_drilldown_state
+        self.pending_drilldown_state = None
+        target_seg = 0
+        if pend and pend.get("segment_idx") is not None and segments:
+            target_seg = max(0, min(int(pend["segment_idx"]), len(segments) - 1))
+        self.preprocess_meta = {
+            "n_segments": len(segments),
+            "window_min": snap_win_min,
+            "raw_sfreq": prep_res["raw_sfreq"],
+            "raw_offset_sec": round(float(prep_res["raw_offset_sec"]), 2),
+            "excluded_channels": list(prep_res.get("bads_dropped") or ()),
+            "interpolated_channels": list(prep_res.get("valid_interp_chs") or ()),
+            "interp_notices": list(prep_res.get("interp_notices") or ()),
+            "ref_channels": list(prep_res.get("ref_channels") or ()),
+            "l_freq": snap_cfg["l_freq"],
+            "h_freq": snap_cfg["h_freq"],
+            "notch_freq": snap_cfg["notch_freq"],
+            "cache_hit": bool(cache_hit),
+            "recording_label": snap_rec_label,
+        }
+        self.master_export_df = pd.DataFrame()
+        self.batch_sheets = {}
+        self._compute_epoch_bundle_locked(target_seg, self.epoch_len)
+        self._evaluate_artifacts_locked()
+        self._compute_spectral_locked()
+
     def start_preprocess_job(self, cfg: dict[str, Any]) -> str:
-        """Spawn background preprocessing worker with 1-entry RAM cache; chains epoch/artifact/spectral compute and returns ``job_id``."""
+        """Reuse strictly keyed LRU preprocessed segments or spawn background preprocessing worker; returns ``job_id``."""
         with self._lock:
             if self.current_session is None:
                 raise ValueError("No recording selected.")
@@ -1153,17 +1866,19 @@ class PreAwakeningManager:
             bad_channels = list(cfg.get("bad_channels", self.preprocess_config["bad_channels"]))
             raw_interp = list(cfg.get("interp_channels", self.preprocess_config.get("interp_channels", [])))
             interp_channels = [ch for ch in raw_interp if ch not in set(bad_channels)]
-            l_freq = cfg.get("l_freq", self.preprocess_config["l_freq"])
-            h_freq = cfg.get("h_freq", self.preprocess_config["h_freq"])
-            notch_freq = cfg.get("notch_freq", self.preprocess_config["notch_freq"])
+            l_freq, h_freq, notch_freq = normalize_filter_freqs(
+                cfg.get("l_freq", self.preprocess_config["l_freq"]),
+                cfg.get("h_freq", self.preprocess_config["h_freq"]),
+                cfg.get("notch_freq", self.preprocess_config["notch_freq"]),
+            )
 
             self.preprocess_config = {
                 "ref_channels": ref_channels,
                 "bad_channels": bad_channels,
                 "interp_channels": interp_channels,
-                "l_freq": float(l_freq) if l_freq is not None and float(l_freq) > 0 else 0.0,
-                "h_freq": float(h_freq) if h_freq is not None and float(h_freq) > 0 else 45.0,
-                "notch_freq": float(notch_freq) if notch_freq is not None and float(notch_freq) > 0 else 0.0,
+                "l_freq": l_freq,
+                "h_freq": h_freq,
+                "notch_freq": notch_freq,
             }
 
             snap_raw = Path(raw_path)
@@ -1175,6 +1890,27 @@ class PreAwakeningManager:
             snap_fs = float(self.fs)
             snap_win_min = float(self.target_config["window_min"])
             snap_cfg = dict(self.preprocess_config)
+            self._preprocess_job_seq += 1
+            my_seq = self._preprocess_job_seq
+
+            prep_key = self._build_current_prep_cache_key_locked(snap_cfg)
+            cached_prep = self._lookup_preprocessed_cache_locked(prep_key)
+            if cached_prep is not None and len(cached_prep.get("segments") or ()) == len(snap_awakenings):
+                self._apply_preprocessed_result_locked(
+                    cached_prep,
+                    snap_win_min=snap_win_min,
+                    snap_cfg=snap_cfg,
+                    snap_rec_label=snap_rec_label,
+                    cache_hit=True,
+                )
+                job_id = self._create_job("preprocess", "Signal Pre-Processing")
+                self._update_job(
+                    job_id,
+                    pct=100,
+                    status="done",
+                    subtitle="Loaded preprocessed segments from RAM cache.",
+                )
+                return job_id
 
         job_id = self._create_job("preprocess", "Signal Pre-Processing")
 
@@ -1212,40 +1948,19 @@ class PreAwakeningManager:
                     ram_cache_set=_ram_set,
                     progress_cb=lambda pct, msg: self._update_job(job_id, pct=pct, subtitle=msg),
                 )
-                segments = prep_res["segments"]
 
                 with self._lock:
-                    self.preprocessed_segments = segments
-                    self.all_awakenings_metric_cache.clear()
-                    self.within_subject_cache = None
-                    self.within_subject_cache_key = None
-                    self.preprocessed_stale = False
-                    self.filter_val_psd = prep_res["val_psd"]
-                    pend = self.pending_drilldown_state
-                    self.pending_drilldown_state = None
-                    target_seg = 0
-                    if pend and pend.get("segment_idx") is not None and segments:
-                        target_seg = max(0, min(int(pend["segment_idx"]), len(segments) - 1))
-                    self.preprocess_meta = {
-                        "n_segments": len(segments),
-                        "window_min": snap_win_min,
-                        "raw_sfreq": prep_res["raw_sfreq"],
-                        "raw_offset_sec": round(float(prep_res["raw_offset_sec"]), 2),
-                        "excluded_channels": prep_res["bads_dropped"],
-                        "interpolated_channels": prep_res["valid_interp_chs"],
-                        "interp_notices": prep_res["interp_notices"],
-                        "ref_channels": prep_res["ref_channels"],
-                        "l_freq": snap_cfg["l_freq"],
-                        "h_freq": snap_cfg["h_freq"],
-                        "notch_freq": snap_cfg["notch_freq"],
-                        "cache_hit": prep_res["cache_hit"],
-                        "recording_label": snap_rec_label,
-                    }
-                    self.master_export_df = pd.DataFrame()
-                    self.batch_sheets = {}
-                    self._compute_epoch_bundle_locked(target_seg, self.epoch_len)
-                    self._evaluate_artifacts_locked()
-                    self._compute_spectral_locked()
+                    if prep_key is not None:
+                        self.preprocess_cache.put(prep_key, prep_res)
+                    if self._preprocess_job_seq != my_seq:
+                        return
+                    self._apply_preprocessed_result_locked(
+                        prep_res,
+                        snap_win_min=snap_win_min,
+                        snap_cfg=snap_cfg,
+                        snap_rec_label=snap_rec_label,
+                        cache_hit=bool(prep_res.get("cache_hit")),
+                    )
 
                 self._update_job(job_id, pct=100, status="done", subtitle="Preprocessing complete.")
             except Exception as exc:
@@ -1303,15 +2018,29 @@ class PreAwakeningManager:
                 "tfr_config": dict(self.tfr_config),
             })
 
-    def evaluate_artifacts(self, flat_uv: float, ptp_uv: float, step_uv_ms: float, emg_uv: float) -> dict[str, Any]:
-        """Update thresholds (uV, uV/ms), recompute artifact/spectral payloads, and invalidate ``within_subject_cache``."""
+    def evaluate_artifacts(
+        self,
+        flat_uv: float,
+        ptp_uv: float,
+        step_uv_ms: float,
+        emg_uv: float,
+        flat_enabled: bool = True,
+        ptp_enabled: bool = True,
+        step_enabled: bool = True,
+        emg_enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Update thresholds (uV, uV/ms) and criterion toggles, recompute payloads, and invalidate ``within_subject_cache``."""
         with self._lock:
-            self.artifact_config = {
+            self.artifact_config = normalize_artifact_config({
                 "flat_uv": float(flat_uv),
                 "ptp_uv": float(ptp_uv),
                 "step_uv_ms": float(step_uv_ms),
                 "emg_uv": float(emg_uv),
-            }
+                "flat_enabled": bool(flat_enabled),
+                "ptp_enabled": bool(ptp_enabled),
+                "step_enabled": bool(step_enabled),
+                "emg_enabled": bool(emg_enabled),
+            })
             art = self._evaluate_artifacts_locked()
             spec = self._compute_spectral_locked()
             self.within_subject_cache = None
@@ -1683,6 +2412,10 @@ class PreAwakeningManager:
                 self.artifact_config["ptp_uv"],
                 self.artifact_config["step_uv_ms"],
                 self.artifact_config["emg_uv"],
+                bool(self.artifact_config.get("flat_enabled", True)),
+                bool(self.artifact_config.get("ptp_enabled", True)),
+                bool(self.artifact_config.get("step_enabled", True)),
+                bool(self.artifact_config.get("emg_enabled", True)),
                 tuple(self.selected_bands),
                 is_rel,
                 use_med,
@@ -1818,6 +2551,7 @@ class PreAwakeningManager:
             try:
                 sel_set = set(sel_groups)
                 collected: dict[str, list[pd.DataFrame]] = {g: [] for g in sel_groups}
+                single_audit = format_disabled_criteria_audit(snap_art)
                 total = max(1, len(snap_segments))
 
                 for aw_i, seg in enumerate(snap_segments):
@@ -1852,6 +2586,7 @@ class PreAwakeningManager:
                         physiology_config=snap_phys_cfg,
                         rec_label=snap_rec_label,
                         groups=sel_set,
+                        audit_str=single_audit,
                         wn_rem_density=wn_rem_density,
                         include_regional_bandpower=False,
                         include_study_qc_cols=False,
@@ -1866,9 +2601,15 @@ class PreAwakeningManager:
 
                 sheets_out: dict[str, pd.DataFrame] = {}
                 if "macro" in sel_set and not snap_stats.empty:
-                    sheets_out["macro"] = snap_stats
+                    macro_out = snap_stats.copy()
+                    if single_audit:
+                        macro_out["Overrides_Applied"] = single_audit
+                    sheets_out["macro"] = macro_out
                 if "stages" in sel_set and not snap_summary.empty:
-                    sheets_out["stages"] = snap_summary
+                    stages_out = snap_summary.copy()
+                    if single_audit:
+                        stages_out["Overrides_Applied"] = single_audit
+                    sheets_out["stages"] = stages_out
                 if "bandpower" in sel_set and collected.get("bandpower"):
                     all_bp_df = pd.concat(collected["bandpower"], ignore_index=True)
                     meta_cols = [
@@ -2094,10 +2835,73 @@ class PreAwakeningManager:
             "fs": float(self.fs),
         })
 
-    def _restore_global_snapshot_locked(self, snap: dict[str, Any] | None) -> None:
-        """Restore saved global study baseline onto manager state and recompute bands/hypnogram (caller holds ``_lock``)."""
+    def _snapshot_drilldown_settings_locked(self) -> dict[str, Any]:
+        """Snapshot normalized settings tracked for drill-down change detection (caller holds ``_lock``)."""
+        return {
+            "awake_marker": str(self.target_config.get("awake_marker") or ""),
+            "window_min": float(self.target_config.get("window_min", 10.0)),
+            "event_markers": list(self.target_config.get("event_markers") or []),
+            "snap_to_wake": bool(self.target_config.get("snap_to_wake", False)),
+            "snap_wake_tol_sec": float(self.target_config.get("snap_wake_tol_sec", 60.0)),
+            "fs": float(self.fs),
+            "ref_channels": list(self.preprocess_config.get("ref_channels") or []),
+            "bad_channels": list(self.preprocess_config.get("bad_channels") or []),
+            "interp_channels": list(self.preprocess_config.get("interp_channels") or []),
+            "l_freq": float(self.preprocess_config.get("l_freq", 0.0)),
+            "h_freq": float(self.preprocess_config.get("h_freq", 45.0)),
+            "notch_freq": float(self.preprocess_config.get("notch_freq", 0.0)),
+            "epoch_len": float(self.epoch_len),
+            "flat_uv": float(self.artifact_config.get("flat_uv", 0.5)),
+            "ptp_uv": float(self.artifact_config.get("ptp_uv", 400.0)),
+            "step_uv_ms": float(self.artifact_config.get("step_uv_ms", 50.0)),
+            "emg_uv": float(self.artifact_config.get("emg_uv", 100.0)),
+            "flat_enabled": bool(self.artifact_config.get("flat_enabled", True)),
+            "ptp_enabled": bool(self.artifact_config.get("ptp_enabled", True)),
+            "step_enabled": bool(self.artifact_config.get("step_enabled", True)),
+            "emg_enabled": bool(self.artifact_config.get("emg_enabled", True)),
+            "rem_eog_ch1": str(self.rem_config.get("eog_ch1", "AUTO")),
+            "rem_eog_ch2": str(self.rem_config.get("eog_ch2", "AUTO")),
+            "rem_min_amp_uv": float(self.rem_config.get("min_amp_uv", 50.0)),
+            "rem_dur_min": float(self.rem_config.get("dur_min", 0.3)),
+            "rem_dur_max": float(self.rem_config.get("dur_max", 1.2)),
+            "rem_only": bool(self.rem_config.get("rem_only", True)),
+            "phys_ecg_ch": str(self.physiology_config.get("ecg_ch", "AUTO")),
+            "phys_emg_ch": str(self.physiology_config.get("emg_ch", "AUTO")),
+            "phys_resp_ch": str(self.physiology_config.get("resp_ch", "AUTO")),
+        }
+
+    @staticmethod
+    def _drilldown_settings_equal(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+        """Compare two drill-down setting snapshots with ``1e-6`` tolerance on floats."""
+        if a is None or b is None or a.keys() != b.keys():
+            return False
+        for k, va in a.items():
+            vb = b[k]
+            if isinstance(va, bool) or isinstance(vb, bool):
+                if bool(va) != bool(vb):
+                    return False
+            elif isinstance(va, (int, float)) and isinstance(vb, (int, float)):
+                if abs(float(va) - float(vb)) > 1e-6:
+                    return False
+            elif va != vb:
+                return False
+        return True
+
+    def _restore_global_snapshot_locked(self, snap: dict[str, Any] | None) -> bool:
+        """Restore saved global study baseline onto manager state; return whether staging/preprocess changed."""
         if not snap:
-            return
+            return False
+        snap_tgt = snap["target_config"]
+        staging_changed = (
+            self.target_config.get("awake_marker") != snap_tgt.get("awake_marker")
+            or abs(float(self.target_config.get("window_min", 10.0)) - float(snap_tgt.get("window_min", 10.0))) > 1e-6
+            or list(self.target_config.get("event_markers") or []) != list(snap_tgt.get("event_markers") or [])
+            or bool(self.target_config.get("snap_to_wake", False)) != bool(snap_tgt.get("snap_to_wake", False))
+            or abs(float(self.target_config.get("snap_wake_tol_sec", 60.0)) - float(snap_tgt.get("snap_wake_tol_sec", 60.0))) > 1e-6
+            or abs(float(self.fs) - float(snap["fs"])) > 1e-6
+        )
+        prep_changed = self.preprocess_config != snap["preprocess_config"]
+
         self.target_config = copy.deepcopy(snap["target_config"])
         self.preprocess_config = copy.deepcopy(snap["preprocess_config"])
         self.artifact_config = copy.deepcopy(snap["artifact_config"])
@@ -2117,8 +2921,9 @@ class PreAwakeningManager:
         self.fs = float(snap["fs"])
         h_val = float(self.preprocess_config.get("h_freq") or 45.0)
         self.selected_bands = resolve_selected_bands(self.spectral_config["band_preset"], h_val)
-        if self.current_session is not None:
+        if self.current_session is not None and staging_changed:
             self._recompute_stages_and_hypno_locked()
+        return staging_changed or prep_changed
 
     @staticmethod
     def _build_override_audit_str(global_cfg: dict[str, Any], rec_ov: dict[str, Any] | None) -> str:
@@ -2138,6 +2943,7 @@ class PreAwakeningManager:
             snap_qc = dict(self.study_qc_config)
             snap_selected = list(self.study_selected_keys)
             snap_drill = self.drilldown_recording_key
+            snap_active_scan_id = self._get_running_scan_job_id_locked()
 
         entries = build_study_catalog_entries(
             snap_catalog,
@@ -2172,6 +2978,8 @@ class PreAwakeningManager:
             "qc_config": snap_qc,
             "has_results": bool(snap_results),
             "drilldown_recording_key": snap_drill,
+            "scan_in_progress": bool(snap_active_scan_id),
+            "active_scan_job_id": snap_active_scan_id,
         })
 
     def _process_single_study_recording(
@@ -2220,6 +3028,9 @@ class PreAwakeningManager:
             snap_catalog = {k: self.recording_catalog[k] for k in valid_keys}
 
             self.study_selected_keys = list(valid_keys)
+            for k in valid_keys:
+                self._study_reprocess_seq[k] = self._study_reprocess_seq.get(k, 0) + 1
+                self._active_reprocess_jobs.pop(k, None)
             self.study_results = {}
             for k in valid_keys:
                 lbl = str(snap_catalog[k].get("label") or k)
@@ -2237,6 +3048,8 @@ class PreAwakeningManager:
                     "se_pct": None,
                     "overall_clean_pct": None,
                     "n_awakenings": 0,
+                    "completed_awakenings": 0,
+                    "processing_stage": "",
                     "n_flagged": 0,
                     "awakenings_qc": [],
                     "has_overrides": bool(audit),
@@ -2246,6 +3059,8 @@ class PreAwakeningManager:
             self.study_cancel_event.clear()
 
         job_id = self._create_job("study_batch", "Multi-Subject Batch Study")
+        with self._lock:
+            self._active_study_job_id = job_id
 
         def _worker() -> None:
             try:
@@ -2256,33 +3071,95 @@ class PreAwakeningManager:
                             job_id,
                             pct=int(round(100.0 * idx / max(1, total))),
                             status="cancelled",
-                            subtitle=f"Cancelled after {idx} of {total} recording(s).",
+                            subtitle=f"Stopped cleanly after {idx} of {total} recording(s).",
                             completed_count=idx,
                         )
                         return
 
                     sess = snap_catalog[rk]
                     lbl = str(sess.get("label") or rk)
+                    with self._lock:
+                        cur_row = self.study_results.get(rk)
+                        if cur_row is not None:
+                            cur_row["status"] = "processing"
+                            cur_row["processing_stage"] = "loading"
+                    stop_pending = self.study_cancel_event.is_set()
                     self._update_job(
                         job_id,
                         pct=int(round(100.0 * idx / max(1, total))),
-                        subtitle=f"Processing {idx + 1} of {total}: {lbl}...",
+                        subtitle=(
+                            f"Waiting for last participant QC... ({lbl})"
+                            if stop_pending
+                            else f"Processing {idx + 1} of {total}: {lbl}..."
+                        ),
                         completed_count=idx,
+                        bump_matrix_rev=True,
                     )
+
+                    def _on_rec_progress(prog: dict[str, Any]) -> None:
+                        stage = str(prog.get("stage") or "")
+                        n_aw = int(prog.get("n_awakenings") or 0)
+                        comp_aw = int(prog.get("completed_awakenings") or 0)
+                        with self._lock:
+                            row = self.study_results.get(rk)
+                            if row is not None and row.get("status") == "processing":
+                                row["tst_min"] = prog.get("tst_min")
+                                row["se_pct"] = prog.get("se_pct")
+                                row["overall_clean_pct"] = prog.get("overall_clean_pct")
+                                row["n_awakenings"] = n_aw
+                                row["completed_awakenings"] = comp_aw
+                                row["n_flagged"] = int(prog.get("n_flagged") or 0)
+                                row["awakenings_qc"] = list(prog.get("awakenings_qc") or [])
+                                row["processing_stage"] = stage
+                        stopping_now = self.study_cancel_event.is_set()
+                        if stage == "preprocessing":
+                            rec_frac = 0.05
+                            sub = (
+                                f"Waiting for last participant QC... ({lbl} · Preprocessing {n_aw} awakenings)"
+                                if stopping_now
+                                else f"Processing {idx + 1} of {total}: {lbl} (Preprocessing {n_aw} awakenings)..."
+                            )
+                        else:
+                            rec_frac = min(0.95, 0.05 + 0.90 * comp_aw / max(1, n_aw))
+                            sub = (
+                                f"Waiting for last participant QC... ({lbl} · Awakening {comp_aw}/{n_aw})"
+                                if stopping_now
+                                else f"Processing {idx + 1} of {total}: {lbl} (Awakening {comp_aw}/{n_aw})..."
+                            )
+                        pct_val = int(round(100.0 * (idx + rec_frac) / max(1, total)))
+                        self._update_job(
+                            job_id,
+                            pct=pct_val,
+                            subtitle=sub,
+                            completed_count=idx,
+                            bump_matrix_rev=True,
+                        )
+
                     res_rec = process_single_study_recording(
                         rec_key=rk,
                         sess=sess,
                         global_cfg=snap_global,
                         rec_override=snap_overrides.get(rk),
                         qc_cfg=snap_qc,
+                        prep_cache_get=self._study_prep_cache_get,
+                        prep_cache_put=self._study_prep_cache_put,
+                        staging_cache_get=self._study_staging_cache_get,
+                        staging_cache_put=self._study_staging_cache_put,
+                        on_progress=_on_rec_progress,
                     )
                     with self._lock:
                         self.study_results[rk] = res_rec
+                    stopping_after = self.study_cancel_event.is_set()
                     self._update_job(
                         job_id,
                         pct=int(round(100.0 * (idx + 1) / max(1, total))),
-                        subtitle=f"Completed {idx + 1} of {total}: {lbl}",
+                        subtitle=(
+                            f"Stopping after completing {lbl}..."
+                            if stopping_after
+                            else f"Completed {idx + 1} of {total}: {lbl}"
+                        ),
                         completed_count=idx + 1,
+                        bump_matrix_rev=True,
                     )
 
                 self._update_job(
@@ -2293,29 +3170,85 @@ class PreAwakeningManager:
                     completed_count=total,
                 )
             except Exception as exc:
-                self._update_job(job_id, status="error", error=str(exc), subtitle=f"Batch failed: {exc}")
+                with self._lock:
+                    for r in self.study_results.values():
+                        if r.get("status") == "processing":
+                            r["status"] = "error"
+                            r["error_msg"] = str(exc)
+                            r["processing_stage"] = ""
+                self._update_job(
+                    job_id,
+                    status="error",
+                    error=str(exc),
+                    subtitle=f"Batch failed: {exc}",
+                    bump_matrix_rev=True,
+                )
+            finally:
+                with self._lock:
+                    if self._active_study_job_id == job_id:
+                        self._active_study_job_id = None
 
         threading.Thread(target=_worker, daemon=True).start()
         return job_id
 
     def cancel_study_batch_job(self) -> dict[str, Any]:
-        """Set cooperative cancellation flag for the running Batch Study worker."""
+        """Set cooperative stop flag and update active Batch Study job status to waiting."""
         self.study_cancel_event.set()
-        return {"cancelling": True}
+        with self._lock:
+            active_id = self._active_study_job_id
+        if active_id:
+            self._update_job(active_id, subtitle="Waiting for last participant QC...")
+        return {"cancelling": True, "stopping": True}
 
-    def get_study_result(self) -> dict[str, Any]:
-        """Serialize Batch Study overview and 200-row sheet previews under ``_lock``."""
+    def _get_active_reprocess_jobs_locked(self) -> list[dict[str, str]]:
+        """Return running background participant reprocess jobs and prune completed ones (caller holds ``_lock``)."""
+        active: list[dict[str, str]] = []
+        stale_keys: list[str] = []
+        with self._jobs_lock:
+            for rk, jid in self._active_reprocess_jobs.items():
+                if (self.jobs.get(jid) or {}).get("status") == "running":
+                    active.append({"recording_key": rk, "job_id": jid})
+                else:
+                    stale_keys.append(rk)
+        for rk in stale_keys:
+            self._active_reprocess_jobs.pop(rk, None)
+        return active
+
+    def _has_active_study_processing_locked(self) -> bool:
+        """Return True if any Batch Study participant or background recalculation is running (caller holds ``_lock``)."""
+        keys = list(self.study_selected_keys or self.study_results.keys())
+        for rk in keys:
+            if (self.study_results.get(rk) or {}).get("status") == "processing":
+                return True
+        with self._jobs_lock:
+            return any(
+                j.get("status") == "running" and j.get("kind") in ("study_batch", "study_reprocess")
+                for j in self.jobs.values()
+            )
+
+    def get_study_result(self, include_sheets: bool = True) -> dict[str, Any]:
+        """Serialize Batch Study overview and optional 200-row sheet previews under ``_lock``."""
         with self._lock:
             keys = list(self.study_selected_keys or self.study_results.keys())
-            return build_study_result_payload(
+            payload = build_study_result_payload(
                 keys=keys,
                 study_results=self.study_results,
                 study_qc_config=self.study_qc_config,
                 drilldown_recording_key=self.drilldown_recording_key,
                 data_dir=self.data_dir,
+                include_sheets=include_sheets,
             )
+            payload["active_reprocess_jobs"] = self._get_active_reprocess_jobs_locked()
+            payload["has_processing"] = self._has_active_study_processing_locked()
+            return payload
 
-    def enter_study_drilldown(self, recording_key: str, segment_idx: int | None = None) -> dict[str, Any]:
+    def enter_study_drilldown(
+        self,
+        recording_key: str,
+        segment_idx: int | None = None,
+        *,
+        _preserve_baseline: bool = False,
+    ) -> dict[str, Any]:
         """Load ``recording_key`` with stored overrides onto global baseline and auto-start preprocessing."""
         with self._lock:
             if recording_key not in self.recording_catalog:
@@ -2324,7 +3257,7 @@ class PreAwakeningManager:
                 self.study_global_snapshot = self._snapshot_current_global_locked()
 
             self.drilldown_recording_key = recording_key
-            self._load_recording_metadata_locked(recording_key)
+            self._load_recording_metadata_locked(recording_key, skip_recompute=True)
 
             g_cfg = self.study_global_snapshot
             rec_ov = copy.deepcopy(self.study_overrides.get(recording_key, {}))
@@ -2332,39 +3265,23 @@ class PreAwakeningManager:
             g_tgt = copy.deepcopy(g_cfg["target_config"])
             for k in ("awake_marker", "window_min", "event_markers", "snap_to_wake", "snap_wake_tol_sec"):
                 if k in rec_ov:
-                    g_tgt[k] = copy.deepcopy(rec_ov[k])
-            self.target_config.update(g_tgt)
-            if "fs" in rec_ov:
-                self.fs = float(rec_ov["fs"])
+                    self.target_config[k] = copy.deepcopy(rec_ov[k])
+                elif k in g_tgt:
+                    self.target_config[k] = copy.deepcopy(g_tgt[k])
+            self.target_config["hypno_markers"] = []
+            self.fs = resolve_effective_marker_fs(self.detected_session_fs, rec_ov, g_cfg)
 
             g_prep = copy.deepcopy(g_cfg["preprocess_config"])
-            avail = set(self.available_channels)
-            bad_chs = [c for c in rec_ov.get("bad_channels", g_prep.get("bad_channels", [])) if c in avail]
-            interp_chs = [
-                c for c in rec_ov.get("interp_channels", g_prep.get("interp_channels", []))
-                if c in avail and c not in set(bad_chs)
-            ]
-            raw_refs = list(rec_ov.get("ref_channels", g_prep.get("ref_channels", [])))
-            ref_chs = [c for c in raw_refs if c in avail and c not in set(interp_chs) and c not in set(bad_chs)]
-            if raw_refs and not ref_chs:
-                ref_chs = [
-                    c for c in DEFAULT_REF_CANDIDATES
-                    if c in avail and c not in set(interp_chs) and c not in set(bad_chs)
-                ][:2]
+            self.preprocess_config = resolve_study_preprocess_config(
+                self.available_channels, g_prep, rec_ov
+            )
 
-            self.preprocess_config = {
-                "ref_channels": ref_chs,
-                "bad_channels": bad_chs,
-                "interp_channels": interp_chs,
-                "l_freq": float(rec_ov.get("l_freq", g_prep.get("l_freq", 0.3))),
-                "h_freq": float(rec_ov.get("h_freq", g_prep.get("h_freq", 45.0))),
-                "notch_freq": float(rec_ov.get("notch_freq", g_prep.get("notch_freq", 50.0))),
-            }
-
-            g_art = copy.deepcopy(g_cfg["artifact_config"])
-            for k in ("flat_uv", "ptp_uv", "step_uv_ms", "emg_uv"):
-                if k in rec_ov:
-                    g_art[k] = float(rec_ov[k])
+            g_art = normalize_artifact_config(g_cfg.get("artifact_config"))
+            for _, en_k, val_k, _, _, _ in ARTIFACT_CRITERIA_SPECS:
+                if val_k in rec_ov:
+                    g_art[val_k] = float(rec_ov[val_k])
+                if en_k in rec_ov:
+                    g_art[en_k] = bool(rec_ov[en_k])
             self.artifact_config = g_art
             self.epoch_len = float(rec_ov.get("epoch_len", g_cfg.get("epoch_len", 4.0)))
             self.spectral_config = copy.deepcopy(g_cfg["spectral_config"])
@@ -2394,34 +3311,61 @@ class PreAwakeningManager:
             }
 
             self._recompute_stages_and_hypno_locked()
+            if not _preserve_baseline:
+                self.drilldown_entry_settings = self._snapshot_drilldown_settings_locked()
+                self.drilldown_entry_overrides = copy.deepcopy(rec_ov)
             ov_payload = self._serialize_session_overview_locked()
             raw_path = self.current_session.get("raw_path") or self.current_session.get("vhdr_path")
             can_prep = bool(raw_path is not None and Path(raw_path).is_file() and not self.awakenings.empty)
             audit = build_override_audit_str(g_cfg, rec_ov)
 
+            self._preprocess_job_seq += 1
             job_id = None
+            prep_result_payload: dict[str, Any] | None = None
             if can_prep:
                 self.pending_drilldown_state = {"segment_idx": segment_idx}
-                job_id = self.start_preprocess_job(self.preprocess_config)
+                prep_key = self._build_current_prep_cache_key_locked(self.preprocess_config)
+                cached_prep = self._lookup_preprocessed_cache_locked(prep_key)
+                if cached_prep is not None and len(cached_prep.get("segments") or ()) == len(self.awakenings):
+                    self._apply_preprocessed_result_locked(
+                        cached_prep,
+                        snap_win_min=float(self.target_config["window_min"]),
+                        snap_cfg=dict(self.preprocess_config),
+                        snap_rec_label=self.current_session["label"],
+                        cache_hit=True,
+                    )
+                    prep_result_payload = self.get_preprocess_result()
+                else:
+                    job_id = self.start_preprocess_job(self.preprocess_config)
             else:
                 self.pending_drilldown_state = None
 
             return sanitize_json_value({
                 "overview": ov_payload,
                 "job_id": job_id,
+                "preprocess_result": prep_result_payload,
                 "recording_key": recording_key,
                 "recording_label": self.current_session["label"] if self.current_session else recording_key,
                 "target_segment_idx": segment_idx,
                 "has_overrides": bool(audit),
                 "overrides_applied": audit,
+                "drilldown_baseline": copy.deepcopy(self.drilldown_entry_settings),
             })
 
-    def commit_study_drilldown(self, ui_state: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Save sparse diffs vs ``study_global_snapshot``, recompute the recording, and restore global defaults."""
+    def commit_study_drilldown(
+        self,
+        ui_state: dict[str, Any] | None = None,
+        *,
+        fast_exit: bool = False,
+        background: bool = False,
+    ) -> dict[str, Any]:
+        """Save sparse diffs vs ``study_global_snapshot``, recompute (inline or background), and restore global defaults."""
         with self._lock:
             rec_key = self.drilldown_recording_key
             if not rec_key or rec_key not in self.recording_catalog:
                 self.drilldown_recording_key = None
+                self.drilldown_entry_settings = None
+                self.drilldown_entry_overrides = None
                 return self.get_study_result()
 
             if ui_state:
@@ -2452,9 +3396,12 @@ class PreAwakeningManager:
                 if new_prep != self.preprocess_config:
                     self.preprocess_config = new_prep
                     self.preprocessed_stale = True
-                for k in ("flat_uv", "ptp_uv", "step_uv_ms", "emg_uv"):
-                    if k in ui_state and ui_state[k] is not None:
-                        self.artifact_config[k] = float(ui_state[k])
+                for _, en_k, val_k, _, _, _ in ARTIFACT_CRITERIA_SPECS:
+                    if val_k in ui_state and ui_state[val_k] is not None:
+                        self.artifact_config[val_k] = float(ui_state[val_k])
+                    if en_k in ui_state and ui_state[en_k] is not None:
+                        self.artifact_config[en_k] = bool(ui_state[en_k])
+                self.artifact_config = normalize_artifact_config(self.artifact_config)
                 if "epoch_len" in ui_state and ui_state["epoch_len"] is not None:
                     self.epoch_len = max(1.0, float(ui_state["epoch_len"]))
                 for ui_k, cfg_k in (("rem_eog_ch1", "eog_ch1"), ("rem_eog_ch2", "eog_ch2")):
@@ -2482,6 +3429,39 @@ class PreAwakeningManager:
             g_cfg = copy.deepcopy(self.study_global_snapshot)
             sess = self.recording_catalog[rec_key]
 
+            current_settings = self._snapshot_drilldown_settings_locked()
+            existing_res = self.study_results.get(rec_key)
+            unchanged = (
+                self.drilldown_entry_settings is not None
+                and self._drilldown_settings_equal(current_settings, self.drilldown_entry_settings)
+                and existing_res is not None
+                and existing_res.get("status") in ("ok", "flagged", "error")
+            )
+            if unchanged:
+                if self.drilldown_entry_overrides:
+                    self.study_overrides[rec_key] = copy.deepcopy(self.drilldown_entry_overrides)
+                else:
+                    self.study_overrides.pop(rec_key, None)
+                if rec_key not in self.study_selected_keys:
+                    self.study_selected_keys.append(rec_key)
+                self._preprocess_job_seq += 1
+                changed_on_restore = self._restore_global_snapshot_locked(self.study_global_snapshot)
+                if changed_on_restore:
+                    self.preprocessed_stale = True
+                self.drilldown_recording_key = None
+                self.pending_drilldown_state = None
+                self.drilldown_entry_settings = None
+                self.drilldown_entry_overrides = None
+                if fast_exit:
+                    return {
+                        "status": "unchanged",
+                        "unchanged": True,
+                        "drilldown_recording_key": None,
+                    }
+                res = self.get_study_result(include_sheets=not background)
+                res["unchanged"] = True
+                return res
+
             rec_ov: dict[str, Any] = {}
             g_tgt = g_cfg["target_config"]
             for k in ("awake_marker", "window_min", "event_markers", "snap_to_wake"):
@@ -2496,42 +3476,24 @@ class PreAwakeningManager:
                 rec_ov["fs"] = float(self.fs)
 
             g_prep = g_cfg["preprocess_config"]
-            avail = set(self.available_channels)
-            expected_bads = [c for c in g_prep.get("bad_channels", []) if c in avail]
-            if list(self.preprocess_config.get("bad_channels", [])) != expected_bads:
+            expected_prep = resolve_study_preprocess_config(self.available_channels, g_prep, None)
+            if list(self.preprocess_config.get("bad_channels", [])) != expected_prep["bad_channels"]:
                 rec_ov["bad_channels"] = list(self.preprocess_config.get("bad_channels", []))
-            expected_interps = [
-                c for c in g_prep.get("interp_channels", [])
-                if c in avail and c not in set(expected_bads)
-            ]
-            if list(self.preprocess_config.get("interp_channels", [])) != expected_interps:
+            if list(self.preprocess_config.get("interp_channels", [])) != expected_prep["interp_channels"]:
                 rec_ov["interp_channels"] = list(self.preprocess_config.get("interp_channels", []))
-            if list(self.preprocess_config.get("ref_channels", [])) != list(g_prep.get("ref_channels", [])):
-                # Compare against montage-filtered expected_refs so channels auto-dropped on load
-                # for missing leads do not get recorded as spurious user overrides.
-                expected_refs = [
-                    c for c in g_prep.get("ref_channels", [])
-                    if c in avail
-                    and c not in set(self.preprocess_config.get("interp_channels", []))
-                    and c not in set(self.preprocess_config.get("bad_channels", []))
-                ]
-                if not expected_refs and g_prep.get("ref_channels"):
-                    expected_refs = [
-                        c for c in DEFAULT_REF_CANDIDATES
-                        if c in avail
-                        and c not in set(self.preprocess_config.get("interp_channels", []))
-                        and c not in set(self.preprocess_config.get("bad_channels", []))
-                    ][:2]
-                if list(self.preprocess_config.get("ref_channels", [])) != expected_refs:
-                    rec_ov["ref_channels"] = list(self.preprocess_config.get("ref_channels", []))
+            if list(self.preprocess_config.get("ref_channels", [])) != expected_prep["ref_channels"]:
+                rec_ov["ref_channels"] = list(self.preprocess_config.get("ref_channels", []))
             for k in ("l_freq", "h_freq", "notch_freq"):
-                if abs(float(self.preprocess_config.get(k, 0.0)) - float(g_prep.get(k, 0.0))) > 1e-6:
+                if abs(float(self.preprocess_config.get(k, 0.0)) - float(expected_prep.get(k, 0.0))) > 1e-6:
                     rec_ov[k] = float(self.preprocess_config.get(k, 0.0))
 
-            g_art = g_cfg["artifact_config"]
-            for k in ("flat_uv", "ptp_uv", "step_uv_ms", "emg_uv"):
-                if abs(float(self.artifact_config.get(k, 0.0)) - float(g_art.get(k, 0.0))) > 1e-6:
-                    rec_ov[k] = float(self.artifact_config.get(k, 0.0))
+            g_art = normalize_artifact_config(g_cfg.get("artifact_config"))
+            cur_art = normalize_artifact_config(self.artifact_config)
+            for _, en_k, val_k, _, _, _ in ARTIFACT_CRITERIA_SPECS:
+                if abs(cur_art[val_k] - g_art[val_k]) > 1e-6:
+                    rec_ov[val_k] = cur_art[val_k]
+                if bool(cur_art[en_k]) != bool(g_art[en_k]):
+                    rec_ov[en_k] = bool(cur_art[en_k])
             if abs(float(self.epoch_len) - float(g_cfg.get("epoch_len", 4.0))) > 1e-6:
                 rec_ov["epoch_len"] = float(self.epoch_len)
 
@@ -2567,7 +3529,145 @@ class PreAwakeningManager:
                 if (self.current_recording_id == rec_key and self.preprocessed_segments and not self.preprocessed_stale)
                 else None
             )
+            preloaded_prep_res: dict[str, Any] | None = None
+            if preloaded is not None and self.preprocess_meta is not None:
+                preloaded_prep_res = {
+                    "segments": list(preloaded),
+                    "raw_sfreq": self.preprocess_meta.get("raw_sfreq"),
+                    "raw_offset_sec": self.preprocess_meta.get("raw_offset_sec", 0.0),
+                    "bads_dropped": list(self.preprocess_meta.get("excluded_channels") or ()),
+                    "valid_interp_chs": list(self.preprocess_meta.get("interpolated_channels") or ()),
+                    "interp_notices": list(self.preprocess_meta.get("interp_notices") or ()),
+                    "ref_channels": list(self.preprocess_meta.get("ref_channels") or ()),
+                    "val_psd": self.filter_val_psd,
+                }
             snap_qc = dict(self.study_qc_config)
+
+            if background:
+                if rec_key not in self.study_selected_keys:
+                    self.study_selected_keys.append(rec_key)
+                gen = self._study_reprocess_seq.get(rec_key, 0) + 1
+                self._study_reprocess_seq[rec_key] = gen
+
+                lbl = str(sess.get("label") or rec_key)
+                pt, nt = parse_participant_and_night(rec_key, lbl)
+                audit_now = build_override_audit_str(g_cfg, rec_ov)
+                prev_row = existing_res or {}
+                self.study_results[rec_key] = {
+                    "recording_key": rec_key,
+                    "label": lbl,
+                    "participant": pt,
+                    "night": nt,
+                    "status": "processing",
+                    "error_msg": "",
+                    "tst_min": prev_row.get("tst_min"),
+                    "se_pct": prev_row.get("se_pct"),
+                    "overall_clean_pct": None,
+                    "n_awakenings": int(prev_row.get("n_awakenings") or (len(preloaded) if preloaded else 0)),
+                    "completed_awakenings": 0,
+                    "processing_stage": "recalculating",
+                    "n_flagged": 0,
+                    "awakenings_qc": [],
+                    "has_overrides": bool(audit_now),
+                    "overrides_applied": audit_now,
+                    "dfs": {},
+                }
+
+                self._preprocess_job_seq += 1
+                self._restore_global_snapshot_locked(self.study_global_snapshot)
+                self.preprocessed_stale = True
+                self.drilldown_recording_key = None
+                self.pending_drilldown_state = None
+                self.drilldown_entry_settings = None
+                self.drilldown_entry_overrides = None
+
+                job_id = self._create_job("study_reprocess", f"Recalculating {lbl}")
+                self._active_reprocess_jobs[rec_key] = job_id
+
+                def _reprocess_worker() -> None:
+                    try:
+                        def _on_rec_progress(prog: dict[str, Any]) -> None:
+                            stage = str(prog.get("stage") or "")
+                            n_aw = int(prog.get("n_awakenings") or 0)
+                            comp_aw = int(prog.get("completed_awakenings") or 0)
+                            with self._lock:
+                                if self._study_reprocess_seq.get(rec_key) != gen:
+                                    return
+                                row = self.study_results.get(rec_key)
+                                if row is not None and row.get("status") == "processing":
+                                    row["tst_min"] = prog.get("tst_min")
+                                    row["se_pct"] = prog.get("se_pct")
+                                    row["overall_clean_pct"] = prog.get("overall_clean_pct")
+                                    row["n_awakenings"] = n_aw
+                                    row["completed_awakenings"] = comp_aw
+                                    row["n_flagged"] = int(prog.get("n_flagged") or 0)
+                                    row["awakenings_qc"] = list(prog.get("awakenings_qc") or [])
+                                    row["processing_stage"] = stage
+                            if stage == "preprocessing":
+                                pct_val = 10
+                                sub = f"Recalculating {lbl} (Preprocessing {n_aw} awakenings)..."
+                            else:
+                                pct_val = int(round(10.0 + 88.0 * comp_aw / max(1, n_aw)))
+                                sub = f"Recalculating {lbl} (Awakening {comp_aw}/{n_aw})..."
+                            self._update_job(
+                                job_id,
+                                pct=pct_val,
+                                subtitle=sub,
+                                completed_count=comp_aw,
+                                bump_matrix_rev=True,
+                            )
+
+                        res_rec_bg = process_single_study_recording(
+                            rec_key=rec_key,
+                            sess=sess,
+                            global_cfg=g_cfg,
+                            rec_override=rec_ov,
+                            qc_cfg=snap_qc,
+                            preloaded_segments=preloaded,
+                            preloaded_prep_res=preloaded_prep_res,
+                            prep_cache_get=self._study_prep_cache_get,
+                            prep_cache_put=self._study_prep_cache_put,
+                            staging_cache_get=self._study_staging_cache_get,
+                            staging_cache_put=self._study_staging_cache_put,
+                            on_progress=_on_rec_progress,
+                        )
+                        with self._lock:
+                            if self._study_reprocess_seq.get(rec_key) == gen:
+                                self.study_results[rec_key] = res_rec_bg
+                            if self._active_reprocess_jobs.get(rec_key) == job_id:
+                                self._active_reprocess_jobs.pop(rec_key, None)
+                        self._update_job(
+                            job_id,
+                            pct=100,
+                            status="done",
+                            subtitle=f"Updated {lbl}",
+                            bump_matrix_rev=True,
+                        )
+                    except Exception as exc:
+                        with self._lock:
+                            if self._study_reprocess_seq.get(rec_key) == gen:
+                                row = self.study_results.get(rec_key)
+                                if row is not None and row.get("status") == "processing":
+                                    row["status"] = "error"
+                                    row["error_msg"] = str(exc)
+                                    row["processing_stage"] = ""
+                            if self._active_reprocess_jobs.get(rec_key) == job_id:
+                                self._active_reprocess_jobs.pop(rec_key, None)
+                        self._update_job(
+                            job_id,
+                            status="error",
+                            error=str(exc),
+                            subtitle=f"Recalculation failed: {exc}",
+                            bump_matrix_rev=True,
+                        )
+
+                threading.Thread(target=_reprocess_worker, daemon=True).start()
+                res = self.get_study_result(include_sheets=False)
+                res["unchanged"] = False
+                res["background"] = True
+                res["reprocess_job_id"] = job_id
+                res["reprocessing_recording_key"] = rec_key
+                return res
 
         res_rec = process_single_study_recording(
             rec_key=rec_key,
@@ -2576,6 +3676,11 @@ class PreAwakeningManager:
             rec_override=rec_ov,
             qc_cfg=snap_qc,
             preloaded_segments=preloaded,
+            preloaded_prep_res=preloaded_prep_res,
+            prep_cache_get=self._study_prep_cache_get,
+            prep_cache_put=self._study_prep_cache_put,
+            staging_cache_get=self._study_staging_cache_get,
+            staging_cache_put=self._study_staging_cache_put,
         )
 
         with self._lock:
@@ -2589,7 +3694,12 @@ class PreAwakeningManager:
             self.preprocessed_stale = True
             self.drilldown_recording_key = None
             self.pending_drilldown_state = None
-            return self.get_study_result()
+            self.drilldown_entry_settings = None
+            self.drilldown_entry_overrides = None
+            res = self.get_study_result()
+            res["unchanged"] = False
+            res["background"] = False
+            return res
 
     def reset_study_drilldown(self, recording_key: str | None = None) -> dict[str, Any]:
         """Clear overrides for ``recording_key`` (or active drill-down) and re-enter at ``active_segment_idx``."""
@@ -2598,7 +3708,7 @@ class PreAwakeningManager:
             if not rk or rk not in self.recording_catalog:
                 raise ValueError("No active drill-down recording to reset.")
             self.study_overrides.pop(rk, None)
-        return self.enter_study_drilldown(rk, segment_idx=self.active_segment_idx)
+        return self.enter_study_drilldown(rk, segment_idx=self.active_segment_idx, _preserve_baseline=True)
 
     def export_study_master(
         self,
@@ -2612,6 +3722,8 @@ class PreAwakeningManager:
         with self._lock:
             if not self.study_results:
                 raise ValueError("Run Batch Study Analysis before exporting.")
+            if self._has_active_study_processing_locked():
+                raise ValueError("A participant recalculation is still in progress. Please wait a moment for it to finish before exporting.")
             keys = list(self.study_selected_keys or self.study_results.keys())
             sel_sheets = list(self.STUDY_SHEET_LABELS.keys())
             if sheets:
@@ -2676,7 +3788,7 @@ class PreAwakeningManager:
         items: list[dict[str, Any]] = []
         for rk in keys:
             r = self.study_results.get(rk)
-            if not r or r.get("status") in ("pending", "error"):
+            if not r or r.get("status") in ("pending", "processing", "error"):
                 continue
             for entry in r.get("group_cache") or []:
                 items.append(entry)

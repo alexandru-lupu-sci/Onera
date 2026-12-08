@@ -1297,8 +1297,10 @@
       var yCursor = padTop + headH;
       for (var i = 0; i < nRows; i++) {
         var it = items[i];
+        var rowInfo = (breakdown && breakdown[it.label]) || {};
+        var isRowDisabled = rowInfo.enabled === false;
         var col = BAR_COLORS[i % BAR_COLORS.length];
-        var frac = totalCount > 0 ? Math.max(0, Math.min(1, it.value / totalCount)) : 0;
+        var frac = (!isRowDisabled && totalCount > 0) ? Math.max(0, Math.min(1, it.value / totalCount)) : 0;
         var isHover = (hoverBar === i);
         var ry = yCursor;
         yCursor += rowH + gap;
@@ -1316,29 +1318,32 @@
           ctx.fillRect(padX, ry, fillW, rowH);
         }
 
-        if (it.value > 0) {
+        if (!isRowDisabled && it.value > 0) {
           ctx.fillStyle = col.solid;
           ctx.fillRect(padX, ry, 3.5, rowH);
         }
         ctx.restore();
 
+        ctx.save();
+        if (isRowDisabled) ctx.setLineDash([4, 3]);
         roundRectPath(ctx, snapHalf(padX), snapHalf(ry), boxW, rowH, 7);
         ctx.lineWidth = isHover ? 1.8 : 1;
-        ctx.strokeStyle = isHover ? col.solid : (it.value > 0 ? col.border : th.grid);
+        ctx.strokeStyle = isRowDisabled ? th.grid : (isHover ? col.solid : (it.value > 0 ? col.border : th.grid));
         ctx.stroke();
+        ctx.restore();
 
         var shortLbl = SHORT_LABELS[it.label] || it.label;
         var pctStr = totalCount > 0 ? (100.0 * it.value / totalCount).toFixed(1) + "%" : "0.0%";
-        ctx.fillStyle = (it.value > 0 || isHover) ? th.fg : th.muted;
-        ctx.font = (it.value > 0 || isHover) ? "700 12px sans-serif" : "600 11.5px sans-serif";
+        ctx.fillStyle = isRowDisabled ? th.muted : ((it.value > 0 || isHover) ? th.fg : th.muted);
+        ctx.font = (!isRowDisabled && (it.value > 0 || isHover)) ? "700 12px sans-serif" : "600 11.5px sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(shortLbl, padX + 11, ry + rowH / 2);
 
         ctx.textAlign = "right";
-        ctx.font = (it.value > 0) ? "700 12px sans-serif" : "600 11.5px sans-serif";
-        ctx.fillStyle = (it.value > 0) ? th.fg : th.muted;
-        ctx.fillText(it.value + " (" + pctStr + ")", padX + boxW - 10, ry + rowH / 2);
+        ctx.font = (!isRowDisabled && it.value > 0) ? "700 12px sans-serif" : "600 11.5px sans-serif";
+        ctx.fillStyle = (!isRowDisabled && it.value > 0) ? th.fg : th.muted;
+        ctx.fillText(isRowDisabled ? "Disabled" : (it.value + " (" + pctStr + ")"), padX + boxW - 10, ry + rowH / 2);
       }
     }
 
@@ -1364,21 +1369,24 @@
       hoverBar = hit;
       var it = items[hit];
       var info = (breakdown && breakdown[it.label]) || {};
+      var isRowDisabled = info.enabled === false;
       var pct = totalCount > 0 ? (100.0 * it.value / totalCount).toFixed(1) : "0.0";
       var html = "<strong>" + escapeTip(it.label) + "</strong><br/>" +
-                 it.value + " / " + totalCount + " epochs (" + pct + "%)";
+                 (isRowDisabled ? "Disabled (0 epochs screened)" : (it.value + " / " + totalCount + " epochs (" + pct + "%)"));
       if (info.reason) {
         html += "<div class='tip-detail'>" + escapeTip(info.reason) + "</div>";
       }
-      if (info.channels && info.channels.length) {
-        var topList = info.channels.slice(0, 5).map(function (c) {
-          return "<code>" + escapeTip(c.channel) + "</code> (" + c.count + " ep · " + c.pct + "%)";
-        }).join(", ");
-        if (info.channels.length > 5) topList += ", …";
-        html += "<div class='tip-divider'>" +
-                "<strong>Triggering electrodes:</strong> " + topList + "</div>";
-      } else if (hit > 0) {
-        html += "<div class='tip-muted'>No electrodes exceeded this threshold.</div>";
+      if (!isRowDisabled) {
+        if (info.channels && info.channels.length) {
+          var topList = info.channels.slice(0, 5).map(function (c) {
+            return "<code>" + escapeTip(c.channel) + "</code> (" + c.count + " ep · " + c.pct + "%)";
+          }).join(", ");
+          if (info.channels.length > 5) topList += ", …";
+          html += "<div class='tip-divider'>" +
+                  "<strong>Triggering electrodes:</strong> " + topList + "</div>";
+        } else if (hit > 0) {
+          html += "<div class='tip-muted'>No electrodes exceeded this threshold.</div>";
+        }
       }
       showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
       scheduleDraw();

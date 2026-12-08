@@ -342,9 +342,9 @@ Once scoring and review are complete, SleepScorer exports the full night in six 
   1. **BrainVision `.Markers` (`<stem>.Markers`):** Analyzer CSV (`Sampling rate: X Hz, SamplingInterval: Y ms`; columns `Type, Description, Position, Length, Channel`) with `Sleep Stage, Sleep stage <STAGE>[+MA], <pos_1idx>, <len>, All`. Optionally retains original non-stage events (commas converted to `;`).
   2. **BrainVision `.vmrk` (`<stem>.vmrk`):** Standard Version 1.0 INI (`DataFile=<stem>.eeg`, `\1`-escaped commas, `Mk<N>=Sleep Stage,<STAGE>[+MA],<pos_1idx>,<len>,0`), preserving original events and `New Segment` clock timestamps.
   3. **2-Column Numeric `.txt` (`<stem>.txt`):** Headerless tab-separated `<stage_int>\t<0|1_for_MA>`. Writes `ART`/`MT` as `8` and `UNS` as `0` (with `.onera.json` restoring `UNS` vs `W` on reload).
-  4. **BIDS Events (`<stem>_events.tsv`):** Tab-separated `onset`, `duration`, `trial_type`, `micro_arousal` (`0`/`1`), `confidence` (`n/a` when absent), `status`; optionally merges original events (`status = Event`, point events `duration = 0.0`).
+  4. **BIDS Events (`<stem>_events.tsv`):** Tab-separated `onset`, `duration`, `trial_type`, `micro_arousal` (`0`/`1`), `confidence` (`n/a` when absent), `status`; optionally merges original events (`status = Event`, point events `duration = 0.0`). In R&K exports, `trial_type` and stage tokens inside `status` use R&K names (`S1`, `S2`, `S3`, `S4`, `MT`).
   5. **MNE Annotations (`<stem>_annotations.csv`):** Generated via `mne.Annotations(..., orig_time=orig_time_utc).to_data_frame()` (`onset`, `duration`, `description`) with `Sleep stage <STAGE>[+MA]`.
-  6. **Rich Hypnogram Table (`<stem>_hypnogram.csv`):** 9-column per-epoch table: `Epoch` (1-based), `Time_Start`, `Time_End`, `Stage`, `Stage_Int`, `Has_MA`, `Confidence_Pct`, `Agreement_Pct`, `Status`.
+  6. **Rich Hypnogram Table (`<stem>_hypnogram.csv`):** 9-column per-epoch table: `Epoch` (1-based), `Time_Start`, `Time_End`, `Stage`, `Stage_Int`, `Has_MA`, `Confidence_Pct`, `Agreement_Pct`, `Status` (likewise formatting stage labels inside `Status` in AASM or R&K nomenclature).
   - Writing to disk (`POST /api/export/save`) automatically writes `<target_dir>/.onera_sessions/<target_stem>.onera.json`.
 - **Publication Hypnogram Image Export (`onera_scorer/hypnogram_export.py`):**
   - Thread-safe OO Matplotlib renderer (`_MPL_RENDER_LOCK`) supporting **Current Theme PNG (300 DPI)** (`<stem>_hypnogram_<theme>.png`), **APA 7th PNG (300 DPI)** (`<stem>_hypnogram_APA7.png`), and **APA 7th Vector SVG** (`<stem>_hypnogram_APA7.svg` with `svg.fonttype="none"` preserving editable text).
@@ -499,8 +499,8 @@ Raw EEG power mixes broadband background $1/f$-like neural noise (which steepens
 - **4-Stage Optimization Pipeline:**
   1. *Robust Initial Baseline:* OLS seed (`np.polyfit`) refined via `scipy.optimize.least_squares(..., loss="soft_l1", f_scale=0.1)` to resist oscillatory peaks.
   2. *Iterative MAD Peak Extraction:* On the flattened residual `y - ap0`, repeatedly finds peaks exceeding $\max(0.12,\; 1.5 \times 1.4826 \cdot \text{MAD})$ via `scipy.signal.find_peaks`, estimates FWHM at half-maximum, clips $\sigma_k$, and peels each Gaussian (up to 6 peaks).
-  3. *Multi-Gaussian Fit & Pruning:* Bounded `least_squares` (`max_nfev=300`) over $[c_k \in [c_0 \pm 2.0\text{ Hz}],\; a_k \in [0.01, \max(2.5 a_0, 1.5)],\; \sigma_k]$; prunes peaks with $a_k < 0.75 \times 0.12 = 0.09$ (`0.9 dB`).
-  4. *OLS Refit & Joint Refinement:* Peak-subtracted OLS refit (`np.linalg.lstsq`), followed when $\ge 1$ peak survives by joint bounded `least_squares` (`max_nfev=200`) with $\chi \in [-2.0, 8.0]$ and final pruning at `0.09` $\log_{10}$ units.
+  3. *Multi-Gaussian Fit & Pruning:* Bounded `least_squares` (`max_nfev=300`) over $[c_k \in [c_0 \pm 2.0\text{ Hz}],\; a_k \in [0.01, \max(2.5 a_0, 1.5)],\; \sigma_k]$; prunes peaks with $a_k < 0.75 \times 0.12 = 0.09$ (`0.9 dB`) or whose optimized center lies within half a frequency bin of the fit-range edges ($f_{\min}$ or $f_{\max}$).
+  4. *OLS Refit & Joint Refinement:* Peak-subtracted OLS refit (`np.linalg.lstsq`), followed when $\ge 1$ peak survives by iterative joint bounded `least_squares` (`max_nfev=200`) with $\chi \in [-2.0, 8.0]$ and final pruning at `0.09` $\log_{10}$ units (dropping any boundary-sliding or sub-threshold Gaussian and refitting the aperiodic baseline and remaining peaks).
 - **Goodness-of-Fit & Channel-Average Convention:**
   - Reports $R^2 = \operatorname{clip}(1 - \text{SS}_{\text{res}} / \max(\text{SS}_{\text{tot}}, 10^{-12}),\; 0,\; 1)$ and $\text{MAE} = \operatorname{mean}(|y - y_{\text{fit}}|)$ in $\log_{10}$ space, plus parametric `periodic_db = 10 * g_total`.
   - The channel-mean overlay curve uses the **geometric mean** across channels ($10^{\operatorname{mean}(\log_{10} P_c)}$) to match `compute_psd_curve_summary` without Jensen's inequality offset.
@@ -511,7 +511,7 @@ Brain activity often shifts dynamically during the final minutes before waking u
 
 - **Backward-Anchored Binning (`spectral_features.py::compute_trajectory_data`):**
   - Bin width `bin_sec`: default `60 s` (UI choices `30`, `60`, `120 s`; backend clamp `[15.0, 300.0] s`).
-  - Anchors bin edges backward from awakening ($t = 0.0\text{ min}$) across $[-\text{total\_dur\_min},\; 0.0]$ so the final bin always terminates cleanly at $t = 0.0$ (any partial remainder sits at the earliest edge $-\text{total\_dur\_min}$).
+  - Anchors bin edges backward from awakening ($t = 0.0\text{ min}$) across $[-\text{total\_dur\_min},\; 0.0]$ so the final bin always terminates cleanly at $t = 0.0$ (any partial remainder sits at the earliest edge $-\text{total\_dur\_min}$, while negligible leading residuals $< 1.0\text{ s}$ from 1-sample/float remainders are absorbed into the first full bin to avoid zero-width boundary bins).
   - Clean epochs are assigned by midpoint (`ep_center_min`), with an interval-overlap fallback when `ep_dur > bin_w_sec`. Empty bins emit `None` (no temporal smoothing or interpolation across gaps).
 - **Bandpower & Fixed Arousal/Depth Ratios:**
   - Averages selected bands arithmetically across user-selected EEG channels (`%` or $\mu\text{V}^2$ using Mean or Median epoch PSD aggregation).
@@ -567,8 +567,8 @@ Conscious states and dreaming are often accompanied by richer, less predictable 
   Requires `n_clean > 0`, `ep_samps >= 16`, and $\ge 4$ samples after resampling (multithreaded across channels when `n_ch >= 4` and `n_clean >= 8`).
   1. **Spectral Entropy (`[0, 1]`):** Normalized Shannon entropy of each epoch's clean Welch PSD over $[0.5,\; \min(45.0, h_{\text{freq}}, f_N)]\text{ Hz}$:
      $$p_k = \max\!\left(\frac{\text{PSD}_k}{\max(\sum_j \text{PSD}_j,\; 10^{-24})},\; 10^{-18}\right), \qquad H_{\text{spec}} = -\frac{\sum_{k=1}^{N_f} p_k \log_2 p_k}{\log_2(\max(2,\; N_f))}$$
-  2. **Hjorth Activity ($\mu\text{V}^2$):** Epoch sample variance `np.var(x_uv, ddof=0)`.
-  3. **Hjorth Mobility (`Hz`):** `antropy.hjorth_params(x_uv, sf=sf)[0] / (2 * pi)` (converted from $\text{rad/s}$ to $\text{Hz}$).
+  2. **Hjorth Activity (`Hjorth_Activity_uV2`, $\mu\text{V}^2$):** Epoch sample variance `np.var(x_uv, ddof=0)`.
+  3. **Hjorth Mobility (`Hjorth_Mobility_Hz`, $\text{Hz}$):** `antropy.hjorth_params(x_uv, sf=sf)[0] / (2 * pi)` (converted from $\text{rad/s}$ to $\text{Hz}$).
   4. **Hjorth Complexity (dimensionless):** `antropy.hjorth_params(x_uv, sf=sf)[1]`.
   5. **Lempel-Ziv Complexity (`LZC`, `[0, 1]`):** If $f_s > 100.001\text{ Hz}$, time-domain EEG is first resampled down to **`100 Hz`** via `scipy.signal.resample_poly(..., padtype="line")` (never upsampled if $f_s \le 100\text{ Hz}$) so binary sequence length does not inflate complexity at higher sampling rates. Each epoch is binarized around its median (`sig > median(sig)`) and passed to `antropy.lziv_complexity(..., normalize=True)`.
   6. **Permutation Entropy (`Perm_Entropy`, `[0, 1]`):** Computed on the canonical `100 Hz` signal via `antropy.perm_entropy(sig, order=3, delay=1, normalize=True)` (embedding order $m=3$, lag $\tau=1$, normalized by $\log_2 3!$).
@@ -633,7 +633,7 @@ Autonomic shifts in heart rate, heart-rate variability, chin muscle tone/twitche
   - **Phasic Muscle Twitches:** Computes `100 ms` non-overlapping RMS bins ($\ge 10$ bins), sets adaptive threshold $\max(3.0 \cdot P_{25},\; P_{25} + 5.0)\,\mu\text{V}$, merges supra-threshold bursts with gaps $< 0.5\text{ s}$ (`<= 5` steps), counts bursts lasting `0.1–5.0 s`, and reports `Twitch_Density_per_min`.
 - **3. Respiration:**
   - Kept in **native units** (no $10^6$ scaling); 3rd-order Butterworth bandpass $[0.08,\; \min(0.8, f_N - 0.1)]\text{ Hz}$ (requires upper bound $> 0.15\text{ Hz}$ and $T > 4.0\text{ s}$).
-  - Detects breath peaks (`distance >= 1.5 s`, `prominence >= max(1e-12, 0.30*std, 0.22*(P90 - P10))`), retains inter-breath intervals `1.5 <= IBI <= 15.0 s` (`4–40 breaths/min`, $\ge 2$ clean IBIs), and reports `Mean_Breathing_Rate_bpm` (`mean(60 / clean_ibi)`), `Breathing_Variability_SD_s` (`ddof=1`), and a `10.0 s` trace (`limit = 2` linear interpolation).
+  - Detects breath peaks (`distance >= 1.5 s`, `prominence >= max(1e-12, 0.30*std, 0.22*(P90 - P10))`), retains inter-breath intervals `1.5 <= IBI <= 15.0 s` (`4–40 breaths/min`, $\ge 2$ clean IBIs), and reports `Mean_Breathing_Rate_br_min` (`mean(60 / clean_ibi)`), `Breath_Variability_SD_s` (`ddof=1`), `Resp_Delta_br_min`, and a `10.0 s` trace (`limit = 2` linear interpolation).
 - **Pre- vs. Post-Stimulus Deltas:** `_compute_stim_delta` splits each trace around the last interior experimental marker in `(-dur_min + 0.05, -0.05)` min (requiring non-empty finite values on both sides) to report `Stim_Delta = post - pre`.
 
 ### 3.14 Scalp Topography (Whole-Window, Dynamic, and Split-Screen)
@@ -738,7 +738,7 @@ To support both human inspection and direct import into statistical packages (R,
 - **Stats-Ready Single-Sheet Wide Table (`fmt="xlsx_wide"`, `wide_export.py`):**
   - Collapses all selected modules into **exactly 1 row per awakening** keyed by `(participant, night_condition, recording, awakening_int)` in study mode (or `(recording, awakening_int)` in single mode), sorted by first-seen recording and integer awakening.
   - Freezes panes at **`C3`**, adds merged pastel section banners (`Row 1`, cycling 6 fills) and column headers (`Row 2`) with medium `#64748B` vertical section dividers across up to 11 sections (`ID & QC`, `Stages`, `Whole-Night Macro`, `Spectral Bandpower`, `Time Trajectory`, `Aperiodic 1/f`, `Spindles & SO`, `REM Density`, `Complexity`, `Asymmetry, Hot Zone & dwPLI²`, `Physiology`).
-  - Normalizes all variable names to ASCII snake_case (`µV²→uV2`, `%→_pct`, `/min→_per_min`, `1/f→1f`, leading digits prefixed with `v_`), renames `Mean_Breathing_Rate_bpm` / `Resp_Delta_bpm` to `*_br_min` to disambiguate from cardiac BPM, computes per-awakening trajectory OLS slopes (`*_Slope_per_min`) and second-minus-first-half deltas (`*_Delta`), pools per-channel SO–spindle coupling vectors weighted by spindle counts ($N_{\text{pooled}} \ge 2$ required for `so_spindle_mvl_mean`), and toggles between **`summary`** (global + regional averages) and **`all_channels`** (appending per-electrode bandpower, 1/f, spindle/SO density, MVL, and complexity columns).
+  - Normalizes all variable names to ASCII snake_case (`µV²→uV2`, `%→_pct`, `/min→_per_min`, `1/f→1f`, leading digits prefixed with `v_`), aligns breathing-rate columns to `Mean_Breathing_Rate_br_min` / `Resp_Delta_br_min` across both Master/CSV and Wide tables to disambiguate from cardiac BPM, includes `_Hz` on Hjorth Mobility (`Hjorth_Mobility_Mean_Hz` / `{ch}_Hjorth_Mobility_Hz`), computes per-awakening trajectory OLS slopes (`*_Slope_per_min`) and second-minus-first-half deltas (`*_Delta`), pools per-channel SO–spindle coupling vectors weighted by spindle counts ($N_{\text{pooled}} \ge 2$ required for `so_spindle_mvl_mean`), and toggles between **`summary`** (global + regional averages) and **`all_channels`** (appending per-electrode bandpower, 1/f, spindle/SO density, MVL, and complexity columns).
 
 ---
 
