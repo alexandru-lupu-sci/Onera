@@ -58,6 +58,8 @@ For signal-processing definitions, scoring details and other methodological deta
 
 3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for an easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
+> **Demo Recording Included (`sample_data/`):** Onera comes with a synthetic 2-hour (100 Hz) polysomnography recording ([`sample_data/Demo_Sleep_2h.edf`](sample_data/Demo_Sleep_2h.edf)) and matching pre-scored hypnogram/events file ([`sample_data/Demo_Sleep_2h_scored.Markers`](sample_data/Demo_Sleep_2h_scored.Markers)) — ready to load directly into both **Onera SleepScorer** and **Onera Pre-Awakening** for testing.
+
 ---
 
 <details>
