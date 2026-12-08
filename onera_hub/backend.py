@@ -59,10 +59,16 @@ class ExternalUrlRequest(BaseModel):
     url: str = ""
 
 
-hub_manager = HubManager(REPO_ROOT)
-lifecycle = LifecycleManager()
+class ReopenHubRequest(BaseModel):
+    """Request payload for ``POST /api/hub/reopen``."""
 
-app = FastAPI(title="Onera — Sleep EEG Suite")
+    prefer_browser: bool = False
+
+
+hub_manager = HubManager(REPO_ROOT)
+lifecycle = LifecycleManager(has_active_jobs_cb=hub_manager.should_keep_alive)
+
+app = FastAPI(title="Onera Hub")
 mount_shared_static(app)
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -202,3 +208,15 @@ def open_external(req: ExternalUrlRequest) -> dict[str, bool]:
         raise HTTPException(status_code=400, detail="Only http/https URLs are permitted")
     webbrowser.open(cleaned)
     return {"ok": True}
+
+
+@app.post("/api/hub/reopen")
+def reopen_hub(request: Request, req: ReopenHubRequest) -> dict[str, Any]:
+    """``POST /api/hub/reopen``: authenticate and surface a running Hub window or browser tab."""
+    token = request.headers.get("X-Onera-Token", "")
+    if not hub_manager.verify_instance_token(token):
+        raise HTTPException(status_code=403, detail="Invalid Hub instance token")
+    result = hub_manager.reopen_hub(prefer_browser=req.prefer_browser)
+    if result.get("shutting_down"):
+        raise HTTPException(status_code=409, detail="Hub is shutting down")
+    return result

@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import queue
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -272,9 +273,13 @@ class HubManager:
             app_id: ManagedApp(spec=spec) for app_id, spec in APP_SPECS.items()
         }
         self._theme: str = load_saved_theme()
+        self._theme_seq: int = 0
         self._native_mode: bool = True
         self._shutting_down: bool = False
+        self._hub_hidden: bool = False
         self._hub_window: Any = None
+        self._hub_url: str | None = None
+        self._instance_token: str = ""
         self._hub_shutdown_cb: Callable[[], None] | None = None
         self._launch_browser_flag: bool = False
 
@@ -330,6 +335,105 @@ class HubManager:
         with self._lock:
             self._hub_shutdown_cb = cb
 
+    def set_hub_url(self, url: str | None) -> None:
+        """Record the Hub HTTP URL for browser-mode reopen requests."""
+        with self._lock:
+            self._hub_url = url
+
+    def set_instance_token(self, token: str) -> None:
+        """Store the per-instance secret token authenticating ``/api/hub/reopen``."""
+        with self._lock:
+            self._instance_token = token or ""
+
+    def verify_instance_token(self, token: str) -> bool:
+        """Constant-time validation of an incoming ``X-Onera-Token`` header."""
+        with self._lock:
+            expected = self._instance_token
+        return bool(expected) and secrets.compare_digest(expected, token or "")
+
+    @staticmethod
+    def _is_app_active_locked(inst: ManagedApp) -> bool:
+        """Return ``True`` while a child app has a live process or native window."""
+        if inst.window is not None:
+            return True
+        return (
+            inst.status in ("starting", "running")
+            and inst.process is not None
+            and inst.process.poll() is None
+        )
+
+    def _has_active_apps_locked(self) -> bool:
+        """Return ``True`` if any managed child app is starting, running, or has a window."""
+        return any(self._is_app_active_locked(inst) for inst in self._apps.values())
+
+    def _is_maintenance_running_locked(self) -> bool:
+        """Return ``True`` while a background update or restore job is active."""
+        return self._update_job.get("status") in ("running", "restarting")
+
+    def should_keep_alive(self) -> bool:
+        """Return ``True`` if active child apps or maintenance jobs require keeping Hub alive."""
+        with self._lock:
+            return self._has_active_apps_locked() or self._is_maintenance_running_locked()
+
+    def handle_hub_window_closing(self) -> bool:
+        """Intercept Hub window close: hide instead of exiting when child apps are active."""
+        win_to_hide: Any = None
+        with self._lock:
+            if self._shutting_down:
+                return True
+            if self._has_active_apps_locked() or self._is_maintenance_running_locked():
+                self._hub_hidden = True
+                win_to_hide = self._hub_window
+            else:
+                return True
+        if win_to_hide is not None:
+            threading.Thread(
+                target=self._hide_hub_window_deferred,
+                args=(win_to_hide,),
+                daemon=True,
+            ).start()
+        return False
+
+    def _hide_hub_window_deferred(self, win: Any) -> None:
+        """Hide the Hub window off the synchronous ``closing`` callback thread."""
+        time.sleep(0.02)
+        with self._lock:
+            should_hide = (
+                self._hub_hidden
+                and (not self._shutting_down)
+                and self._hub_window is win
+            )
+        if should_hide:
+            try:
+                win.hide()
+            except Exception:
+                pass
+        self._maybe_exit_if_idle()
+
+    def _show_and_focus_hub(self, win: Any) -> None:
+        """Reveal and foreground a hidden Hub native window."""
+        focus_native_window(win)
+        apply_window_icon(win, ICON_PATH)
+        self._broadcast_state()
+
+    def reopen_hub(self, prefer_browser: bool = False) -> dict[str, Any]:
+        """Show/focus the Hub native window or open Hub in the browser if running headless."""
+        with self._lock:
+            if self._shutting_down:
+                return {"ok": False, "shutting_down": True}
+            self._hub_hidden = False
+            win = self._hub_window
+            native_mode = self._native_mode
+            hub_url = self._hub_url
+
+        if native_mode and win is not None and not prefer_browser:
+            threading.Thread(target=self._show_and_focus_hub, args=(win,), daemon=True).start()
+            return {"ok": True, "action": "shown"}
+
+        if hub_url:
+            threading.Thread(target=webbrowser.open, args=(hub_url,), daemon=True).start()
+        return {"ok": True, "action": "opened_browser"}
+
     @property
     def theme(self) -> str:
         """Return the active theme identifier (``"light"``, ``"night"``, or ``"dark"``)."""
@@ -348,6 +452,8 @@ class HubManager:
 
         windows_to_sync: list[Any] = []
         with self._lock:
+            self._theme_seq += 1
+            seq = self._theme_seq
             self._theme = cleaned
             save_theme(cleaned)
             for app_id, inst in self._apps.items():
@@ -357,6 +463,9 @@ class HubManager:
         # Evaluate JS outside self._lock so pywebview UI callbacks re-entering HubManager cannot deadlock.
         js_call = f"window.__oneraApplyTheme && window.__oneraApplyTheme({json.dumps(cleaned)});"
         for win in windows_to_sync:
+            with self._lock:
+                if seq != self._theme_seq:
+                    break
             try:
                 win.evaluate_js(js_call)
             except Exception:
@@ -485,7 +594,8 @@ class HubManager:
         inst.logs.clear()
 
         py_bin = _resolve_child_python()
-        # Hub owns window/browser opening and child process lifecycle, so disable child auto-open/auto-exit.
+        # Hub opens the window/browser, while child LifecycleManager auto-exit lets
+        # browser-mode apps shut down cleanly once all their tabs close.
         cmd = [
             py_bin,
             str(inst.spec.entry_script),
@@ -495,7 +605,6 @@ class HubManager:
             "--port",
             str(port),
             "--no-browser",
-            "--no-auto-exit",
         ]
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
@@ -602,6 +711,7 @@ class HubManager:
                         inst.process = None
                         inst.error = f"Could not start {inst.spec.name}: {detail}"
                 self._broadcast_state()
+                self._maybe_exit_if_idle()
                 return
 
             try:
@@ -647,6 +757,7 @@ class HubManager:
             inst.error = f"{inst.spec.name} took too long to respond."
         self._terminate_process(proc)
         self._broadcast_state()
+        self._maybe_exit_if_idle()
 
     def _fallback_to_browser(self, app_id: str, gen: int, app_url: str) -> None:
         """Open ``app_url`` in the system browser when native pywebview creation fails."""
@@ -723,6 +834,7 @@ class HubManager:
             threading.Thread(target=self.stop_app, args=(app_id,), daemon=True).start()
         else:
             self._broadcast_state()
+            self._maybe_exit_if_idle()
 
     def _terminate_process(self, proc: subprocess.Popen[str] | None) -> None:
         """Terminate ``proc`` (3.0 s wait), escalating to ``kill()`` (2.0 s wait) if needed."""
@@ -768,6 +880,7 @@ class HubManager:
             self._safe_destroy(win)
         self._terminate_process(proc)
         self._broadcast_state()
+        self._maybe_exit_if_idle()
         return {"action": "stopped", "state": self.get_state()}
 
     def stop_all_apps(self) -> None:
@@ -784,25 +897,63 @@ class HubManager:
         for t in threads:
             t.join(timeout=5.0)
 
-    def shutdown_all(self) -> None:
-        """Idempotently shut down all child apps and invoke the Hub server exit callback."""
-        with self._lock:
-            if self._shutting_down:
-                return
-            self._shutting_down = True
-            cb = self._hub_shutdown_cb
+    def _claim_shutdown_locked(self) -> tuple[bool, Callable[[], None] | None, Any]:
+        """Atomically claim shutdown ownership once (requires ``_lock``)."""
+        if self._shutting_down:
+            return False, None, None
+        self._shutting_down = True
+        return True, self._hub_shutdown_cb, self._hub_window
+
+    def _finish_shutdown(
+        self,
+        cb: Callable[[], None] | None,
+        win: Any,
+        *,
+        destroy_hub: bool,
+    ) -> None:
+        """Stop child apps, trigger Hub server exit, and optionally destroy the Hub window."""
         self.stop_all_apps()
         if cb is not None:
             try:
                 cb()
             except Exception:
                 pass
+        if destroy_hub and win is not None:
+            self._safe_destroy(win)
+
+    def _maybe_exit_if_idle(self) -> None:
+        """If the Hub window is hidden and no apps/jobs remain active, exit cleanly."""
+        with self._lock:
+            if (
+                not self._hub_hidden
+                or self._shutting_down
+                or self._has_active_apps_locked()
+                or self._is_maintenance_running_locked()
+            ):
+                return
+            claimed, cb, win = self._claim_shutdown_locked()
+        if claimed:
+            threading.Thread(
+                target=self._finish_shutdown,
+                args=(cb, win),
+                kwargs={"destroy_hub": True},
+                daemon=True,
+            ).start()
+
+    def shutdown_all(self) -> None:
+        """Idempotently shut down all child apps and invoke the Hub server exit callback."""
+        with self._lock:
+            claimed, cb, _win = self._claim_shutdown_locked()
+        if not claimed:
+            return
+        self._finish_shutdown(cb, None, destroy_hub=False)
 
     def _monitor_loop(self) -> None:
         """Daemon loop polling child processes every 1.5 s to report unexpected exits."""
         while True:
             time.sleep(1.5)
             changed = False
+            should_check_idle = False
             with self._lock:
                 if self._shutting_down:
                     return
@@ -823,8 +974,11 @@ class HubManager:
                             changed = True
                             if win is not None:
                                 threading.Thread(target=self._safe_destroy, args=(win,), daemon=True).start()
+                should_check_idle = changed or self._hub_hidden
             if changed:
                 self._broadcast_state()
+            if should_check_idle:
+                self._maybe_exit_if_idle()
 
     @staticmethod
     def _safe_destroy(win: Any) -> None:
@@ -986,6 +1140,7 @@ class HubManager:
             if result.get("already_up_to_date"):
                 ver = result.get("new_version", "")
                 self._set_update_progress(100, f"Onera is already up to date (v{ver}).", status="idle")
+                self._maybe_exit_if_idle()
                 return
 
             need_sync = bool(result.get("deps_changed")) or bool(force_sync)
@@ -1001,6 +1156,7 @@ class HubManager:
             self._request_hub_exit()
         except Exception as exc:
             self._set_update_progress(0, error_message, status="error", error=str(exc))
+            self._maybe_exit_if_idle()
         finally:
             try:
                 self._update_lock.release()
@@ -1127,7 +1283,9 @@ class HubManager:
     def _request_hub_exit(self) -> None:
         """Shut down child apps/server and destroy the Hub native window for clean relaunch."""
         with self._lock:
-            win = self._hub_window
-        self.shutdown_all()
-        if win is not None:
-            self._safe_destroy(win)
+            claimed, cb, win = self._claim_shutdown_locked()
+            fallback_win = self._hub_window
+        if claimed:
+            self._finish_shutdown(cb, win, destroy_hub=True)
+        elif fallback_win is not None:
+            self._safe_destroy(fallback_win)

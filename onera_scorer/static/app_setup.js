@@ -54,24 +54,30 @@
    * @param {string} theme Target theme identifier.
    * @param {boolean} [persist] Persist to localStorage and notify Hub pywebview.
    * @param {boolean} [fromHub] True when pushed from Hub to avoid pywebview echo loops.
+   * @param {boolean} [animate] True to run the ~480ms cross-theme animation.
    */
-  function applyTheme(theme, persist, fromHub) {
-    S.currentTheme = C.applyThemeDom(theme, persist, fromHub);
-    var tBtn = $("theme_toggle_btn");
-    if (tBtn) {
-      if (S.currentTheme === "light") {
-        tBtn.textContent = "🌑 Night";
-        tBtn.title = "Theme: Light · Click for Night";
-      } else if (S.currentTheme === "night") {
-        tBtn.textContent = "🌙 Dark";
-        tBtn.title = "Theme: Night · Click for Dark (OLED)";
-      } else {
-        tBtn.textContent = "☀️ Light";
-        tBtn.title = "Theme: Dark (OLED) · Click for Light";
+  function applyTheme(theme, persist, fromHub, animate) {
+    S.currentTheme = C.applyThemeDom(theme, persist, fromHub, {
+      animate: Boolean(animate),
+      onThemeApplied: function (applied) {
+        S.currentTheme = applied;
+        var tBtn = $("theme_toggle_btn");
+        if (tBtn) {
+          if (applied === "light") {
+            tBtn.textContent = "🌑 Night";
+            tBtn.title = "Theme: Light · Click for Night";
+          } else if (applied === "night") {
+            tBtn.textContent = "🌙 Dark";
+            tBtn.title = "Theme: Night · Click for Dark (OLED)";
+          } else {
+            tBtn.textContent = "☀️ Light";
+            tBtn.title = "Theme: Dark (OLED) · Click for Light";
+          }
+        }
+        if (views.hypno) views.hypno.setTheme(applied);
+        if (views.wave) views.wave.setTheme(applied);
       }
-    }
-    if (views.hypno) views.hypno.setTheme(S.currentTheme);
-    if (views.wave) views.wave.setTheme(S.currentTheme);
+    });
   }
 
   /**
@@ -79,14 +85,14 @@
    * @param {string} theme Target theme identifier.
    */
   global.__oneraApplyTheme = function (theme) {
-    applyTheme(theme, true, true);
+    applyTheme(theme, true, true, true);
   };
 
   /**
    * Advance to the next theme in cycle and persist the choice.
    */
   function cycleTheme() {
-    applyTheme(C.nextTheme(S.currentTheme), true);
+    applyTheme(C.nextTheme(S.currentTheme), true, false, true);
   }
 
   /**

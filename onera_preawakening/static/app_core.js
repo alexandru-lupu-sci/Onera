@@ -175,29 +175,34 @@
   };
 
   /** Apply `"light"`, `"night"`, or `"dark"` theme to DOM and all registered charts. */
-  function applyTheme(theme, persist, fromHub) {
-    PA.currentTheme = C.applyThemeDom(theme, persist, fromHub);
-    var tBtn = $("theme_toggle_btn");
-    if (tBtn) {
-      if (PA.currentTheme === "light") {
-        tBtn.textContent = "🌑 Night";
-        tBtn.title = "Theme: Light · Click for Night";
-      } else if (PA.currentTheme === "night") {
-        tBtn.textContent = "🌙 Dark";
-        tBtn.title = "Theme: Night · Click for Dark (OLED)";
-      } else {
-        tBtn.textContent = "☀️ Light";
-        tBtn.title = "Theme: Dark (OLED) · Click for Light";
+  function applyTheme(theme, persist, fromHub, animate) {
+    PA.currentTheme = C.applyThemeDom(theme, persist, fromHub, {
+      animate: Boolean(animate),
+      onThemeApplied: function (applied) {
+        PA.currentTheme = applied;
+        var tBtn = $("theme_toggle_btn");
+        if (tBtn) {
+          if (applied === "light") {
+            tBtn.textContent = "🌑 Night";
+            tBtn.title = "Theme: Light · Click for Night";
+          } else if (applied === "night") {
+            tBtn.textContent = "🌙 Dark";
+            tBtn.title = "Theme: Night · Click for Dark (OLED)";
+          } else {
+            tBtn.textContent = "☀️ Light";
+            tBtn.title = "Theme: Dark (OLED) · Click for Light";
+          }
+        }
+        Object.keys(charts).forEach(function (k) {
+          if (charts[k] && charts[k].setTheme) charts[k].setTheme(applied);
+        });
       }
-    }
-    Object.keys(charts).forEach(function (k) {
-      if (charts[k] && charts[k].setTheme) charts[k].setTheme(PA.currentTheme);
     });
   }
 
   /** Hub-invocable theme bridge used by the parent pywebview shell. */
   global.__oneraApplyTheme = function (theme) {
-    applyTheme(theme, true, true);
+    applyTheme(theme, true, true, true);
   };
 
 
@@ -244,7 +249,7 @@
 
   /** Advance and persist to the next theme in the Hub rotation. */
   function cycleTheme() {
-    applyTheme(C.nextTheme(PA.currentTheme), true);
+    applyTheme(C.nextTheme(PA.currentTheme), true, false, true);
   }
 
 

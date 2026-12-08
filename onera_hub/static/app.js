@@ -11,6 +11,10 @@
   var eventSource = null;
   var reconnectTimer = null;
   var latestState = null;
+  var hasHydratedState = false;
+  var themeSyncInFlight = false;
+  var themeSyncSent = null;
+  var themeSyncQueued = null;
 
   var THEME_ICONS = {
     light: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>',
@@ -22,24 +26,71 @@
    * Apply the active theme and update `#theme_toggle_btn` to display the next theme option.
    * @param {"light"|"night"|"dark"} theme Target theme identifier.
    * @param {boolean} persist Whether to persist the selection to localStorage.
+   * @param {boolean} [animate] Whether to run the ~480ms theme transition.
    */
-  function applyTheme(theme, persist) {
+  function applyTheme(theme, persist, animate) {
     // Pass fromHub=true so Hub does not echo its own theme change back through pywebview.
-    currentTheme = C.applyThemeDom(theme, persist, true);
-    var btn = $("theme_toggle_btn");
-    if (btn) {
-      // Toggle button previews the *next* theme in the cycle rather than the active one.
-      if (currentTheme === "light") {
-        btn.innerHTML = THEME_ICONS.light + "<span>Night</span>";
-        btn.title = "Theme: Light · Click for Night";
-      } else if (currentTheme === "night") {
-        btn.innerHTML = THEME_ICONS.night + "<span>Dark</span>";
-        btn.title = "Theme: Night · Click for Dark (OLED)";
-      } else {
-        btn.innerHTML = THEME_ICONS.dark + "<span>Light</span>";
-        btn.title = "Theme: Dark (OLED) · Click for Light";
+    currentTheme = C.applyThemeDom(theme, persist, true, {
+      animate: Boolean(animate),
+      onThemeApplied: function (applied) {
+        currentTheme = applied;
+        var btn = $("theme_toggle_btn");
+        if (btn) {
+          // Toggle button previews the *next* theme in the cycle rather than the active one.
+          if (applied === "light") {
+            btn.innerHTML = THEME_ICONS.light + "<span>Night</span>";
+            btn.title = "Theme: Light · Click for Night";
+          } else if (applied === "night") {
+            btn.innerHTML = THEME_ICONS.night + "<span>Dark</span>";
+            btn.title = "Theme: Night · Click for Dark (OLED)";
+          } else {
+            btn.innerHTML = THEME_ICONS.dark + "<span>Light</span>";
+            btn.title = "Theme: Dark (OLED) · Click for Light";
+          }
+        }
       }
+    });
+  }
+
+  /**
+   * Flush a serialized `POST /api/theme` update, coalescing rapid intermediate clicks.
+   * @param {"light"|"night"|"dark"} target Target theme identifier.
+   */
+  function flushHubTheme(target) {
+    if (target === themeSyncSent) {
+      themeSyncInFlight = false;
+      return;
     }
+    themeSyncInFlight = true;
+    themeSyncSent = target;
+    apiJson("/api/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ theme: target })
+    }).catch(function () {
+      themeSyncSent = null;
+    }).finally(function () {
+      themeSyncInFlight = false;
+      if (themeSyncQueued !== null) {
+        var next = themeSyncQueued;
+        themeSyncQueued = null;
+        if (next !== themeSyncSent) {
+          flushHubTheme(next);
+        }
+      }
+    });
+  }
+
+  /**
+   * Queue a theme update for `POST /api/theme` without racing or reverting on stale SSE echoes.
+   * @param {"light"|"night"|"dark"} target Target theme identifier.
+   */
+  function syncHubTheme(target) {
+    if (themeSyncInFlight) {
+      themeSyncQueued = target;
+      return;
+    }
+    flushHubTheme(target);
   }
 
   /**
@@ -420,9 +471,11 @@
   function renderState(state) {
     if (!state) return;
     latestState = state;
-    // Adopt theme changes initiated inside open child app windows.
-    if (state.theme && state.theme !== currentTheme) {
-      applyTheme(state.theme, true);
+    var isInitialHydration = !hasHydratedState;
+    hasHydratedState = true;
+    // Adopt theme changes initiated inside open child app windows (skip stale echoes while Hub sync is in flight).
+    if (!themeSyncInFlight && !themeSyncQueued && state.theme && state.theme !== currentTheme) {
+      applyTheme(state.theme, true, !isInitialHydration);
     }
     renderApps(state);
     renderUpdatePanel(state);
@@ -580,20 +633,51 @@
   }
 
   /**
+   * Bind the minimalist moon easter egg toggle on `#brand_moon_btn`.
+   */
+  function bindBrandMoonEasterEgg() {
+    var moonBtn = $("brand_moon_btn");
+    if (!moonBtn) return;
+
+    var isLit = false;
+    var resetTimer = null;
+
+    moonBtn.addEventListener("click", function () {
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+
+      isLit = !isLit;
+      moonBtn.setAttribute("aria-pressed", isLit ? "true" : "false");
+
+      if (isLit) {
+        moonBtn.classList.remove("is-moon-resetting");
+        moonBtn.classList.add("is-moon-lit");
+      } else {
+        moonBtn.classList.remove("is-moon-lit");
+        moonBtn.classList.add("is-moon-resetting");
+        resetTimer = setTimeout(function () {
+          resetTimer = null;
+          moonBtn.classList.remove("is-moon-resetting");
+        }, 400);
+      }
+    });
+  }
+
+  /**
    * Initialize theme, bind all DOM/keyboard/external-link listeners, hydrate state, and start SSE.
    */
   function init() {
-    applyTheme(C.detectInitialTheme(), false);
+    applyTheme(C.detectInitialTheme(), false, false);
 
     $("theme_toggle_btn").addEventListener("click", function () {
       var next = C.nextTheme(currentTheme);
-      applyTheme(next, true);
-      apiJson("/api/theme", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ theme: next })
-      }).catch(function () {});
+      applyTheme(next, true, true);
+      syncHubTheme(next);
     });
+
+    bindBrandMoonEasterEgg();
 
     document.querySelectorAll("[data-launch-app]").forEach(function (btn) {
       btn.addEventListener("click", function () {

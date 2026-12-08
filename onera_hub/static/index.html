@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Onera — Sleep EEG Suite</title>
+  <title>Onera Hub</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/base.css" />
   <link rel="stylesheet" href="/static/style.css" />
@@ -18,15 +18,36 @@
         </div>
         <div class="header-brand">
           <div class="brand-title-row">
-            <svg class="brand-moon-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20.4 14.8A8.5 8.5 0 0 1 9.2 3.6a8.5 8.5 0 1 0 11.2 11.2Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-            </svg>
+            <button type="button" id="brand_moon_btn" class="brand-moon-btn" aria-label="Onera moon" aria-pressed="false">
+              <svg class="brand-moon-svg" viewBox="0 0 24 24" aria-hidden="true">
+                <g class="brand-moon-stars">
+                  <g class="moon-star moon-star-1">
+                    <path class="moon-star-shape" d="M0 -3.1Q0.28 -0.28 3.1 0Q0.28 0.28 0 3.1Q-0.28 0.28 -3.1 0Q-0.28 -0.28 0 -3.1Z" />
+                  </g>
+                  <g class="moon-star moon-star-2">
+                    <path class="moon-star-shape" d="M0 -2.4Q0.24 -0.24 2.4 0Q0.24 0.24 0 2.4Q-0.24 0.24 -2.4 0Q-0.24 -0.24 0 -2.4Z" />
+                  </g>
+                  <g class="moon-star moon-star-3">
+                    <path class="moon-star-shape" d="M0 -2.1Q0.22 -0.22 2.1 0Q0.22 0.22 0 2.1Q-0.22 0.22 -2.1 0Q-0.22 -0.22 0 -2.1Z" />
+                  </g>
+                  <g class="moon-star moon-star-4">
+                    <circle class="moon-star-shape" r="0.95" />
+                  </g>
+                  <g class="moon-star moon-star-5">
+                    <circle class="moon-star-shape" r="0.85" />
+                  </g>
+                  <g class="moon-star moon-star-6">
+                    <circle class="moon-star-shape" r="0.8" />
+                  </g>
+                </g>
+                <g class="brand-moon-crescent">
+                  <path class="brand-moon-path" d="M20.4 14.8A8.5 8.5 0 0 1 9.2 3.6a8.5 8.5 0 1 0 11.2 11.2Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+                </g>
+              </svg>
+            </button>
             <h1 class="app-title">Onera</h1>
           </div>
           <div class="app-subtitle">Sleep EEG Analysis Suite</div>
-          <div class="app-byline">
-            <a href="https://github.com/alexandru-lupu-sci/Onera" data-external="1" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
-          </div>
         </div>
         <div class="header-actions">
           <button type="button" id="guide_btn" class="btn">? Quick Guide</button>
@@ -148,6 +169,7 @@
         <button type="button" id="create_shortcut_btn" class="btn">Create Desktop Shortcut</button>
         <span id="shortcut_status" class="shortcut-status hidden"></span>
       </div>
+      <a class="footer-link" href="https://github.com/alexandru-lupu-sci/Onera" data-external="1" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
       <div class="footer-right">
         <span class="footer-pill">100% Local &amp; Private</span>
         <a class="footer-link" href="https://github.com/alexandru-lupu-sci/Onera/releases" data-external="1" target="_blank" rel="noopener">Releases ↗</a>
@@ -167,13 +189,13 @@
       <div class="onera-modal-body">
         <div class="how-item">
           <div class="how-item-title">What Onera Hub does</div>
-          <p>It's the app that lets you launch the programs you need from this project.</p>
+          <p>Lets you launch the programs you need from this project and update them.</p>
         </div>
         <div class="how-item">
           <div class="how-item-title">How to use it</div>
           <ol class="how-modes-list">
             <li>Click <strong>Open in App</strong> for a dedicated window or <strong>Open in Browser</strong> to open the app in the browser, depending on what you prefer.</li>
-            <li>When a new version is available, click <strong>Update Now</strong>—or open <strong>Switch Version</strong> to move to any release or revert offline—while keeping your recordings and saved work intact.</li>
+            <li>When a new version is available, click <strong>Update Now</strong>—or open <strong>Switch Version</strong> to move to any release or revert to a previous version while keeping your recordings and saved work intact.</li>
           </ol>
         </div>
         <div class="how-tip">
@@ -181,7 +203,8 @@
         </div>
       </div>
       <div class="how-support-footer">
-        Onera is free, open-source (BSD-3-Clause), and 100% local &amp; private. Found a bug or have a suggestion? Use <a href="https://github.com/alexandru-lupu-sci/Onera/issues" data-external="1" target="_blank" rel="noopener">Report Issue ↗</a> in the footer.
+        Onera is free, open-source (BSD-3-Clause), and 100% local &amp; private.<br />
+        Found a bug or have a suggestion? Use <a href="https://github.com/alexandru-lupu-sci/Onera/issues" data-external="1" target="_blank" rel="noopener">Report Issue ↗</a>.
       </div>
     </div>
   </div>

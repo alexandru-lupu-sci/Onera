@@ -2,6 +2,11 @@
 
 :root {
   --onera-brand-moon: #243b53;
+  --onera-brand-moon-lit: #d9900a;
+  --onera-brand-moon-lit-fill: #facc15;
+  --onera-brand-moon-lit-fill-opacity: 0.62;
+  --onera-brand-moon-glow: rgba(235, 168, 16, 0.45);
+  --onera-brand-moon-star: #df940b;
 
   --onera-tile-steel-bg: #e1eefb;
   --onera-tile-steel-border: #b8d4f0;
@@ -15,19 +20,29 @@
 [data-theme="night"],
 .night {
   --onera-brand-moon: #cbd5e1;
+  --onera-brand-moon-lit: #fcd34d;
+  --onera-brand-moon-lit-fill: #fde68a;
+  --onera-brand-moon-lit-fill-opacity: 0.48;
+  --onera-brand-moon-glow: rgba(252, 211, 77, 0.56);
+  --onera-brand-moon-star: #fde68a;
 
-  --onera-tile-steel-bg: #1b2d42;
-  --onera-tile-steel-border: #35557a;
+  --onera-tile-steel-bg: #132133;
+  --onera-tile-steel-border: #294464;
   --onera-tile-steel-fg: #9ec7f0;
 
-  --onera-tile-slate-bg: #222d40;
-  --onera-tile-slate-border: #364763;
+  --onera-tile-slate-bg: #182130;
+  --onera-tile-slate-border: #29374f;
   --onera-tile-slate-fg: #a8b6c9;
 }
 
 [data-theme="dark"],
 .dark {
   --onera-brand-moon: #cbd5e1;
+  --onera-brand-moon-lit: #f6c954;
+  --onera-brand-moon-lit-fill: #fce08b;
+  --onera-brand-moon-lit-fill-opacity: 0.44;
+  --onera-brand-moon-glow: rgba(246, 201, 84, 0.52);
+  --onera-brand-moon-star: #fae196;
 
   --onera-tile-steel-bg: #081018;
   --onera-tile-steel-border: #1f344a;
@@ -57,12 +72,25 @@ body {
 }
 
 .hub-header {
+  position: relative;
+  isolation: isolate;
   padding: 14px 18px;
 }
 
-[data-theme="night"] .hub-header,
-.night .hub-header {
-  background-image: radial-gradient(ellipse at 50% 0%, rgba(120, 168, 224, 0.11), transparent 65%);
+.hub-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: radial-gradient(ellipse at 50% 0%, rgba(110, 160, 220, 0.09), transparent 65%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+[data-theme="night"] .hub-header::before,
+.night .hub-header::before {
+  opacity: 1;
 }
 
 .header-top-grid {
@@ -108,17 +136,139 @@ body {
   gap: 8px;
 }
 
+.brand-moon-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  overflow: visible;
+  cursor: default;
+  color: var(--onera-brand-moon);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.brand-moon-btn.is-moon-lit {
+  cursor: pointer;
+}
+
+.brand-moon-btn:focus {
+  outline: none;
+}
+
+.brand-moon-btn:focus-visible {
+  outline: 2px solid var(--onera-sky-solid);
+  outline-offset: 3px;
+  border-radius: 50%;
+}
+
 .brand-moon-svg {
   width: 22px;
   height: 22px;
-  color: var(--onera-brand-moon);
+  display: block;
+  overflow: visible;
+  color: inherit;
 }
 
-[data-theme="night"] .brand-moon-svg path,
-.night .brand-moon-svg path,
-[data-theme="dark"] .brand-moon-svg path,
-.dark .brand-moon-svg path {
+.brand-moon-crescent {
+  transform-origin: 12px 12px;
+  transform: rotate(0deg) scale(1);
+  filter: none;
+  transition: transform 340ms cubic-bezier(0.4, 0, 0.2, 1), filter 300ms ease;
+}
+
+.brand-moon-path {
+  fill: var(--onera-brand-moon);
+  fill-opacity: 0.22;
+  stroke: var(--onera-brand-moon);
+  transition: fill 340ms ease, stroke 340ms ease, fill-opacity 340ms ease;
+}
+
+[data-theme="night"] .brand-moon-path,
+.night .brand-moon-path,
+[data-theme="dark"] .brand-moon-path,
+.dark .brand-moon-path {
   fill-opacity: 0.34;
+}
+
+.brand-moon-btn.is-moon-lit .brand-moon-crescent {
+  transform: rotate(-11deg) scale(1.05);
+  filter: drop-shadow(0 0 5px var(--onera-brand-moon-glow));
+  transition: transform 460ms cubic-bezier(0.34, 1.56, 0.64, 1), filter 380ms ease;
+}
+
+.brand-moon-btn.is-moon-lit .brand-moon-path {
+  fill: var(--onera-brand-moon-lit-fill);
+  stroke: var(--onera-brand-moon-lit);
+  fill-opacity: var(--onera-brand-moon-lit-fill-opacity);
+}
+
+.brand-moon-stars {
+  pointer-events: none;
+}
+
+.moon-star {
+  opacity: 0;
+  transform: translate(12px, 12px) scale(0.15) rotate(-28deg);
+  transition: transform 300ms cubic-bezier(0.4, 0, 0.2, 1) var(--out-delay, 0ms), opacity 220ms ease var(--out-delay, 0ms);
+}
+
+.moon-star-shape {
+  fill: var(--onera-brand-moon-star);
+  transform-origin: 0 0;
+}
+
+.brand-moon-btn.is-moon-lit .moon-star {
+  opacity: 1;
+  transform: translate(var(--sx), var(--sy)) scale(1) rotate(0deg);
+  transition: transform 440ms cubic-bezier(0.22, 1.28, 0.36, 1) var(--in-delay, 0ms), opacity 260ms ease var(--in-delay, 0ms);
+}
+
+.brand-moon-btn.is-moon-lit .moon-star-shape,
+.brand-moon-btn.is-moon-resetting .moon-star-shape {
+  animation: onera-moon-twinkle var(--twinkle-dur, 2.5s) ease-in-out var(--twinkle-delay, 0.45s) infinite;
+}
+
+.brand-moon-btn.is-moon-resetting .moon-star-shape {
+  animation-play-state: paused;
+}
+
+.moon-star-1 { --sx: 19px; --sy: 4.6px; --in-delay: 40ms; --out-delay: 30ms; --twinkle-dur: 2.6s; --twinkle-delay: 0.45s; }
+.moon-star-2 { --sx: 1.5px; --sy: 5.2px; --in-delay: 90ms; --out-delay: 15ms; --twinkle-dur: 3.1s; --twinkle-delay: 0.9s; }
+.moon-star-3 { --sx: 1.8px; --sy: 19.8px; --in-delay: 130ms; --out-delay: 0ms; --twinkle-dur: 2.3s; --twinkle-delay: 0.65s; }
+.moon-star-4 { --sx: 13.2px; --sy: 0.4px; --in-delay: 70ms; --out-delay: 25ms; --twinkle-dur: 2.8s; --twinkle-delay: 1.2s; }
+.moon-star-5 { --sx: 22.4px; --sy: 10.6px; --in-delay: 110ms; --out-delay: 10ms; --twinkle-dur: 2.2s; --twinkle-delay: 0.55s; }
+.moon-star-6 { --sx: 15.2px; --sy: 23px; --in-delay: 150ms; --out-delay: 0ms; --twinkle-dur: 2.9s; --twinkle-delay: 1.05s; }
+
+@keyframes onera-moon-twinkle {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.48; transform: scale(0.74); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-moon-crescent,
+  .brand-moon-path,
+  .moon-star {
+    transition-duration: 150ms;
+    transition-delay: 0ms;
+  }
+  .brand-moon-btn.is-moon-lit .brand-moon-crescent {
+    transform: none;
+  }
+  .brand-moon-btn.is-moon-lit .moon-star-shape,
+  .brand-moon-btn.is-moon-resetting .moon-star-shape {
+    animation: none;
+  }
 }
 
 .app-title {

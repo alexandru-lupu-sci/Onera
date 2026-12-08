@@ -231,16 +231,16 @@
       } else if (mode === "night") {
         cachedTheme = {
           _mode: "night",
-          bg: "#0f1520", grid: "rgba(140, 174, 218, 0.11)", frame: "#2e3c54",
+          bg: "#0a0f17", grid: "rgba(136, 172, 218, 0.10)", frame: "#222e42",
           text: "#a3b0c2", tickStroke: "rgba(148, 168, 196, 0.30)",
-          stageLine: "#9db9d9", s2Ghost: "rgba(163, 176, 194, 0.72)", art: "#e06370", artStroke: "#0f1520", ma: "#38b2a6",
+          stageLine: "#9db9d9", s2Ghost: "rgba(163, 176, 194, 0.72)", art: "#e06370", artStroke: "#0a0f17", ma: "#38b2a6",
           conf: "rgba(163, 176, 194, 0.30)",
           wake: "rgba(148, 168, 196, 0.07)", wakeStripe: "rgba(148, 168, 196, 0.11)", wakeEdge: "rgba(148, 168, 196, 0.22)",
           evOtherLine: "rgba(110, 164, 222, 0.32)", evLightsLine: "rgba(104, 176, 140, 0.36)",
           evOther: "#6ea4de", evLights: "#68b08c",
-          selDot: "#e2e8f0", selRing: "#e2e8f0", selSep: "#0f1520", selHalo: "rgba(226, 232, 240, 0.16)", hoverHalo: "rgba(226, 232, 240, 0.42)",
+          selDot: "#e2e8f0", selRing: "#e2e8f0", selSep: "#0a0f17", selHalo: "rgba(226, 232, 240, 0.16)", hoverHalo: "rgba(226, 232, 240, 0.42)",
           boxFill: "rgba(110, 164, 222, 0.16)", boxStroke: "#6ea4de",
-          lblHalo: "rgba(15, 21, 32, 0.92)", lblArt: "#e06370", lblEdit: "#6ea4de", lblFlag: "#e06370",
+          lblHalo: "rgba(10, 15, 23, 0.92)", lblArt: "#e06370", lblEdit: "#6ea4de", lblFlag: "#e06370",
           dots: { art: "#e06370", sel: "#e2e8f0", edit: "#6ea4de", flag: "#e06370", imp: "#6ea4de", wake: "#94a3b8", uns: "#758398", norm: "#9db9d9" }
         };
       } else {

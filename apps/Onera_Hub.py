@@ -8,6 +8,7 @@ import atexit
 import ctypes
 import inspect
 import os
+import secrets
 import sys
 import threading
 import time
@@ -57,6 +58,7 @@ import uvicorn  # noqa: E402
 
 from onera_common.server import OneraServer, pick_free_port  # noqa: E402
 from onera_hub.backend import app, hub_manager, lifecycle  # noqa: E402
+from onera_hub.instance import remove_instance_info, try_reopen_existing_hub, write_instance_info  # noqa: E402
 from onera_hub.manager import ICON_PATH, apply_window_icon  # noqa: E402
 
 
@@ -106,6 +108,8 @@ def _run_browser_fallback(
     server: OneraServer,
     server_thread: threading.Thread,
     open_browser: bool,
+    publish_fn: object | None = None,
+    cleanup_fn: object | None = None,
 ) -> int:
     """Run Onera Hub in headless/browser mode when native pywebview is unused.
 
@@ -117,16 +121,21 @@ def _run_browser_fallback(
         server: Running ``OneraServer`` instance.
         server_thread: Daemon thread running ``server.run()``.
         open_browser: Whether to open ``url`` automatically in the system browser.
+        publish_fn: Optional callback publishing instance metadata for reopen IPC.
+        cleanup_fn: Optional callback cleaning up instance metadata on shutdown.
 
     Returns:
         Process exit code ``0``.
     """
+    hub_manager.set_hub_window(None)
     hub_manager.set_native_mode(False)
     lifecycle.configure(
         shutdown_callback=lambda: setattr(server, "should_exit", True),
         grace_seconds=5.0,
         enabled=True,
     )
+    if callable(publish_fn):
+        publish_fn()
     if open_browser:
         webbrowser.open(url)
         print(f"Onera Hub opened in browser at {url}", flush=True)
@@ -139,6 +148,8 @@ def _run_browser_fallback(
     except KeyboardInterrupt:
         pass
     finally:
+        if callable(cleanup_fn):
+            cleanup_fn()
         hub_manager.shutdown_all()
     return 0
 
@@ -163,31 +174,71 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Run Hub server without opening a window or browser")
     args = parser.parse_args(argv)
 
+    if not args.no_browser and int(args.port) == 0:
+        if try_reopen_existing_hub(_REPO_ROOT, prefer_browser=bool(args.browser)):
+            print("Onera Hub is already running; brought it to the front.", flush=True)
+            return 0
+
     port = int(args.port) if int(args.port) > 0 else pick_free_port(args.host)
     url = f"http://{args.host}:{port}/"
+    instance_token = secrets.token_hex(24)
+    publish_instance = (not args.no_browser) and (args.host in ("127.0.0.1", "localhost"))
+
+    def _publish_instance() -> None:
+        if publish_instance:
+            try:
+                write_instance_info(
+                    _REPO_ROOT,
+                    host=args.host,
+                    port=port,
+                    token=instance_token,
+                )
+            except Exception:
+                pass
+
+    def _cleanup_instance() -> None:
+        if publish_instance:
+            remove_instance_info(_REPO_ROOT, pid=os.getpid(), token=instance_token)
 
     hub_manager.set_launch_browser_flag(bool(args.browser))
+    hub_manager.set_hub_url(url)
+    hub_manager.set_instance_token(instance_token)
     server, server_thread = _start_server_thread(args.host, port)
     hub_manager.set_hub_shutdown_callback(lambda: setattr(server, "should_exit", True))
+    atexit.register(_cleanup_instance)
     atexit.register(hub_manager.shutdown_all)
 
     hub_manager.trigger_update_check_async()
     hub_manager.trigger_releases_fetch_async()
 
     if args.browser or args.no_browser:
-        return _run_browser_fallback(url, server, server_thread, open_browser=not args.no_browser)
+        return _run_browser_fallback(
+            url,
+            server,
+            server_thread,
+            open_browser=not args.no_browser,
+            publish_fn=_publish_instance,
+            cleanup_fn=_cleanup_instance,
+        )
 
     try:
         import webview
     except Exception:
-        return _run_browser_fallback(url, server, server_thread, open_browser=True)
+        return _run_browser_fallback(
+            url,
+            server,
+            server_thread,
+            open_browser=True,
+            publish_fn=_publish_instance,
+            cleanup_fn=_cleanup_instance,
+        )
 
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
 
     try:
         hub_win = webview.create_window(
-            title="Onera — Sleep EEG Suite",
+            title="Onera Hub",
             url=url,
             width=840,
             height=560,
@@ -198,7 +249,9 @@ def main(argv: list[str] | None = None) -> int:
         # WinForms ignores webview.start(icon=...), so apply the .ico once the HWND exists.
         hub_win.events.shown += lambda: apply_window_icon(hub_win, ICON_PATH)
         hub_win.events.loaded += lambda: apply_window_icon(hub_win, ICON_PATH)
+        hub_win.events.closing += hub_manager.handle_hub_window_closing
         hub_win.events.closed += lambda: hub_manager.shutdown_all()
+        _publish_instance()
 
         # Persist WebView2/WebKit localStorage (theme choice) across restarts.
         storage_dir = _REPO_ROOT / ".onera_sessions" / "webview_cache"
@@ -217,8 +270,16 @@ def main(argv: list[str] | None = None) -> int:
 
         webview.start(**start_kwargs)
     except Exception:
-        return _run_browser_fallback(url, server, server_thread, open_browser=True)
+        return _run_browser_fallback(
+            url,
+            server,
+            server_thread,
+            open_browser=True,
+            publish_fn=_publish_instance,
+            cleanup_fn=_cleanup_instance,
+        )
     finally:
+        _cleanup_instance()
         hub_manager.shutdown_all()
         server.should_exit = True
         server_thread.join(timeout=3.0)

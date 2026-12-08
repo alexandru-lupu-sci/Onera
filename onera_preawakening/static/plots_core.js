@@ -50,11 +50,11 @@
     }
     if (t === "night") {
       return {
-        bg: "#0f1520",
+        bg: "#0a0f17",
         fg: "#e8edf5",
         muted: "#a3b0c2",
-        grid: "rgba(140, 174, 218, 0.11)",
-        frame: "#2e3c54",
+        grid: "rgba(136, 172, 218, 0.10)",
+        frame: "#222e42",
         stageLine: "#9db9d9",
         art: "#d4747e",
         steel: "#6ea4de",
@@ -66,7 +66,7 @@
         awakeShade: "rgba(212, 116, 126, 0.09)",
         awakeColor: "#d4747e",
         eventPalette: ["#7eb899", "#7ea8d4", "#78c2ad", "#94a3b8"],
-        badgeBg: "rgba(15, 21, 32, 0.92)"
+        badgeBg: "rgba(10, 15, 23, 0.92)"
       };
     }
     return {

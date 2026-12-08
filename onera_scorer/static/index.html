@@ -19,9 +19,6 @@
         </button>
         <div class="header-brand">
           <h1 class="app-title">Onera SleepScorer</h1>
-          <div class="app-byline">
-            <a href="https://github.com/alexandru-lupu-sci" target="_blank" rel="noopener">github.com/alexandru-lupu-sci</a>
-          </div>
         </div>
         <div class="header-actions">
           <button type="button" id="toggle_about_btn" class="btn">About</button>
@@ -55,7 +52,7 @@
             <div class="about-card-head">
               <span class="about-card-title">Export Your Scored Night</span>
             </div>
-            <p>Save finished scorings in AASM or R&amp;K format for BrainVision, BIDS, MNE, or spreadsheet/CSV analysis.</p>
+            <p>Save finished scorings in AASM or R&amp;K format for BrainVision, BIDS, MNE, or spreadsheet/CSV/.txt analysis.</p>
           </div>
         </div>
         <div class="about-footer">
@@ -77,7 +74,7 @@
           <input id="data_dir_input" type="text" class="text-input" value="" placeholder="/path/to/raw_eeg_data" />
         </div>
         <div class="field grow">
-          <label class="field-label" for="output_dir_input">📂 Output Directory for Scored Files:</label>
+          <label class="field-label" for="output_dir_input">📂 Output Directory to save Scored Files:</label>
           <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/scored_outputs" />
         </div>
         <button type="button" id="scan_dirs_btn" class="btn">Scan &amp; Load Directories</button>
@@ -122,7 +119,7 @@
           <!-- Left Subcard: Wake Overrides & Ignore Intervals -->
           <div class="config-subcard">
             <div class="section-sub">Wake Overrides &amp; Ignore Intervals</div>
-            <div class="wake-subnote">Everything before LightsOff and everything between each Ignore Pair is automatically set to Wake (W).</div>
+            <div class="wake-subnote">Everything before LightsOff and everything between each Ignore Pair is automatically set to Wake (W) to save you time.</div>
             <div class="wake-top-row">
               <div class="field" style="flex:1 1 auto;">
                 <label class="field-label" for="lightsoff_select">LightsOff Anchor Marker:</label>
@@ -159,7 +156,7 @@
 
             <div class="field">
               <div class="field-label-row">
-                <span class="field-label">Waveform Display Montage (All Modes):</span>
+                <span class="field-label">Waveform Display Montage (Visible channels to help you score or review YASA's output):</span>
                 <span class="field-hint">Shared across Automated, Manual, Resume &amp; Two-Scorer Consensus views · Does not alter YASA inputs</span>
               </div>
               <div id="visual_channels_ms" class="onera-multiselect"></div>

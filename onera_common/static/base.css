@@ -17,6 +17,30 @@
   font-display: swap;
 }
 
+@property --onera-slider-fill {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #6d8fb0;
+}
+
+@property --onera-slider-track {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #e1e5ec;
+}
+
+@property --onera-prog-fill-start {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #9cb8d4;
+}
+
+@property --onera-prog-fill-end {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #9cc3ad;
+}
+
 /* Light Theme (Default) */
 :root {
   --onera-font-heading: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -28,7 +52,7 @@
   --onera-fg: #1e242c;
   --onera-muted: #5e6775;
   --onera-input-bg: #ffffff;
-  --onera-shadow: 0 1px 2px rgba(30, 36, 44, 0.04);
+  --onera-shadow: inset 0 1px 0 rgba(255, 255, 255, 0), 0 1px 2px rgba(30, 36, 44, 0.04);
 
   --onera-sage-bg: #dcf0e4;
   --onera-sage-fg: #194a2e;
@@ -59,55 +83,59 @@
 
   --onera-prog-track: #edf0f4;
   --onera-prog-border: #dce1e8;
-  --onera-prog-fill: linear-gradient(90deg, #9cb8d4 0%, #9cc3ad 100%);
+  --onera-prog-fill-start: #9cb8d4;
+  --onera-prog-fill-end: #9cc3ad;
+  --onera-prog-fill: linear-gradient(90deg, var(--onera-prog-fill-start) 0%, var(--onera-prog-fill-end) 100%);
   --onera-prog-shimmer: rgba(255, 255, 255, 0.35);
 }
 
 /* Night Theme (paired [data-theme] and class selectors support both Hub & standalone mounts) */
 [data-theme="night"],
 .night {
-  --onera-bg: #151c29;
-  --onera-surface: #1d2636;
-  --onera-surface-2: #253145;
-  --onera-border: #2e3c54;
-  --onera-divider: rgba(148, 168, 196, 0.18);
+  --onera-bg: #0e141f;
+  --onera-surface: #141b28;
+  --onera-surface-2: #1b2434;
+  --onera-border: #222e42;
+  --onera-divider: rgba(148, 168, 196, 0.16);
   --onera-fg: #e8edf5;
   --onera-secondary: #a3b0c2;
-  --onera-muted: #758398;
-  --onera-input-bg: #0f1520;
-  --onera-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px rgba(0, 0, 0, 0.22);
+  --onera-muted: #78879e;
+  --onera-input-bg: #0a0f17;
+  --onera-shadow: inset 0 1px 0 rgba(180, 206, 240, 0.045), 0 4px 16px rgba(0, 0, 0, 0.34);
 
-  --onera-sage-bg: #1b3329;
+  --onera-sage-bg: #13261f;
   --onera-sage-fg: #a8e0c2;
-  --onera-sage-border: #356650;
+  --onera-sage-border: #295240;
   --onera-sage-dot: #68b08c;
-  --onera-sage-hover: #224033;
-  --onera-sage-active: #284c3d;
+  --onera-sage-hover: #193228;
+  --onera-sage-active: #1f3d31;
 
-  --onera-coral-bg: #382026;
+  --onera-coral-bg: #2a171c;
   --onera-coral-fg: #f2b3bd;
-  --onera-coral-border: #6e3944;
+  --onera-coral-border: #572c35;
   --onera-coral-dot: #e06370;
-  --onera-coral-hover: #44272e;
-  --onera-coral-active: #502e36;
+  --onera-coral-hover: #341d23;
+  --onera-coral-active: #3e232a;
 
-  --onera-sky-bg: #1e3148;
+  --onera-sky-bg: #152437;
   --onera-sky-fg: #b6d6f5;
-  --onera-sky-border: #3c628d;
+  --onera-sky-border: #2f4f73;
   --onera-sky-solid: #6ea4de;
-  --onera-sky-hover: #243b57;
-  --onera-sky-active: #2b4666;
+  --onera-sky-hover: #1b2e45;
+  --onera-sky-active: #213752;
 
-  --onera-ctrl-bg: #222d40;
+  --onera-ctrl-bg: #182130;
   --onera-ctrl-fg: #e0e8f5;
-  --onera-ctrl-border: #364763;
-  --onera-ctrl-hover: #2b3950;
-  --onera-ctrl-active: #32425c;
+  --onera-ctrl-border: #29374f;
+  --onera-ctrl-hover: #202c40;
+  --onera-ctrl-active: #26344b;
 
-  --onera-prog-track: #0f1520;
-  --onera-prog-border: #2e3c54;
-  --onera-prog-fill: linear-gradient(90deg, #5e8fc4 0%, #68b08c 100%);
-  --onera-prog-shimmer: rgba(232, 237, 245, 0.14);
+  --onera-prog-track: #0a0f17;
+  --onera-prog-border: #222e42;
+  --onera-prog-fill-start: #5e8fc4;
+  --onera-prog-fill-end: #68b08c;
+  --onera-prog-fill: linear-gradient(90deg, var(--onera-prog-fill-start) 0%, var(--onera-prog-fill-end) 100%);
+  --onera-prog-shimmer: rgba(232, 237, 245, 0.12);
 }
 
 /* Dark Theme (OLED) */
@@ -121,7 +149,7 @@
   --onera-fg: #d4d8de;
   --onera-muted: #848b96;
   --onera-input-bg: #0b0c0f;
-  --onera-shadow: none;
+  --onera-shadow: inset 0 1px 0 rgba(0, 0, 0, 0), 0 0 0 rgba(0, 0, 0, 0);
 
   --onera-sage-bg: #0d1812;
   --onera-sage-fg: #9fc4ae;
@@ -152,7 +180,9 @@
 
   --onera-prog-track: #000000;
   --onera-prog-border: #1f2228;
-  --onera-prog-fill: linear-gradient(90deg, #4b6885 0%, #527a64 100%);
+  --onera-prog-fill-start: #4b6885;
+  --onera-prog-fill-end: #527a64;
+  --onera-prog-fill: linear-gradient(90deg, var(--onera-prog-fill-start) 0%, var(--onera-prog-fill-end) 100%);
   --onera-prog-shimmer: rgba(212, 216, 222, 0.08);
 }
 
@@ -267,22 +297,22 @@ body {
 
 [data-theme="night"] .btn:hover:not(:disabled),
 .night .btn:hover:not(:disabled) {
-  border-color: #3f5270;
+  border-color: #32435e;
 }
 
 [data-theme="night"] .btn-sage:hover:not(:disabled),
 .night .btn-sage:hover:not(:disabled) {
-  border-color: #448065;
+  border-color: #366b53;
 }
 
 [data-theme="night"] .btn-sky:hover:not(:disabled),
 .night .btn-sky:hover:not(:disabled) {
-  border-color: #3c628d;
+  border-color: #3c6490;
 }
 
 [data-theme="night"] .btn-coral:hover:not(:disabled),
 .night .btn-coral:hover:not(:disabled) {
-  border-color: #6e3944;
+  border-color: #6b3742;
 }
 
 .btn-sage {
@@ -511,10 +541,61 @@ body {
   color: var(--onera-muted);
 }
 
+[data-theme="night"] .onera-modal-backdrop,
+.night .onera-modal-backdrop {
+  background: rgba(6, 10, 18, 0.66);
+}
+
 /* Elevate dark-mode chips and modals to #0b0c0f so they separate cleanly from #000000 OLED surfaces. */
 [data-theme="dark"] .onera-ms-chip,
 .dark .onera-ms-chip,
 [data-theme="dark"] .onera-modal-card,
 .dark .onera-modal-card {
   background: #0b0c0f;
+}
+
+/* Scoped ~480ms theme-switch animation (active only while html.onera-theme-transition is applied). */
+html.onera-theme-transition {
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    --onera-slider-fill 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    --onera-slider-track 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    --onera-prog-fill-start 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    --onera-prog-fill-end 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition :not(.onera-theme-canvas-ghost),
+html.onera-theme-transition :not(.onera-theme-canvas-ghost)::before,
+html.onera-theme-transition :not(.onera-theme-canvas-ghost)::after {
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    fill 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    stroke 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    outline-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition .hub-header::before,
+html.onera-theme-transition .app-header::before {
+  transition: opacity 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+html.onera-theme-transition input[type="range"]::-webkit-slider-thumb {
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
+}
+
+.onera-theme-canvas-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: block;
 }

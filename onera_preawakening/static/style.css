@@ -11,12 +11,12 @@
 
 [data-theme="night"],
 .night {
-  --onera-slider-track: #0f1520;
+  --onera-slider-track: #0a0f17;
   --onera-slider-fill: #6ea4de;
-  --onera-slider-thumb-ring: #1d2636;
+  --onera-slider-thumb-ring: #141b28;
 
-  --onera-interactive-border: #41577a;
-  --onera-interactive-bg: #121a28;
+  --onera-interactive-border: #314360;
+  --onera-interactive-bg: #0c121d;
   --onera-interactive-shadow: none;
   --onera-focus-ring: rgba(110, 164, 222, 0.30);
 }
@@ -49,15 +49,28 @@ html {
 
 /* Centered Hero Header (Compact) */
 .app-header {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px 18px;
 }
 
-[data-theme="night"] .app-header,
-.night .app-header {
-  background-image: radial-gradient(ellipse at 50% 0%, rgba(120, 168, 224, 0.11), transparent 65%);
+.app-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: radial-gradient(ellipse at 50% 0%, rgba(110, 160, 220, 0.09), transparent 65%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+[data-theme="night"] .app-header::before,
+.night .app-header::before {
+  opacity: 1;
 }
 
 .header-top-grid {
@@ -349,22 +362,22 @@ html {
 .night .onera-combobox-trigger:hover:not(:disabled),
 [data-theme="night"] .onera-ms-box:hover,
 .night .onera-ms-box:hover {
-  border-color: #3f5270;
+  border-color: #32435e;
 }
 
 [data-theme="night"] .update-pill:hover,
 .night .update-pill:hover {
-  border-color: #448065;
+  border-color: #366b53;
 }
 
 [data-theme="night"] .onera-table tbody tr:hover,
 .night .onera-table tbody tr:hover {
-  background: #253145;
+  background: #1b2434;
 }
 
 [data-theme="night"] .canvas-wrap,
 .night .canvas-wrap {
-  background: #0f1520;
+  background: #0a0f17;
 }
 
 /* Segmented Control (Radio Replacement) */
