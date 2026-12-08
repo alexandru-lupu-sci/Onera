@@ -31,6 +31,4 @@ keywords:
 license: BSD-3-Clause
 repository-code: "https://github.com/alexandru-lupu-sci/Onera"
 version: "1.0.0"
-# TODO after the first Zenodo release:
-#   1. Add:  doi: "10.5281/zenodo.XXXXXXX"   (concept DOI, resolves to the latest version)
-#   2. Add:  date-released: "YYYY-MM-DD"
+date-released: "2026-12-08"

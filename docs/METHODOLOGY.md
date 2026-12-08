@@ -61,7 +61,7 @@ In plain terms, launching Onera opens a local desktop control panel (**Onera Hub
 - **Startup Environment Guards:** Both tools set `MNE_USE_NUMBA=false` prior to importing `mne` to eliminate Numba JIT compilation overhead and packaging conflicts, and `Onera_PreAwakening.py` sets `MPLBACKEND=Agg` so server-side Matplotlib rendering operates headless and thread-safely.
 - **Local Loopback Binding & Ephemeral Ports (`onera_common/server.py`):**
   - All HTTP/SSE servers bind exclusively to `127.0.0.1` (`--host 127.0.0.1`) on an OS-assigned ephemeral TCP port (`--port 0` via `socket.bind(("127.0.0.1", 0))`).
-  - Child processes spawned by the Hub pass `--host 127.0.0.1 --port <free_port> --no-browser --no-auto-exit` and are polled at `0.25 s` intervals (HTTP `GET /`, `1.0 s` request timeout) up to a `90.0 s` startup deadline.
+  - Child processes spawned by the Hub pass `--host 127.0.0.1 --port <free_port> --no-browser` and are polled at `0.25 s` intervals (HTTP `GET /`, `1.0 s` request timeout) up to a `90.0 s` startup deadline.
   - Static frontend assets and `index.html` are served via `NoCacheStaticFiles` with `Cache-Control: no-store, no-cache, must-revalidate`, `Pragma: no-cache`, and `Expires: 0`.
 - **Client-Presence Lifecycle & Auto-Exit:**
   - In standalone browser mode (`--browser` or PyWebView fallback), `GET /api/lifecycle` streams Server-Sent Events (SSE) with `0.25 s` disconnect checks and `5.0 s` heartbeat pings.

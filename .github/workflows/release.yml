@@ -36,6 +36,8 @@ jobs:
             --exclude='.onera_sessions/' \
             --exclude='.onera_prefs.json' \
             --exclude='.onera_backups/' \
+            --exclude='*.onera.json' \
+            --exclude='Downloads/' \
             --exclude='GEMINI.md' \
             --exclude='*.log' \
             --exclude='.DS_Store' \
@@ -79,6 +81,7 @@ jobs:
             onera_common/static/fonts/OFL.txt \
             onera_hub/__init__.py \
             onera_hub/backend.py \
+            onera_hub/instance.py \
             onera_hub/manager.py \
             onera_hub/shortcuts.py \
             onera_hub/static/index.html \

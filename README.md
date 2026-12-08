@@ -17,21 +17,19 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
 
 ### **Onera SleepScorer** — Interactive & intuitive automated/manual sleep scoring matching or surpassing top sleep scorers
 - **Automated Sleep Scoring** with *YASA's machine learning model* adapted to be interactive with **Human-in-the-Process capability**. Set the confidence threshold for YASA; all epochs falling under it will be flagged for you to review and manually edit if needed.
-    - **Multiple Electrode Consensus:** Similar to researchers comparing their scored night, ask YASA to compare its results across multiple electrodes.
- - **Two-Scorer Consensus:** Upload two sleep scored files, you and colleague made, of the same night, quickly compare differences and edit the file! You can check YASA's probabilities too as a 3rd opinion.
-  - **Manual Sleep Scoring**: Score nights manually in a fast and interactive way - progressively creating the hypnogram of the night.
-   - **Many supported input and output File Formats:**
-     - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
-     - **Output:** `.Markers`, `.vmrk`, `.txt` (2-column), `*_events.tsv` (BIDS), `*_annotations.csv` (MNE), `*_hypnogram.csv` (Rich table), `.onera.json` (session sidecar).
-     
-     
+  - **Multiple Electrode Consensus:** Similar to researchers comparing their scored night, ask YASA to compare its results across multiple electrodes.
+- **Two-Scorer Consensus:** Upload two sleep scored files, you and colleague made, of the same night, quickly compare differences and edit the file! You can check YASA's probabilities too as a 3rd opinion.
+- **Manual Sleep Scoring**: Score nights manually in a fast and interactive way - progressively creating the hypnogram of the night.
+- **Many supported input and output File Formats:**
+  - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
+  - **Output:** `.Markers`, `.vmrk`, `.txt` (2-column), `*_events.tsv` (BIDS), `*_annotations.csv` (MNE), `*_hypnogram.csv` (Rich table), `.onera.json` (session sidecar).
 ### **Onera Pre-Awakening** — Analysis of pre-awakening states
 - **Import data:** EEG, markers files and sleep stages files across multiple formats.
 - **Pre-processing & Artifacts:** Set your own filters for the pre-processing (low/high pass, notch, references) and your own rejection criteria for *max EMG amplitude*, *max voltage step*, *max EEG amplitude* and *minimum EEG flatline*. Artifact rejection is automatic, shows before/after PSD and stats for the rejection.
 - **Main capabilities:** 
   - Choose the window you want to analyse (default: 10min before each selected Marker (e.g. awakening marker)).
   - **Sleep Stages data**: Table with how many epochs spent in each sleep stage in each window. Export to .csv/.xlsx.
-   - **Hypnograms:** Edit displayed markers, exportable image as PNG.
+  - **Hypnograms:** Edit displayed markers, exportable image as PNG.
    - **Time-Frequency Spectrograms**: Choose which electrodes (incl. mean across electrodes), STFT window size, max displayed frequency and colormaps. Exportable as PNG.
    - **Night Macro-Architecture Data:** Total sleep time, Time in bed, Sleep efficiency, Fragmentation index, Time to first sleep epoch, % of each sleep stage across night...
    - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical EEG (SWA, Spindles) or Classic EEG frequency bands. **Aperiodic 1/f Decomposition**. Table and image exportable.
@@ -48,7 +46,7 @@ For signal-processing definitions, scoring details and other methodological deta
 
 ## Quick Start
 
-1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check `Unblock`box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
+1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check the `Unblock` box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
 
 2. **Installation according to your computer's OS:**
    - **Windows:** Open the `Windows` folder and double click `Onera.bat`. Wait for the environment to install. (This step can also be used to launch the app once it has been installed).

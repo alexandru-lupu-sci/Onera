@@ -27,8 +27,16 @@ find_uv() {
 }
 
 main() {
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  ONERA_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+  SOURCE="${BASH_SOURCE[0]}"
+  while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    if [ "${SOURCE#/}" = "$SOURCE" ]; then
+      SOURCE="$DIR/$SOURCE"
+    fi
+  done
+  SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  ONERA_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd)"
   cd "$ONERA_ROOT" || {
     echo "[ERROR] Could not switch to the Onera folder: $ONERA_ROOT"
     pause_before_exit
