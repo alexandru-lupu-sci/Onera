@@ -21,6 +21,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
+from onera_common.path_safety import atomic_write_bytes, check_dir_writable
 from .core import normalize_user_path
 from .wide_export import build_single_sheet_wide_xlsx_bytes, build_wide_awakening_table
 from .xlsx_writer import build_multisheet_xlsx_bytes, build_xlsx_bytes
@@ -64,6 +65,49 @@ STUDY_SHEET_LABELS: dict[str, str] = {
 }
 
 
+def resolve_multi_table_export_filename(
+    fmt: str,
+    n_sheets: int,
+    safe_stem: str,
+    summary_suffix: str,
+    wide_suffix: str,
+    filename: str | None = None,
+) -> tuple[str, str]:
+    """Resolve final sanitized filename and normalized format for a multi-table export."""
+    fmt_raw = str(fmt or "csv").strip().lower()
+    fmt_norm = fmt_raw if fmt_raw in ("xlsx", "xlsx_wide") else "csv"
+    if fmt_norm == "xlsx_wide":
+        ext = ".xlsx"
+        base_default = f"{safe_stem}_{wide_suffix}.xlsx"
+    elif fmt_norm == "xlsx":
+        ext = ".xlsx"
+        base_default = f"{safe_stem}_{summary_suffix}.xlsx"
+    elif int(n_sheets) == 1:
+        ext = ".csv"
+        base_default = f"{safe_stem}_{summary_suffix}.csv"
+    else:
+        ext = ".zip"
+        base_default = f"{safe_stem}_{summary_suffix}.zip"
+    clean_name = Path(str(filename or base_default).strip() or base_default).name
+    stem = Path(clean_name).stem or Path(base_default).stem
+    return f"{stem}{ext}", fmt_norm
+
+
+def resolve_single_table_export_filename(
+    fmt: str,
+    default_fname: str,
+    filename: str | None = None,
+) -> tuple[str, str]:
+    """Resolve final sanitized filename and normalized format for a single-table export."""
+    fmt_raw = str(fmt or "csv").strip().lower()
+    fmt_norm = fmt_raw if fmt_raw in ("xlsx", "xlsx_wide") else "csv"
+    ext = ".xlsx" if fmt_norm in ("xlsx", "xlsx_wide") else ".csv"
+    base_default = str(Path(default_fname).with_suffix(ext))
+    clean_name = Path(str(filename or base_default).strip() or base_default).name
+    stem = Path(clean_name).stem or Path(base_default).stem
+    return f"{stem}{ext}", fmt_norm
+
+
 def package_multi_table_export(
     sheets_items: list[tuple[str, str, pd.DataFrame]],
     *,
@@ -96,15 +140,19 @@ def package_multi_table_export(
     Returns:
         4-tuple ``(raw_bytes, clean_filename, media_type, n_rows)``.
     """
-    fmt_raw = str(fmt or "csv").strip().lower()
-    fmt_norm = fmt_raw if fmt_raw in ("xlsx", "xlsx_wide") else "csv"
-    ext = ".xlsx" if fmt_norm in ("xlsx", "xlsx_wide") else ".csv"
+    clean_name, fmt_norm = resolve_multi_table_export_filename(
+        fmt,
+        len(sheets_items),
+        safe_stem,
+        summary_suffix,
+        wide_suffix,
+        filename=filename,
+    )
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if fmt_norm in ("xlsx", "xlsx_wide")
         else "text/csv; charset=utf-8"
     )
-    base_default = f"{safe_stem}_{summary_suffix}{ext}"
 
     if fmt_norm == "xlsx_wide":
         # Allow callers to supply wide_sheets_map independently (e.g., passing "qc" only for flagging).
@@ -124,7 +172,6 @@ def package_multi_table_export(
             flagged_rows=flagged_rows,
             sheet_name=wide_sheet_name,
         )
-        base_default = f"{safe_stem}_{wide_suffix}.xlsx"
         n_rows = int(len(wide_df))
     elif fmt_norm == "xlsx":
         raw_bytes = build_multisheet_xlsx_bytes(
@@ -137,9 +184,7 @@ def package_multi_table_export(
         raw_bytes = sanitize_df_for_csv(sheets_items[0][2]).to_csv(index=False).encode("utf-8-sig")
         n_rows = sum(int(len(df)) for _, _, df in sheets_items)
     else:
-        ext = ".zip"
         media_type = "application/zip"
-        base_default = f"{safe_stem}_{summary_suffix}.zip"
         zbuf = io.BytesIO()
         with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for _, lbl, df in sheets_items:
@@ -151,10 +196,6 @@ def package_multi_table_export(
         raw_bytes = zbuf.getvalue()
         n_rows = sum(int(len(df)) for _, _, df in sheets_items)
 
-    # Strip path segments to block traversal and enforce the serialized format extension.
-    clean_name = Path(str(filename or base_default).strip() or base_default).name
-    stem = Path(clean_name).stem or Path(base_default).stem
-    clean_name = f"{stem}{ext}"
     return raw_bytes, clean_name, media_type, n_rows
 
 
@@ -171,9 +212,7 @@ def package_single_table_export(
     Treats ``"xlsx_wide"`` as an alias for single-sheet ``"xlsx"``. Returns 4-tuple
     ``(raw_bytes, clean_filename, media_type, n_rows)``.
     """
-    fmt_raw = str(fmt or "csv").strip().lower()
-    fmt_norm = fmt_raw if fmt_raw in ("xlsx", "xlsx_wide") else "csv"
-    ext = ".xlsx" if fmt_norm in ("xlsx", "xlsx_wide") else ".csv"
+    clean_name, fmt_norm = resolve_single_table_export_filename(fmt, default_fname, filename=filename)
     media_type = (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         if fmt_norm in ("xlsx", "xlsx_wide")
@@ -183,11 +222,6 @@ def package_single_table_export(
         raw_bytes = build_xlsx_bytes(df, sheet_name=str(table_name or "Onera"))
     else:
         raw_bytes = sanitize_df_for_csv(df).to_csv(index=False).encode("utf-8-sig")
-    base_default = str(Path(default_fname).with_suffix(ext))
-    # Strip any path components and enforce extension matching fmt_norm.
-    clean_name = Path(str(filename or base_default).strip() or base_default).name
-    stem = Path(clean_name).stem or Path(base_default).stem
-    clean_name = f"{stem}{ext}"
     return raw_bytes, clean_name, media_type, int(len(df))
 
 
@@ -201,9 +235,11 @@ def finalize_export_output(
     """Write ``raw_bytes`` to disk when ``save_dir`` is provided, else return download 3-tuple."""
     if save_dir is not None:
         out_dir = normalize_user_path(save_dir, fallback=".")
-        out_dir.mkdir(parents=True, exist_ok=True)
+        writable, write_err = check_dir_writable(out_dir, create=True)
+        if not writable:
+            raise PermissionError(write_err or f"Output folder is not writable: {out_dir}")
         target_path = out_dir / clean_name
-        target_path.write_bytes(raw_bytes)
+        atomic_write_bytes(target_path, raw_bytes)
         return {
             "target_path": str(target_path),
             "filename": clean_name,

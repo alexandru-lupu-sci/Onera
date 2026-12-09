@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 from onera_common.eeg_shared import read_raw_eeg
+from onera_common.path_safety import check_dir_writable, check_export_safety
 from onera_common.paths import default_start_dir as _default_start_dir
 from onera_prefs import get_pref, set_prefs
 
@@ -75,6 +76,8 @@ from .export_manager import (
     finalize_export_output,
     package_multi_table_export,
     package_single_table_export,
+    resolve_multi_table_export_filename,
+    resolve_single_table_export_filename,
     sanitize_df_for_csv,
 )
 from .extended_analysis import (
@@ -108,12 +111,19 @@ from .spectral_features import (
     compute_trajectory_data,
 )
 from .study_runner import (
+    STUDY_CACHEABLE_MODULES,
+    STUDY_DOWNSTREAM_MODULES,
+    STUDY_PHASE1_SHEETS,
+    RecordingEtaTracker,
     build_override_audit_str,
     build_recording_staging_key,
     build_study_catalog_entries,
+    build_study_module_cache_key,
     build_study_result_payload,
     build_wake_snap_summary,
     compute_default_hypno_markers,
+    compute_study_recording_modules,
+    merge_study_group_entries,
     process_single_study_recording,
 )
 from .topomap import (
@@ -122,6 +132,8 @@ from .topomap import (
     compute_whole_window_topomap_data,
 )
 from .xlsx_writer import build_xlsx_bytes
+
+_UNSET = object()
 
 
 class PreAwakeningManager:
@@ -281,6 +293,11 @@ class PreAwakeningManager:
         self._active_study_job_id: str | None = None
         self._study_reprocess_seq: dict[str, int] = {}
         self._active_reprocess_jobs: dict[str, str] = {}
+        self.study_module_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.study_export_cancel_event = threading.Event()
+        self._active_study_export_job_id: str | None = None
+        self._study_export_epoch: int = 0
+        self._study_export_artifacts: OrderedDict[str, tuple[bytes, str, str, int]] = OrderedDict()
         self.within_subject_cache: list[dict[str, Any]] | None = None
         self.within_subject_cache_key: tuple[Any, ...] | None = None
         self.drilldown_recording_key: str | None = None
@@ -319,6 +336,13 @@ class PreAwakeningManager:
                 "subtitle": "Initializing...",
                 "completed_count": 0,
                 "matrix_rev": 0,
+                "eta_sec": None,
+                "eta_mode": "",
+                "active_rec_key": "",
+                "active_stage": "",
+                "active_step_progress": 0.0,
+                "active_completed_aw": 0,
+                "active_n_aw": 0,
                 "error": None,
                 "created_at": time.time(),
             }
@@ -332,6 +356,8 @@ class PreAwakeningManager:
                 return False
             job["status"] = "cancelled"
             job["subtitle"] = subtitle
+            job["eta_sec"] = None
+            job["eta_mode"] = ""
             return True
 
     def _update_job(
@@ -344,6 +370,14 @@ class PreAwakeningManager:
         error: str | None = None,
         completed_count: int | None = None,
         bump_matrix_rev: bool = False,
+        export_result: dict[str, Any] | None = None,
+        eta_sec: Any = _UNSET,
+        eta_mode: Any = _UNSET,
+        active_rec_key: Any = _UNSET,
+        active_stage: Any = _UNSET,
+        active_step_progress: Any = _UNSET,
+        active_completed_aw: Any = _UNSET,
+        active_n_aw: Any = _UNSET,
     ) -> None:
         """Update job progress/status fields under ``_jobs_lock`` (clamps ``pct`` to 0–100; no-op if unknown)."""
         with self._jobs_lock:
@@ -362,6 +396,23 @@ class PreAwakeningManager:
                 job["completed_count"] = int(completed_count)
             if bump_matrix_rev:
                 job["matrix_rev"] = int(job.get("matrix_rev", 0)) + 1
+            if export_result is not None:
+                job["export_result"] = export_result
+            if eta_sec is not _UNSET:
+                job["eta_sec"] = eta_sec
+            if eta_mode is not _UNSET:
+                job["eta_mode"] = str(eta_mode or "")
+            if active_rec_key is not _UNSET:
+                job["active_rec_key"] = str(active_rec_key or "")
+            if active_stage is not _UNSET:
+                job["active_stage"] = str(active_stage or "")
+            if active_step_progress is not _UNSET:
+                sp = float(active_step_progress or 0.0)
+                job["active_step_progress"] = round(max(0.0, min(1.0, sp)), 4)
+            if active_completed_aw is not _UNSET:
+                job["active_completed_aw"] = int(active_completed_aw or 0)
+            if active_n_aw is not _UNSET:
+                job["active_n_aw"] = int(active_n_aw or 0)
 
     def get_job_status(self, job_id: str) -> dict[str, Any] | None:
         """Return a shallow copy of ``jobs[job_id]`` (or ``None``) under ``_jobs_lock``."""
@@ -1358,6 +1409,7 @@ class PreAwakeningManager:
             self.recording_meta_cache.clear()
             self.recording_staging_cache.clear()
             self._clear_downstream_analysis_locked()
+            self._clear_study_module_cache_locked()
             self.study_results = {}
             self.study_selected_keys = []
             self.study_overrides = {}
@@ -2754,6 +2806,85 @@ class PreAwakeningManager:
             return self.master_export_df, f"{safe_stem}_PreAwakening_Summary.csv"
         raise ValueError(f"Unknown export table: {table_name}")
 
+    def _collect_input_safety_refs_locked(
+        self, *, study_mode: bool = False
+    ) -> tuple[list[tuple[str, str | Path | None]], list[str | Path | None]]:
+        """Collect loaded EEG/marker folders and source files for export safety checks (requires ``_lock``)."""
+        input_dirs: list[tuple[str, str | Path | None]] = [
+            ("Raw EEG folder", self.data_dir),
+            ("Markers folder", self.markers_dir),
+        ]
+        source_files: list[str | Path | None] = []
+
+        def _add_session_paths(sess: dict[str, Any] | None) -> None:
+            if not sess:
+                return
+            for p_key, lbl in (
+                ("raw_path", "Raw EEG folder"),
+                ("vhdr_path", "Raw EEG folder"),
+                ("marker_path", "Markers folder"),
+                ("vmrk_path", "Markers folder"),
+            ):
+                p_val = sess.get(p_key)
+                if p_val:
+                    p_obj = Path(p_val)
+                    source_files.append(p_obj)
+                    input_dirs.append((lbl, p_obj.parent))
+
+        if study_mode:
+            keys = list(self.study_selected_keys or self.study_results.keys() or self.recording_catalog.keys())
+            for rk in keys:
+                _add_session_paths(self.recording_catalog.get(rk))
+        else:
+            _add_session_paths(self.current_session)
+        return input_dirs, source_files
+
+    def check_table_export_safety(
+        self,
+        table_name: str,
+        fmt: str = "xlsx",
+        save_dir: str = ".",
+        filename: str | None = None,
+        groups: list[str] | None = None,
+        wide_scope: str = "summary",
+    ) -> dict[str, Any]:
+        """Pre-flight writability, input-folder, and collision check for single-recording export."""
+        key = str(table_name or "master").strip().lower()
+        with self._lock:
+            rec_label = self.current_session["label"] if self.current_session else "Recording"
+            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", Path(rec_label).stem) or "Recording"
+            if key == "master":
+                sel_set = set(groups) if groups else None
+                sheets_items = [
+                    (k, self.BATCH_GROUP_LABELS.get(k, k), df)
+                    for k, df in self.batch_sheets.items()
+                    if df is not None and not df.empty and (sel_set is None or k in sel_set)
+                ]
+                if not sheets_items and not self.master_export_df.empty:
+                    sheets_items = [("bandpower", "Spectral Bandpower", self.master_export_df)]
+                if not sheets_items:
+                    raise ValueError("No rows available to export for the selected metric groups.")
+                clean_name, _ = resolve_multi_table_export_filename(
+                    fmt,
+                    len(sheets_items),
+                    safe_stem,
+                    "PreAwakening_Summary",
+                    "PreAwakening_Wide",
+                    filename=filename,
+                )
+            else:
+                df, default_fname = self._get_export_df_locked(table_name)
+                if df is None or df.empty:
+                    raise ValueError(f"No rows available to export for '{table_name}'.")
+                clean_name, _ = resolve_single_table_export_filename(fmt, default_fname, filename=filename)
+            input_dirs, source_files = self._collect_input_safety_refs_locked(study_mode=False)
+        return check_export_safety(
+            save_dir or ".",
+            [clean_name],
+            input_dirs=input_dirs,
+            source_files=source_files,
+        )
+
     def export_table(
         self,
         table_name: str,
@@ -2930,6 +3061,92 @@ class PreAwakeningManager:
         """Backward-compatible wrapper delegating to :func:`study_runner.build_override_audit_str`."""
         return build_override_audit_str(global_cfg, rec_ov)
 
+    @staticmethod
+    def _batch_global_cfg_sig(cfg: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        """Build canonical signature of Phase 1 Batch QC global pipeline settings."""
+        if not cfg:
+            return None
+        tgt = cfg.get("target_config") or {}
+        prep = cfg.get("preprocess_config") or {}
+        art = normalize_artifact_config(cfg.get("artifact_config"))
+        l_val, h_val, n_val = normalize_filter_freqs(
+            prep.get("l_freq", 0.3),
+            prep.get("h_freq", 45.0),
+            prep.get("notch_freq", 50.0),
+        )
+        snap_on = bool(tgt.get("snap_to_wake", False))
+        return (
+            str(tgt.get("awake_marker") or "Start_DreamReport"),
+            round(float(tgt.get("window_min", 10.0)), 6),
+            tuple(str(m) for m in (tgt.get("event_markers") or ())),
+            snap_on,
+            round(float(tgt.get("snap_wake_tol_sec", 60.0)), 6) if snap_on else 0.0,
+            tuple(str(c) for c in (prep.get("ref_channels") or ())),
+            tuple(str(c) for c in (prep.get("bad_channels") or ())),
+            tuple(str(c) for c in (prep.get("interp_channels") or ())),
+            round(l_val, 6),
+            round(h_val, 6),
+            round(n_val, 6),
+            round(float(art["flat_uv"]), 6),
+            round(float(art["ptp_uv"]), 6),
+            round(float(art["step_uv_ms"]), 6),
+            round(float(art["emg_uv"]), 6),
+            bool(art["flat_enabled"]),
+            bool(art["ptp_enabled"]),
+            bool(art["step_enabled"]),
+            bool(art["emg_enabled"]),
+            round(float(cfg.get("epoch_len", 4.0)), 6),
+        )
+
+    def _is_study_global_dirty_locked(self) -> bool:
+        """Return True if live global pipeline settings diverged from ``study_global_snapshot``."""
+        if self.study_global_snapshot is None or self.drilldown_recording_key is not None:
+            return False
+        return (
+            self._batch_global_cfg_sig(self._snapshot_current_global_locked())
+            != self._batch_global_cfg_sig(self.study_global_snapshot)
+        )
+
+    def _get_running_study_job_id_locked(self, kind: str = "study_batch") -> str | None:
+        """Return active running ``study_batch`` or ``study_export`` job ID, clearing stale refs."""
+        attr = "_active_study_export_job_id" if kind == "study_export" else "_active_study_job_id"
+        jid = getattr(self, attr, None)
+        if jid is None:
+            return None
+        with self._jobs_lock:
+            is_running = (self.jobs.get(jid) or {}).get("status") == "running"
+        if is_running:
+            return jid
+        setattr(self, attr, None)
+        return None
+
+    def _summarize_study_resume_locked(self) -> dict[str, Any]:
+        """Summarize partial Batch QC completion and whether resume is valid."""
+        keys = list(self.study_selected_keys or self.study_results.keys())
+        pending_count = 0
+        completed_count = 0
+        for rk in keys:
+            st = (self.study_results.get(rk) or {}).get("status")
+            if st in ("ok", "flagged", "error"):
+                completed_count += 1
+            elif st == "pending":
+                pending_count += 1
+        active_job_id = self._get_running_study_job_id_locked("study_batch")
+        global_dirty = self._is_study_global_dirty_locked()
+        can_resume = bool(
+            active_job_id is None
+            and not global_dirty
+            and completed_count > 0
+            and pending_count > 0
+        )
+        return {
+            "active_study_job_id": active_job_id,
+            "global_settings_changed": global_dirty,
+            "pending_count": pending_count,
+            "completed_count": completed_count,
+            "can_resume": can_resume,
+        }
+
     def get_study_catalog(self) -> dict[str, Any]:
         """Build Batch Study catalog entries unlocked after snapshotting manager state under ``_lock``."""
         with self._lock:
@@ -2939,7 +3156,18 @@ class PreAwakeningManager:
             snap_catalog = dict(self.recording_catalog)
             snap_results = dict(self.study_results)
             snap_overrides = copy.deepcopy(self.study_overrides)
-            snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+            live_global = self._snapshot_current_global_locked()
+            summary_global = copy.deepcopy(
+                live_global
+                if self.drilldown_recording_key is None
+                else (self.study_global_snapshot or live_global)
+            )
+            resume_info = self._summarize_study_resume_locked()
+            snap_global = copy.deepcopy(
+                self.study_global_snapshot
+                if (self.study_global_snapshot is not None and not resume_info["global_settings_changed"])
+                else live_global
+            )
             snap_qc = dict(self.study_qc_config)
             snap_selected = list(self.study_selected_keys)
             snap_drill = self.drilldown_recording_key
@@ -2952,9 +3180,9 @@ class PreAwakeningManager:
             snap_global,
             selected_keys=snap_selected,
         )
-        t_cfg = dict(snap_global.get("target_config") or {})
-        p_cfg = dict(snap_global.get("preprocess_config") or {})
-        a_cfg = dict(snap_global.get("artifact_config") or {})
+        t_cfg = dict(summary_global.get("target_config") or {})
+        p_cfg = dict(summary_global.get("preprocess_config") or {})
+        a_cfg = dict(summary_global.get("artifact_config") or {})
         global_summary = {
             "awake_marker": t_cfg.get("awake_marker") or "Start_DreamReport",
             "window_min": t_cfg.get("window_min") or 10.0,
@@ -2965,7 +3193,7 @@ class PreAwakeningManager:
             "l_freq": p_cfg.get("l_freq") if p_cfg.get("l_freq") is not None else 0.3,
             "h_freq": p_cfg.get("h_freq") if p_cfg.get("h_freq") is not None else 45.0,
             "notch_freq": p_cfg.get("notch_freq") if p_cfg.get("notch_freq") is not None else 0.0,
-            "epoch_len": snap_global.get("epoch_len") or 4.0,
+            "epoch_len": summary_global.get("epoch_len") or 4.0,
             "artifact_config": a_cfg,
         }
         return sanitize_json_value({
@@ -2980,6 +3208,7 @@ class PreAwakeningManager:
             "drilldown_recording_key": snap_drill,
             "scan_in_progress": bool(snap_active_scan_id),
             "active_scan_job_id": snap_active_scan_id,
+            **resume_info,
         })
 
     def _process_single_study_recording(
@@ -3006,56 +3235,122 @@ class PreAwakeningManager:
         recording_keys: list[str],
         min_clean_pct: float = 20.0,
         min_clean_epochs: int = 3,
+        resume: bool = False,
     ) -> str:
-        """Clamp QC thresholds, seed pending study rows, and start sequential worker; returns ``job_id``."""
+        """Clamp QC thresholds, seed pending study rows (or resume remaining), and start worker; returns ``job_id``."""
         with self._lock:
             if not self.recording_catalog:
                 raise ValueError("Scan a directory with EEG recordings first.")
+            if self._get_running_study_job_id_locked("study_batch") is not None:
+                raise ValueError("Batch Study analysis is already running.")
             valid_keys = [k for k in (recording_keys or []) if k in self.recording_catalog]
             if not valid_keys:
                 raise ValueError("Select at least one recording to run Batch Study analysis.")
 
-            self.study_qc_config = {
-                "min_clean_pct": max(0.0, min(100.0, float(min_clean_pct))),
-                "min_clean_epochs": max(1, int(min_clean_epochs)),
-            }
-            # Never overwrite the global study baseline while a per-recording drill-down is active.
-            if self.drilldown_recording_key is None:
-                self.study_global_snapshot = self._snapshot_current_global_locked()
-            snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
-            snap_qc = dict(self.study_qc_config)
-            snap_overrides = copy.deepcopy(self.study_overrides)
-            snap_catalog = {k: self.recording_catalog[k] for k in valid_keys}
+            req_pct = max(0.0, min(100.0, float(min_clean_pct)))
+            req_ep = max(1, int(min_clean_epochs))
+            qc_same = (
+                abs(req_pct - float(self.study_qc_config.get("min_clean_pct", 20.0))) <= 1e-6
+                and req_ep == int(self.study_qc_config.get("min_clean_epochs", 3))
+            )
+            do_resume = bool(
+                resume
+                and self.study_results
+                and self.study_global_snapshot is not None
+                and not self._is_study_global_dirty_locked()
+                and qc_same
+            )
 
-            self.study_selected_keys = list(valid_keys)
-            for k in valid_keys:
-                self._study_reprocess_seq[k] = self._study_reprocess_seq.get(k, 0) + 1
-                self._active_reprocess_jobs.pop(k, None)
-            self.study_results = {}
-            for k in valid_keys:
-                lbl = str(snap_catalog[k].get("label") or k)
-                pt, nt = parse_participant_and_night(k, lbl)
-                ov = snap_overrides.get(k)
-                audit = build_override_audit_str(snap_global, ov)
-                self.study_results[k] = {
-                    "recording_key": k,
-                    "label": lbl,
-                    "participant": pt,
-                    "night": nt,
-                    "status": "pending",
-                    "error_msg": "",
-                    "tst_min": None,
-                    "se_pct": None,
-                    "overall_clean_pct": None,
-                    "n_awakenings": 0,
-                    "completed_awakenings": 0,
-                    "processing_stage": "",
-                    "n_flagged": 0,
-                    "awakenings_qc": [],
-                    "has_overrides": bool(audit),
-                    "overrides_applied": audit,
-                    "dfs": {},
+            if do_resume:
+                snap_global = copy.deepcopy(self.study_global_snapshot)
+                snap_qc = dict(self.study_qc_config)
+                snap_overrides = copy.deepcopy(self.study_overrides)
+                self._study_export_artifacts.clear()
+                self.study_selected_keys = list(valid_keys)
+
+                pending_keys: list[str] = []
+                next_results: dict[str, dict[str, Any]] = {}
+                for k in valid_keys:
+                    existing = self.study_results.get(k)
+                    if existing is not None and existing.get("status") in ("ok", "flagged", "error"):
+                        next_results[k] = existing
+                    else:
+                        lbl = str(self.recording_catalog[k].get("label") or k)
+                        pt, nt = parse_participant_and_night(k, lbl)
+                        ov = snap_overrides.get(k)
+                        audit = build_override_audit_str(snap_global, ov)
+                        next_results[k] = {
+                            "recording_key": k,
+                            "label": lbl,
+                            "participant": pt,
+                            "night": nt,
+                            "status": "pending",
+                            "error_msg": "",
+                            "tst_min": None,
+                            "se_pct": None,
+                            "overall_clean_pct": None,
+                            "n_awakenings": 0,
+                            "completed_awakenings": 0,
+                            "processing_stage": "",
+                            "step_progress": 0.0,
+                            "n_flagged": 0,
+                            "awakenings_qc": [],
+                            "has_overrides": bool(audit),
+                            "overrides_applied": audit,
+                            "dfs": {},
+                        }
+                        pending_keys.append(k)
+                if not pending_keys:
+                    raise ValueError("All selected recordings are already completed.")
+                self.study_results = next_results
+                already_done = len(valid_keys) - len(pending_keys)
+            else:
+                self.study_qc_config = {
+                    "min_clean_pct": req_pct,
+                    "min_clean_epochs": req_ep,
                 }
+                # Never overwrite the global study baseline while a per-recording drill-down is active.
+                if self.drilldown_recording_key is None:
+                    self.study_global_snapshot = self._snapshot_current_global_locked()
+                snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+                snap_qc = dict(self.study_qc_config)
+                snap_overrides = copy.deepcopy(self.study_overrides)
+
+                self.study_selected_keys = list(valid_keys)
+                self._clear_study_module_cache_locked()
+                for k in valid_keys:
+                    self._study_reprocess_seq[k] = self._study_reprocess_seq.get(k, 0) + 1
+                    self._active_reprocess_jobs.pop(k, None)
+                self.study_results = {}
+                for k in valid_keys:
+                    lbl = str(self.recording_catalog[k].get("label") or k)
+                    pt, nt = parse_participant_and_night(k, lbl)
+                    ov = snap_overrides.get(k)
+                    audit = build_override_audit_str(snap_global, ov)
+                    self.study_results[k] = {
+                        "recording_key": k,
+                        "label": lbl,
+                        "participant": pt,
+                        "night": nt,
+                        "status": "pending",
+                        "error_msg": "",
+                        "tst_min": None,
+                        "se_pct": None,
+                        "overall_clean_pct": None,
+                        "n_awakenings": 0,
+                        "completed_awakenings": 0,
+                        "processing_stage": "",
+                        "step_progress": 0.0,
+                        "n_flagged": 0,
+                        "awakenings_qc": [],
+                        "has_overrides": bool(audit),
+                        "overrides_applied": audit,
+                        "dfs": {},
+                    }
+                pending_keys = list(valid_keys)
+                already_done = 0
+
+            snap_catalog = {k: self.recording_catalog[k] for k in pending_keys}
             self.study_cancel_event.clear()
 
         job_id = self._create_job("study_batch", "Multi-Subject Batch Study")
@@ -3064,75 +3359,140 @@ class PreAwakeningManager:
 
         def _worker() -> None:
             try:
-                total = len(valid_keys)
-                for idx, rk in enumerate(valid_keys):
+                total_all = len(valid_keys)
+                total_pending = len(pending_keys)
+                eta_tracker = RecordingEtaTracker()
+
+                for p_idx, rk in enumerate(pending_keys):
+                    done_before = already_done + p_idx
                     if self.study_cancel_event.is_set():
+                        rem_pending = total_all - done_before
                         self._update_job(
                             job_id,
-                            pct=int(round(100.0 * idx / max(1, total))),
+                            pct=int(round(100.0 * done_before / max(1, total_all))),
                             status="cancelled",
-                            subtitle=f"Stopped cleanly after {idx} of {total} recording(s).",
-                            completed_count=idx,
+                            subtitle=f"Stopped cleanly after {done_before} of {total_all} recording(s) ({rem_pending} pending).",
+                            completed_count=done_before,
+                            bump_matrix_rev=True,
+                            eta_sec=None,
+                            eta_mode="",
+                            active_rec_key="",
+                            active_stage="",
+                            active_step_progress=0.0,
+                            active_completed_aw=0,
+                            active_n_aw=0,
                         )
                         return
 
                     sess = snap_catalog[rk]
                     lbl = str(sess.get("label") or rk)
+                    rec_t0 = time.monotonic()
+                    rem_after = total_pending - p_idx - 1
                     with self._lock:
                         cur_row = self.study_results.get(rk)
                         if cur_row is not None:
                             cur_row["status"] = "processing"
                             cur_row["processing_stage"] = "loading"
+                            cur_row["step_progress"] = 0.08
                     stop_pending = self.study_cancel_event.is_set()
+                    eta_sec, eta_mode = (None, "") if stop_pending else eta_tracker.estimate(rem_after, 0.0)
                     self._update_job(
                         job_id,
-                        pct=int(round(100.0 * idx / max(1, total))),
+                        pct=int(round(100.0 * done_before / max(1, total_all))),
                         subtitle=(
                             f"Waiting for last participant QC... ({lbl})"
                             if stop_pending
-                            else f"Processing {idx + 1} of {total}: {lbl}..."
+                            else f"Processing {done_before + 1} of {total_all}: {lbl} (Loading)..."
                         ),
-                        completed_count=idx,
+                        completed_count=done_before,
                         bump_matrix_rev=True,
+                        eta_sec=eta_sec,
+                        eta_mode=eta_mode,
+                        active_rec_key=rk,
+                        active_stage="loading",
+                        active_step_progress=0.08,
+                        active_completed_aw=0,
+                        active_n_aw=0,
                     )
 
+                    last_state: dict[str, Any] = {"stage": "loading", "meta": (None, None, 0)}
+
                     def _on_rec_progress(prog: dict[str, Any]) -> None:
-                        stage = str(prog.get("stage") or "")
-                        n_aw = int(prog.get("n_awakenings") or 0)
+                        stage = str(prog.get("stage") or "loading")
+                        step_prog = round(max(0.0, min(1.0, float(prog.get("step_progress") or 0.0))), 3)
+                        prog_n_aw = prog.get("n_awakenings")
                         comp_aw = int(prog.get("completed_awakenings") or 0)
                         with self._lock:
                             row = self.study_results.get(rk)
                             if row is not None and row.get("status") == "processing":
-                                row["tst_min"] = prog.get("tst_min")
-                                row["se_pct"] = prog.get("se_pct")
-                                row["overall_clean_pct"] = prog.get("overall_clean_pct")
-                                row["n_awakenings"] = n_aw
+                                if prog.get("tst_min") is not None:
+                                    row["tst_min"] = prog.get("tst_min")
+                                if prog.get("se_pct") is not None:
+                                    row["se_pct"] = prog.get("se_pct")
+                                if prog.get("overall_clean_pct") is not None or stage == "awakenings":
+                                    row["overall_clean_pct"] = prog.get("overall_clean_pct")
+                                if prog_n_aw is not None:
+                                    row["n_awakenings"] = int(prog_n_aw)
                                 row["completed_awakenings"] = comp_aw
                                 row["n_flagged"] = int(prog.get("n_flagged") or 0)
                                 row["awakenings_qc"] = list(prog.get("awakenings_qc") or [])
                                 row["processing_stage"] = stage
+                                row["step_progress"] = step_prog
+                                n_aw = int(row.get("n_awakenings") or 0)
+                                cur_meta = (row.get("tst_min"), row.get("se_pct"), n_aw)
+                            else:
+                                n_aw = int(prog_n_aw or 0)
+                                cur_meta = (None, None, n_aw)
+
+                        if stage == "loading":
+                            rec_frac = 0.08 * step_prog
+                        elif stage == "preprocessing":
+                            rec_frac = 0.08 + 0.42 * step_prog
+                        else:
+                            rec_frac = 0.50 + 0.48 * (comp_aw / max(1, n_aw))
+
+                        should_bump = (
+                            (stage != last_state["stage"])
+                            or (stage == "awakenings")
+                            or (cur_meta != last_state["meta"])
+                        )
+                        last_state["stage"] = stage
+                        last_state["meta"] = cur_meta
+
                         stopping_now = self.study_cancel_event.is_set()
-                        if stage == "preprocessing":
-                            rec_frac = 0.05
+                        eta_s, eta_m = (None, "") if stopping_now else eta_tracker.estimate(rem_after, rec_frac)
+                        if stage == "loading":
+                            sub = (
+                                f"Waiting for last participant QC... ({lbl} · Loading)"
+                                if stopping_now
+                                else f"Processing {done_before + 1} of {total_all}: {lbl} (Loading)..."
+                            )
+                        elif stage == "preprocessing":
                             sub = (
                                 f"Waiting for last participant QC... ({lbl} · Preprocessing {n_aw} awakenings)"
                                 if stopping_now
-                                else f"Processing {idx + 1} of {total}: {lbl} (Preprocessing {n_aw} awakenings)..."
+                                else f"Processing {done_before + 1} of {total_all}: {lbl} (Preprocessing {n_aw} awakenings)..."
                             )
                         else:
-                            rec_frac = min(0.95, 0.05 + 0.90 * comp_aw / max(1, n_aw))
                             sub = (
                                 f"Waiting for last participant QC... ({lbl} · Awakening {comp_aw}/{n_aw})"
                                 if stopping_now
-                                else f"Processing {idx + 1} of {total}: {lbl} (Awakening {comp_aw}/{n_aw})..."
+                                else f"Processing {done_before + 1} of {total_all}: {lbl} (Awakening {comp_aw}/{n_aw})..."
                             )
-                        pct_val = int(round(100.0 * (idx + rec_frac) / max(1, total)))
+                        pct_val = int(round(100.0 * (done_before + rec_frac) / max(1, total_all)))
                         self._update_job(
                             job_id,
                             pct=pct_val,
                             subtitle=sub,
-                            completed_count=idx,
-                            bump_matrix_rev=True,
+                            completed_count=done_before,
+                            bump_matrix_rev=should_bump,
+                            eta_sec=eta_s,
+                            eta_mode=eta_m,
+                            active_rec_key=rk,
+                            active_stage=stage,
+                            active_step_progress=step_prog,
+                            active_completed_aw=comp_aw,
+                            active_n_aw=n_aw,
                         )
 
                     res_rec = process_single_study_recording(
@@ -3147,27 +3507,49 @@ class PreAwakeningManager:
                         staging_cache_put=self._study_staging_cache_put,
                         on_progress=_on_rec_progress,
                     )
+                    eta_tracker.record_duration(time.monotonic() - rec_t0)
                     with self._lock:
                         self.study_results[rk] = res_rec
+                    done_now = done_before + 1
+                    rem_left = total_pending - p_idx - 1
                     stopping_after = self.study_cancel_event.is_set()
+                    next_eta_s, next_eta_m = (
+                        (None, "")
+                        if (stopping_after or rem_left <= 0)
+                        else eta_tracker.estimate(rem_left, 1.0)
+                    )
                     self._update_job(
                         job_id,
-                        pct=int(round(100.0 * (idx + 1) / max(1, total))),
+                        pct=int(round(100.0 * done_now / max(1, total_all))),
                         subtitle=(
                             f"Stopping after completing {lbl}..."
                             if stopping_after
-                            else f"Completed {idx + 1} of {total}: {lbl}"
+                            else f"Completed {done_now} of {total_all}: {lbl}"
                         ),
-                        completed_count=idx + 1,
+                        completed_count=done_now,
                         bump_matrix_rev=True,
+                        eta_sec=next_eta_s,
+                        eta_mode=next_eta_m,
+                        active_rec_key="",
+                        active_stage="",
+                        active_step_progress=0.0,
+                        active_completed_aw=0,
+                        active_n_aw=0,
                     )
 
                 self._update_job(
                     job_id,
                     pct=100,
                     status="done",
-                    subtitle=f"Batch study complete ({total} recording(s) processed).",
-                    completed_count=total,
+                    subtitle=f"Batch study complete ({total_all} recording(s) processed).",
+                    completed_count=total_all,
+                    eta_sec=None,
+                    eta_mode="",
+                    active_rec_key="",
+                    active_stage="",
+                    active_step_progress=0.0,
+                    active_completed_aw=0,
+                    active_n_aw=0,
                 )
             except Exception as exc:
                 with self._lock:
@@ -3176,12 +3558,20 @@ class PreAwakeningManager:
                             r["status"] = "error"
                             r["error_msg"] = str(exc)
                             r["processing_stage"] = ""
+                            r["step_progress"] = 0.0
                 self._update_job(
                     job_id,
                     status="error",
                     error=str(exc),
                     subtitle=f"Batch failed: {exc}",
                     bump_matrix_rev=True,
+                    eta_sec=None,
+                    eta_mode="",
+                    active_rec_key="",
+                    active_stage="",
+                    active_step_progress=0.0,
+                    active_completed_aw=0,
+                    active_n_aw=0,
                 )
             finally:
                 with self._lock:
@@ -3197,7 +3587,12 @@ class PreAwakeningManager:
         with self._lock:
             active_id = self._active_study_job_id
         if active_id:
-            self._update_job(active_id, subtitle="Waiting for last participant QC...")
+            self._update_job(
+                active_id,
+                subtitle="Waiting for last participant QC...",
+                eta_sec=None,
+                eta_mode="",
+            )
         return {"cancelling": True, "stopping": True}
 
     def _get_active_reprocess_jobs_locked(self) -> list[dict[str, str]]:
@@ -3213,6 +3608,33 @@ class PreAwakeningManager:
         for rk in stale_keys:
             self._active_reprocess_jobs.pop(rk, None)
         return active
+
+    def _invalidate_study_recording_modules_locked(self, rec_key: str) -> None:
+        """Remove cached Phase 2 module outputs for ``rec_key`` (caller holds ``_lock``)."""
+        stale_keys = [k for k in self.study_module_cache if k and k[0] == rec_key]
+        for k in stale_keys:
+            self.study_module_cache.pop(k, None)
+        rec_res = self.study_results.get(rec_key)
+        if isinstance(rec_res, dict):
+            dfs = rec_res.get("dfs")
+            if isinstance(dfs, dict):
+                rec_res["dfs"] = {sk: df for sk, df in dfs.items() if sk in STUDY_PHASE1_SHEETS}
+            rec_res["group_cache"] = []
+
+    def _clear_study_module_cache_locked(self) -> None:
+        """Clear all Phase 2 module caches/artifacts and cancel stale export jobs (caller holds ``_lock``)."""
+        self.study_module_cache.clear()
+        self._study_export_artifacts.clear()
+        self._study_export_epoch += 1
+        self.study_export_cancel_event.set()
+
+    def _has_active_study_export_locked(self) -> bool:
+        """Return True if a Batch Study export job is currently running."""
+        with self._jobs_lock:
+            return any(
+                j.get("status") == "running" and j.get("kind") == "study_export"
+                for j in self.jobs.values()
+            )
 
     def _has_active_study_processing_locked(self) -> bool:
         """Return True if any Batch Study participant or background recalculation is running (caller holds ``_lock``)."""
@@ -3230,6 +3652,40 @@ class PreAwakeningManager:
         """Serialize Batch Study overview and optional 200-row sheet previews under ``_lock``."""
         with self._lock:
             keys = list(self.study_selected_keys or self.study_results.keys())
+            extra_sheet_dfs: dict[str, list[pd.DataFrame]] | None = None
+            computed_sheets: set[str] | None = None
+            if include_sheets:
+                computed_sheets = set(STUDY_PHASE1_SHEETS)
+                extra_sheet_dfs = {m: [] for m in STUDY_DOWNSTREAM_MODULES}
+                snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+                completed_rks = [
+                    rk for rk in keys
+                    if (self.study_results.get(rk) or {}).get("status") in ("ok", "flagged")
+                    and (self.study_results.get(rk) or {}).get("base_config_sig") is not None
+                ]
+                if completed_rks:
+                    for mod in STUDY_DOWNSTREAM_MODULES:
+                        all_cached = True
+                        mod_parts: list[pd.DataFrame] = []
+                        for rk in completed_rks:
+                            rec_res = self.study_results[rk]
+                            ck = build_study_module_cache_key(
+                                rk,
+                                mod,
+                                rec_res.get("base_config_sig"),
+                                snap_global,
+                                self.study_overrides.get(rk),
+                            )
+                            entry = self.study_module_cache.get(ck)
+                            if entry is None:
+                                all_cached = False
+                                break
+                            df_p = entry.get("df")
+                            if df_p is not None and not df_p.empty:
+                                mod_parts.append(df_p)
+                        if all_cached:
+                            computed_sheets.add(mod)
+                            extra_sheet_dfs[mod] = mod_parts
             payload = build_study_result_payload(
                 keys=keys,
                 study_results=self.study_results,
@@ -3237,9 +3693,14 @@ class PreAwakeningManager:
                 drilldown_recording_key=self.drilldown_recording_key,
                 data_dir=self.data_dir,
                 include_sheets=include_sheets,
+                extra_sheet_dfs=extra_sheet_dfs,
+                computed_sheets=computed_sheets,
             )
             payload["active_reprocess_jobs"] = self._get_active_reprocess_jobs_locked()
             payload["has_processing"] = self._has_active_study_processing_locked()
+            payload["has_export_running"] = self._has_active_study_export_locked()
+            payload["active_study_export_job_id"] = self._get_running_study_job_id_locked("study_export")
+            payload.update(self._summarize_study_resume_locked())
             return payload
 
     def enter_study_drilldown(
@@ -3544,6 +4005,7 @@ class PreAwakeningManager:
             snap_qc = dict(self.study_qc_config)
 
             if background:
+                self._invalidate_study_recording_modules_locked(rec_key)
                 if rec_key not in self.study_selected_keys:
                     self.study_selected_keys.append(rec_key)
                 gen = self._study_reprocess_seq.get(rec_key, 0) + 1
@@ -3566,6 +4028,7 @@ class PreAwakeningManager:
                     "n_awakenings": int(prev_row.get("n_awakenings") or (len(preloaded) if preloaded else 0)),
                     "completed_awakenings": 0,
                     "processing_stage": "recalculating",
+                    "step_progress": 0.08,
                     "n_flagged": 0,
                     "awakenings_qc": [],
                     "has_overrides": bool(audit_now),
@@ -3586,35 +4049,65 @@ class PreAwakeningManager:
 
                 def _reprocess_worker() -> None:
                     try:
+                        last_reproc = {"stage": "recalculating", "meta": (None, None, 0)}
+
                         def _on_rec_progress(prog: dict[str, Any]) -> None:
-                            stage = str(prog.get("stage") or "")
-                            n_aw = int(prog.get("n_awakenings") or 0)
+                            stage = str(prog.get("stage") or "loading")
+                            step_prog = round(max(0.0, min(1.0, float(prog.get("step_progress") or 0.0))), 3)
+                            prog_n_aw = prog.get("n_awakenings")
                             comp_aw = int(prog.get("completed_awakenings") or 0)
                             with self._lock:
                                 if self._study_reprocess_seq.get(rec_key) != gen:
                                     return
                                 row = self.study_results.get(rec_key)
                                 if row is not None and row.get("status") == "processing":
-                                    row["tst_min"] = prog.get("tst_min")
-                                    row["se_pct"] = prog.get("se_pct")
-                                    row["overall_clean_pct"] = prog.get("overall_clean_pct")
-                                    row["n_awakenings"] = n_aw
+                                    if prog.get("tst_min") is not None:
+                                        row["tst_min"] = prog.get("tst_min")
+                                    if prog.get("se_pct") is not None:
+                                        row["se_pct"] = prog.get("se_pct")
+                                    if prog.get("overall_clean_pct") is not None or stage == "awakenings":
+                                        row["overall_clean_pct"] = prog.get("overall_clean_pct")
+                                    if prog_n_aw is not None:
+                                        row["n_awakenings"] = int(prog_n_aw)
                                     row["completed_awakenings"] = comp_aw
                                     row["n_flagged"] = int(prog.get("n_flagged") or 0)
                                     row["awakenings_qc"] = list(prog.get("awakenings_qc") or [])
                                     row["processing_stage"] = stage
-                            if stage == "preprocessing":
-                                pct_val = 10
+                                    row["step_progress"] = step_prog
+                                    n_aw = int(row.get("n_awakenings") or 0)
+                                    cur_meta = (row.get("tst_min"), row.get("se_pct"), n_aw)
+                                else:
+                                    n_aw = int(prog_n_aw or 0)
+                                    cur_meta = (None, None, n_aw)
+
+                            if stage == "loading":
+                                pct_val = int(round(8.0 * step_prog))
+                                sub = f"Recalculating {lbl} (Loading)..."
+                            elif stage == "preprocessing":
+                                pct_val = int(round(8.0 + 42.0 * step_prog))
                                 sub = f"Recalculating {lbl} (Preprocessing {n_aw} awakenings)..."
                             else:
-                                pct_val = int(round(10.0 + 88.0 * comp_aw / max(1, n_aw)))
+                                pct_val = int(round(50.0 + 48.0 * comp_aw / max(1, n_aw)))
                                 sub = f"Recalculating {lbl} (Awakening {comp_aw}/{n_aw})..."
+
+                            should_bump = (
+                                (stage != last_reproc["stage"])
+                                or (stage == "awakenings")
+                                or (cur_meta != last_reproc["meta"])
+                            )
+                            last_reproc["stage"] = stage
+                            last_reproc["meta"] = cur_meta
                             self._update_job(
                                 job_id,
                                 pct=pct_val,
                                 subtitle=sub,
                                 completed_count=comp_aw,
-                                bump_matrix_rev=True,
+                                bump_matrix_rev=should_bump,
+                                active_rec_key=rec_key,
+                                active_stage=stage,
+                                active_step_progress=step_prog,
+                                active_completed_aw=comp_aw,
+                                active_n_aw=n_aw,
                             )
 
                         res_rec_bg = process_single_study_recording(
@@ -3642,6 +4135,11 @@ class PreAwakeningManager:
                             status="done",
                             subtitle=f"Updated {lbl}",
                             bump_matrix_rev=True,
+                            active_rec_key="",
+                            active_stage="",
+                            active_step_progress=0.0,
+                            active_completed_aw=0,
+                            active_n_aw=0,
                         )
                     except Exception as exc:
                         with self._lock:
@@ -3651,6 +4149,7 @@ class PreAwakeningManager:
                                     row["status"] = "error"
                                     row["error_msg"] = str(exc)
                                     row["processing_stage"] = ""
+                                    row["step_progress"] = 0.0
                             if self._active_reprocess_jobs.get(rec_key) == job_id:
                                 self._active_reprocess_jobs.pop(rec_key, None)
                         self._update_job(
@@ -3659,6 +4158,11 @@ class PreAwakeningManager:
                             error=str(exc),
                             subtitle=f"Recalculation failed: {exc}",
                             bump_matrix_rev=True,
+                            active_rec_key="",
+                            active_stage="",
+                            active_step_progress=0.0,
+                            active_completed_aw=0,
+                            active_n_aw=0,
                         )
 
                 threading.Thread(target=_reprocess_worker, daemon=True).start()
@@ -3668,6 +4172,9 @@ class PreAwakeningManager:
                 res["reprocess_job_id"] = job_id
                 res["reprocessing_recording_key"] = rec_key
                 return res
+
+            self._invalidate_study_recording_modules_locked(rec_key)
+            self._study_reprocess_seq[rec_key] = self._study_reprocess_seq.get(rec_key, 0) + 1
 
         res_rec = process_single_study_recording(
             rec_key=rec_key,
@@ -3708,7 +4215,523 @@ class PreAwakeningManager:
             if not rk or rk not in self.recording_catalog:
                 raise ValueError("No active drill-down recording to reset.")
             self.study_overrides.pop(rk, None)
+            self._invalidate_study_recording_modules_locked(rk)
         return self.enter_study_drilldown(rk, segment_idx=self.active_segment_idx, _preserve_baseline=True)
+
+    @staticmethod
+    def _modules_for_group_figure(figure: str, params: dict[str, Any] | None = None) -> list[str]:
+        """Return minimal downstream module list required to render Group Figure ``figure``."""
+        fig_k = str(figure or "psd").strip().lower()
+        p = params or {}
+        if fig_k == "psd":
+            return ["bandpower", "aperiodic"]
+        if fig_k == "topomap":
+            return ["bandpower"]
+        if fig_k == "trajectory":
+            m = str(p.get("metric") or "SWA")
+            if m in ("LZC", "Spectral_Entropy", "Hjorth_Complexity"):
+                return ["complexity"]
+            if m in ("Heart_Rate", "Chin_EMG_RMS"):
+                return ["physiology"]
+            return ["trajectory"]
+        if fig_k == "spectrogram":
+            return ["stft"]
+        if fig_k == "biomarker":
+            bio = str(p.get("biomarker") or "rem_density_per_min")
+            if bio in ("rem_density_per_min", "rem_3s_density_pct", "phasic_rem_pct"):
+                return ["rem"]
+            if bio in ("spindle_density", "so_density", "so_spindle_mvl"):
+                return ["micro"]
+            if bio in ("lzc", "spectral_entropy"):
+                return ["complexity"]
+            if bio == "aperiodic_exponent":
+                return ["aperiodic"]
+            if bio in ("posterior_hot_zone", "frontal_alpha_asymmetry"):
+                return ["asymmetry"]
+            if bio in ("heart_rate_bpm", "hrv_rmssd_ms", "rem_atonia_index"):
+                return ["physiology"]
+            return ["rem"]
+        if fig_k == "wpli":
+            return ["connectivity"]
+        return []
+
+    def _ensure_study_modules_computed(
+        self,
+        keys: list[str],
+        modules: Sequence[str],
+        *,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> bool:
+        """Compute and cache missing Phase 2 ``modules`` for completed study recordings unlocked.
+
+        Returns ``True`` if all recordings finished without cancellation, ``False`` if cancelled.
+        """
+        req_mods = [m for m in dict.fromkeys(str(x).strip().lower() for x in modules) if m in STUDY_CACHEABLE_MODULES]
+        if not req_mods:
+            return True
+
+        with self._lock:
+            snap_epoch = self._study_export_epoch
+            snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+            snap_qc = dict(self.study_qc_config)
+            snap_overrides = copy.deepcopy(self.study_overrides)
+            snap_catalog = {k: self.recording_catalog[k] for k in keys if k in self.recording_catalog}
+            completed_recs: list[tuple[str, str, str, tuple[Any, ...] | None, int]] = []
+            for rk in keys:
+                rec_res = self.study_results.get(rk)
+                if not rec_res or rec_res.get("status") not in ("ok", "flagged"):
+                    continue
+                if rk not in snap_catalog:
+                    continue
+                completed_recs.append((
+                    rk,
+                    str(rec_res.get("label") or rk),
+                    str(rec_res["status"]),
+                    rec_res.get("base_config_sig"),
+                    int(self._study_reprocess_seq.get(rk, 0)),
+                ))
+
+        total = len(completed_recs)
+        if total == 0:
+            return True
+
+        with self._lock:
+            uncached_total = 0
+            for rk, _, _, base_sig, _ in completed_recs:
+                if base_sig is None:
+                    uncached_total += 1
+                else:
+                    rec_ov = snap_overrides.get(rk)
+                    if any(
+                        build_study_module_cache_key(rk, m, base_sig, snap_global, rec_ov) not in self.study_module_cache
+                        for m in req_mods
+                    ):
+                        uncached_total += 1
+
+        eta_tracker = RecordingEtaTracker()
+        uncached_done = 0
+
+        for idx, (rk, lbl, rec_status, base_sig, rec_seq) in enumerate(completed_recs):
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+
+            rec_ov = snap_overrides.get(rk)
+            with self._lock:
+                if base_sig is None:
+                    missing = list(req_mods)
+                else:
+                    missing = [
+                        m for m in req_mods
+                        if build_study_module_cache_key(rk, m, base_sig, snap_global, rec_ov) not in self.study_module_cache
+                    ]
+
+            if not missing:
+                if on_progress is not None:
+                    rem_uncached = max(0, uncached_total - uncached_done)
+                    if rem_uncached <= 0:
+                        eta_s, eta_m = (None, "")
+                    else:
+                        eta_s, eta_m = eta_tracker.estimate(max(0, rem_uncached - 1), 0.0)
+                    on_progress({
+                        "rec_idx": idx,
+                        "total": total,
+                        "label": lbl,
+                        "cached": True,
+                        "rec_frac": 1.0,
+                        "eta_sec": eta_s,
+                        "eta_mode": eta_m,
+                    })
+                continue
+
+            rec_t0 = time.monotonic()
+            rem_after = max(0, uncached_total - uncached_done - 1)
+            if on_progress is not None:
+                eta_s, eta_m = eta_tracker.estimate(rem_after, 0.05)
+                on_progress({
+                    "rec_idx": idx,
+                    "total": total,
+                    "label": lbl,
+                    "cached": False,
+                    "rec_frac": 0.05,
+                    "completed_awakenings": 0,
+                    "n_awakenings": 0,
+                    "eta_sec": eta_s,
+                    "eta_mode": eta_m,
+                })
+
+            def _on_mod_prog(prog: dict[str, Any]) -> None:
+                if on_progress is None:
+                    return
+                comp_aw = int(prog.get("completed_awakenings") or 0)
+                n_aw = int(prog.get("n_awakenings") or 0)
+                rec_frac = min(0.95, 0.05 + 0.90 * comp_aw / max(1, n_aw))
+                eta_s, eta_m = eta_tracker.estimate(rem_after, rec_frac)
+                on_progress({
+                    "rec_idx": idx,
+                    "total": total,
+                    "label": lbl,
+                    "cached": False,
+                    "rec_frac": rec_frac,
+                    "completed_awakenings": comp_aw,
+                    "n_awakenings": n_aw,
+                    "eta_sec": eta_s,
+                    "eta_mode": eta_m,
+                })
+
+            res_mods = compute_study_recording_modules(
+                rec_key=rk,
+                sess=snap_catalog[rk],
+                global_cfg=snap_global,
+                rec_override=rec_ov,
+                qc_cfg=snap_qc,
+                modules=missing,
+                rec_status=rec_status,
+                prep_cache_get=self._study_prep_cache_get,
+                prep_cache_put=self._study_prep_cache_put,
+                staging_cache_get=self._study_staging_cache_get,
+                staging_cache_put=self._study_staging_cache_put,
+                cancel_check=(cancel_event.is_set if cancel_event is not None else None),
+                on_progress=_on_mod_prog,
+            )
+            if res_mods.get("cancelled") or (cancel_event is not None and cancel_event.is_set()):
+                return False
+
+            eta_tracker.record_duration(time.monotonic() - rec_t0)
+            uncached_done += 1
+
+            with self._lock:
+                if self._study_export_epoch != snap_epoch or self._study_reprocess_seq.get(rk, 0) != rec_seq:
+                    return False
+                base_sig_final = res_mods.get("base_config_sig") or base_sig
+                if rk in self.study_results and self.study_results[rk].get("base_config_sig") is None:
+                    self.study_results[rk]["base_config_sig"] = base_sig_final
+                tables_map = res_mods.get("tables") or {}
+                patches_map = res_mods.get("group_patches") or {}
+                for m in missing:
+                    ck = build_study_module_cache_key(rk, m, base_sig_final, snap_global, rec_ov)
+                    self.study_module_cache[ck] = {
+                        "df": tables_map.get(m, pd.DataFrame()),
+                        "group_patch": patches_map.get(m, []),
+                    }
+
+            if on_progress is not None:
+                rem_left = max(0, uncached_total - uncached_done)
+                if rem_left <= 0:
+                    eta_s, eta_m = (None, "")
+                else:
+                    eta_s, eta_m = eta_tracker.estimate(rem_left, 1.0)
+                on_progress({
+                    "rec_idx": idx,
+                    "total": total,
+                    "label": lbl,
+                    "cached": False,
+                    "rec_frac": 1.0,
+                    "eta_sec": eta_s,
+                    "eta_mode": eta_m,
+                })
+
+        return True
+
+    def _package_study_export_locked(
+        self,
+        *,
+        fmt: str = "xlsx",
+        sheets: list[str] | None = None,
+        filename: str | None = None,
+        wide_scope: str = "summary",
+    ) -> tuple[bytes, str, str, int]:
+        """Assemble selected Phase 1 & cached Phase 2 sheets and serialize export bytes (caller holds ``_lock``)."""
+        if not self.study_results:
+            raise ValueError("Run Batch Study Analysis before exporting.")
+        if self._has_active_study_processing_locked():
+            raise ValueError("A participant recalculation is still in progress. Please wait a moment for it to finish before exporting.")
+        keys = list(self.study_selected_keys or self.study_results.keys())
+        sel_sheets = list(self.STUDY_SHEET_LABELS.keys())
+        if sheets:
+            sel_set = set(sheets)
+            sel_sheets = [sk for sk in sel_sheets if sk in sel_set]
+        if not sel_sheets:
+            raise ValueError("Select at least one sheet to export.")
+
+        snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
+        merged_sheets: list[tuple[str, str, pd.DataFrame]] = []
+        for sk in sel_sheets:
+            parts: list[pd.DataFrame] = []
+            for rk in keys:
+                rec_res = self.study_results.get(rk)
+                if not rec_res:
+                    continue
+                if sk in STUDY_PHASE1_SHEETS:
+                    df_p = (rec_res.get("dfs") or {}).get(sk)
+                elif rec_res.get("status") in ("ok", "flagged"):
+                    base_sig = rec_res.get("base_config_sig")
+                    if base_sig is None:
+                        df_p = None
+                    else:
+                        ck = build_study_module_cache_key(
+                            rk, sk, base_sig, snap_global, self.study_overrides.get(rk)
+                        )
+                        entry = self.study_module_cache.get(ck)
+                        df_p = entry.get("df") if entry is not None else None
+                else:
+                    df_p = None
+                if df_p is not None and not df_p.empty:
+                    parts.append(df_p)
+            if parts:
+                merged_sheets.append((sk, self.STUDY_SHEET_LABELS[sk], pd.concat(parts, ignore_index=True)))
+
+        if not merged_sheets:
+            raise ValueError("No rows available to export for the selected sheets.")
+
+        folder_name = Path(self.data_dir).name if self.data_dir else "Study"
+        safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
+
+        wide_sheets_map: dict[str, pd.DataFrame] | None = None
+        if str(fmt or "xlsx").strip().lower() == "xlsx_wide":
+            wide_sheets_map = {sk: df for sk, _, df in merged_sheets}
+            # Always supply "qc" to build_wide_awakening_table so QC-flagged rows still highlight.
+            if "qc" not in wide_sheets_map:
+                qc_parts = [
+                    (self.study_results[rk].get("dfs") or {}).get("qc")
+                    for rk in keys
+                    if self.study_results.get(rk)
+                ]
+                qc_parts = [p for p in qc_parts if p is not None and not p.empty]
+                if qc_parts:
+                    wide_sheets_map["qc"] = pd.concat(qc_parts, ignore_index=True)
+
+        return package_multi_table_export(
+            merged_sheets,
+            fmt=fmt,
+            safe_stem=safe_stem,
+            summary_suffix="BatchStudy_Master",
+            wide_suffix="BatchStudy_Wide",
+            wide_sheet_name="BatchStudy_Wide",
+            is_study=True,
+            highlight_flagged=True,
+            wide_scope=wide_scope,
+            wide_sheets_map=wide_sheets_map,
+            selected_groups=sel_sheets,
+            filename=filename,
+        )
+
+    def check_study_export_safety(
+        self,
+        fmt: str = "xlsx",
+        sheets: list[str] | None = None,
+        save_dir: str = ".",
+        filename: str | None = None,
+        wide_scope: str = "summary",
+    ) -> dict[str, Any]:
+        """Pre-flight writability, input-folder, and collision check before Batch Study Phase 2 export."""
+        with self._lock:
+            if not self.study_results:
+                raise ValueError("Run Batch Study Analysis before exporting.")
+            sel_sheets = list(self.STUDY_SHEET_LABELS.keys())
+            if sheets:
+                sel_set = set(sheets)
+                sel_sheets = [sk for sk in sel_sheets if sk in sel_set]
+            if not sel_sheets:
+                raise ValueError("Select at least one sheet to export.")
+            folder_name = Path(self.data_dir).name if self.data_dir else "Study"
+            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
+            clean_name, _ = resolve_multi_table_export_filename(
+                fmt,
+                len(sel_sheets),
+                safe_stem,
+                "BatchStudy_Master",
+                "BatchStudy_Wide",
+                filename=filename,
+            )
+            input_dirs, source_files = self._collect_input_safety_refs_locked(study_mode=True)
+        return check_export_safety(
+            save_dir or ".",
+            [clean_name],
+            input_dirs=input_dirs,
+            source_files=source_files,
+        )
+
+    def start_study_export_job(
+        self,
+        *,
+        mode: str = "save",
+        fmt: str = "xlsx",
+        sheets: list[str] | None = None,
+        save_dir: str | None = None,
+        filename: str | None = None,
+        wide_scope: str = "summary",
+    ) -> str:
+        """Start background Phase 2 computation for selected sheets and package/save export."""
+        mode_norm = "download" if str(mode or "save").strip().lower() == "download" else "save"
+        if mode_norm == "save":
+            writable, write_err = check_dir_writable(save_dir or ".", create=True)
+            if not writable:
+                raise PermissionError(write_err or f"Output folder is not writable: {save_dir}")
+        with self._lock:
+            if not self.study_results:
+                raise ValueError("Run Batch Study Analysis before exporting.")
+            if self._has_active_study_processing_locked():
+                raise ValueError("A participant recalculation is still in progress. Please wait a moment for it to finish before exporting.")
+            if self._has_active_study_export_locked():
+                raise ValueError("An export is already in progress.")
+            keys = list(self.study_selected_keys or self.study_results.keys())
+            sel_sheets = list(self.STUDY_SHEET_LABELS.keys())
+            if sheets:
+                sel_set = set(sheets)
+                sel_sheets = [sk for sk in sel_sheets if sk in sel_set]
+            if not sel_sheets:
+                raise ValueError("Select at least one sheet to export.")
+            downstream_mods = [sk for sk in sel_sheets if sk in STUDY_DOWNSTREAM_MODULES]
+            self.study_export_cancel_event.clear()
+
+        job_id = self._create_job("study_export", "Batch Study Export")
+        with self._lock:
+            self._active_study_export_job_id = job_id
+
+        def _worker() -> None:
+            try:
+                if downstream_mods:
+                    def _on_export_prog(prog: dict[str, Any]) -> None:
+                        rec_idx = int(prog.get("rec_idx") or 0)
+                        total = max(1, int(prog.get("total") or 1))
+                        lbl = str(prog.get("label") or "")
+                        rec_frac = float(prog.get("rec_frac") or 0.0)
+                        pct_val = int(round(88.0 * (rec_idx + rec_frac) / total))
+                        if self.study_export_cancel_event.is_set():
+                            sub = f"Stopping export cleanly... ({lbl})"
+                            eta_s, eta_m = (None, "")
+                        elif prog.get("cached"):
+                            sub = f"Reusing cached analyses {rec_idx + 1} of {total}: {lbl}"
+                            eta_s = prog.get("eta_sec")
+                            eta_m = prog.get("eta_mode") or ""
+                        elif int(prog.get("n_awakenings") or 0) > 0:
+                            sub = (
+                                f"Computing selected analyses {rec_idx + 1} of {total}: {lbl} "
+                                f"(Awakening {prog['completed_awakenings']}/{prog['n_awakenings']})..."
+                            )
+                            eta_s = prog.get("eta_sec")
+                            eta_m = prog.get("eta_mode") or ""
+                        else:
+                            sub = f"Computing selected analyses {rec_idx + 1} of {total}: {lbl}..."
+                            eta_s = prog.get("eta_sec")
+                            eta_m = prog.get("eta_mode") or ""
+                        self._update_job(
+                            job_id,
+                            pct=pct_val,
+                            subtitle=sub,
+                            completed_count=rec_idx,
+                            eta_sec=eta_s,
+                            eta_mode=eta_m,
+                        )
+
+                    ok = self._ensure_study_modules_computed(
+                        keys,
+                        downstream_mods,
+                        cancel_event=self.study_export_cancel_event,
+                        on_progress=_on_export_prog,
+                    )
+                    if not ok or self.study_export_cancel_event.is_set():
+                        self._update_job(
+                            job_id,
+                            status="cancelled",
+                            subtitle="Export stopped cleanly. No file was written.",
+                            eta_sec=None,
+                            eta_mode="",
+                        )
+                        return
+
+                self._update_job(job_id, pct=92, subtitle="Packaging export file...", eta_sec=None, eta_mode="")
+                with self._lock:
+                    if self.study_export_cancel_event.is_set():
+                        self._update_job(
+                            job_id,
+                            status="cancelled",
+                            subtitle="Export stopped cleanly. No file was written.",
+                            eta_sec=None,
+                            eta_mode="",
+                        )
+                        return
+                    raw_bytes, clean_name, media_type, n_rows = self._package_study_export_locked(
+                        fmt=fmt,
+                        sheets=sel_sheets,
+                        filename=filename,
+                        wide_scope=wide_scope,
+                    )
+
+                if self.study_export_cancel_event.is_set():
+                    self._update_job(
+                        job_id,
+                        status="cancelled",
+                        subtitle="Export stopped cleanly. No file was written.",
+                        eta_sec=None,
+                        eta_mode="",
+                    )
+                    return
+
+                if mode_norm == "save":
+                    self._update_job(job_id, pct=96, subtitle=f"Writing {clean_name}...", eta_sec=None, eta_mode="")
+                    res_meta = finalize_export_output(
+                        raw_bytes, clean_name, media_type, n_rows, save_dir=save_dir or "."
+                    )
+                    assert isinstance(res_meta, dict)
+                    self._update_job(
+                        job_id,
+                        pct=100,
+                        status="done",
+                        subtitle=f"Saved {clean_name} ({n_rows} rows).",
+                        export_result={**res_meta, "mode": "save"},
+                        eta_sec=None,
+                        eta_mode="",
+                    )
+                else:
+                    with self._lock:
+                        self._study_export_artifacts[job_id] = (raw_bytes, clean_name, media_type, n_rows)
+                        while len(self._study_export_artifacts) > 2:
+                            self._study_export_artifacts.popitem(last=False)
+                    self._update_job(
+                        job_id,
+                        pct=100,
+                        status="done",
+                        subtitle=f"Prepared {clean_name} ({n_rows} rows).",
+                        export_result={"filename": clean_name, "n_rows": n_rows, "mode": "download"},
+                        eta_sec=None,
+                        eta_mode="",
+                    )
+            except Exception as exc:
+                self._update_job(
+                    job_id,
+                    status="error",
+                    error=str(exc),
+                    subtitle=f"Export failed: {exc}",
+                    eta_sec=None,
+                    eta_mode="",
+                )
+            finally:
+                with self._lock:
+                    if self._active_study_export_job_id == job_id:
+                        self._active_study_export_job_id = None
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return job_id
+
+    def cancel_study_export_job(self) -> dict[str, Any]:
+        """Signal cooperative cancellation for an active Batch Study export job."""
+        self.study_export_cancel_event.set()
+        with self._lock:
+            active_id = self._active_study_export_job_id
+        if active_id:
+            self._update_job(active_id, subtitle="Stopping export cleanly...", eta_sec=None, eta_mode="")
+        return {"cancelling": True, "stopping": True}
+
+    def get_study_export_artifact(self, job_id: str) -> tuple[bytes, str, str]:
+        """Pop and return ``(raw_bytes, clean_name, media_type)`` for a completed download export job."""
+        with self._lock:
+            art = self._study_export_artifacts.pop(job_id, None)
+        if art is None:
+            raise FileNotFoundError("Export file is no longer available. Please run export again.")
+        raw_bytes, clean_name, media_type, _ = art
+        return raw_bytes, clean_name, media_type
 
     def export_study_master(
         self,
@@ -3718,7 +4741,7 @@ class PreAwakeningManager:
         filename: str | None = None,
         wide_scope: str = "summary",
     ) -> tuple[bytes, str, str] | dict[str, Any]:
-        """Concatenate selected ``STUDY_SHEET_LABELS`` across recordings and export (download tuple or save dict)."""
+        """Compute missing selected sheets on demand and export (download tuple or save dict)."""
         with self._lock:
             if not self.study_results:
                 raise ValueError("Run Batch Study Analysis before exporting.")
@@ -3731,67 +4754,44 @@ class PreAwakeningManager:
                 sel_sheets = [sk for sk in sel_sheets if sk in sel_set]
             if not sel_sheets:
                 raise ValueError("Select at least one sheet to export.")
+            downstream_mods = [sk for sk in sel_sheets if sk in STUDY_DOWNSTREAM_MODULES]
 
-            merged_sheets: list[tuple[str, str, pd.DataFrame]] = []
-            for sk in sel_sheets:
-                parts = []
-                for rk in keys:
-                    rec_res = self.study_results.get(rk)
-                    if not rec_res:
-                        continue
-                    df_p = (rec_res.get("dfs") or {}).get(sk)
-                    if df_p is not None and not df_p.empty:
-                        parts.append(df_p)
-                if parts:
-                    merged_sheets.append((sk, self.STUDY_SHEET_LABELS[sk], pd.concat(parts, ignore_index=True)))
+        if downstream_mods:
+            self._ensure_study_modules_computed(keys, downstream_mods)
 
-            if not merged_sheets:
-                raise ValueError("No rows available to export for the selected sheets.")
-
-            folder_name = Path(self.data_dir).name if self.data_dir else "Study"
-            safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
-
-            wide_sheets_map: dict[str, pd.DataFrame] | None = None
-            if str(fmt or "xlsx").strip().lower() == "xlsx_wide":
-                wide_sheets_map = {sk: df for sk, _, df in merged_sheets}
-                # Always supply "qc" to build_wide_awakening_table so QC-flagged rows still highlight.
-                if "qc" not in wide_sheets_map:
-                    qc_parts = [
-                        (self.study_results[rk].get("dfs") or {}).get("qc")
-                        for rk in keys
-                        if self.study_results.get(rk)
-                    ]
-                    qc_parts = [p for p in qc_parts if p is not None and not p.empty]
-                    if qc_parts:
-                        wide_sheets_map["qc"] = pd.concat(qc_parts, ignore_index=True)
-
-            raw_bytes, clean_name, media_type, n_rows = package_multi_table_export(
-                merged_sheets,
+        with self._lock:
+            raw_bytes, clean_name, media_type, n_rows = self._package_study_export_locked(
                 fmt=fmt,
-                safe_stem=safe_stem,
-                summary_suffix="BatchStudy_Master",
-                wide_suffix="BatchStudy_Wide",
-                wide_sheet_name="BatchStudy_Wide",
-                is_study=True,
-                highlight_flagged=True,
-                wide_scope=wide_scope,
-                wide_sheets_map=wide_sheets_map,
-                selected_groups=sel_sheets,
+                sheets=sel_sheets,
                 filename=filename,
+                wide_scope=wide_scope,
             )
 
         return finalize_export_output(raw_bytes, clean_name, media_type, n_rows, save_dir=save_dir)
 
-    def _collect_study_group_cache_locked(self) -> list[dict[str, Any]]:
-        """Flatten ``group_cache`` entries across completed selected study recordings (caller holds ``_lock``)."""
+    def _collect_study_group_cache_locked(self, modules: Sequence[str] | None = None) -> list[dict[str, Any]]:
+        """Assemble Group Figures entries across completed recordings from Phase 2 module caches (caller holds ``_lock``)."""
         keys = list(self.study_selected_keys or self.study_results.keys())
+        mods = list(modules or STUDY_CACHEABLE_MODULES)
+        snap_global = copy.deepcopy(self.study_global_snapshot or self._snapshot_current_global_locked())
         items: list[dict[str, Any]] = []
         for rk in keys:
             r = self.study_results.get(rk)
             if not r or r.get("status") in ("pending", "processing", "error"):
                 continue
-            for entry in r.get("group_cache") or []:
-                items.append(entry)
+            base_sig = r.get("base_config_sig")
+            patch_lists: list[list[dict[str, Any]]] = []
+            if base_sig is not None:
+                rec_ov = self.study_overrides.get(rk)
+                for m in mods:
+                    ck = build_study_module_cache_key(rk, m, base_sig, snap_global, rec_ov)
+                    entry = self.study_module_cache.get(ck)
+                    if entry is not None and entry.get("group_patch"):
+                        patch_lists.append(entry["group_patch"])
+            if patch_lists:
+                items.extend(merge_study_group_entries(patch_lists))
+            elif r.get("group_cache"):
+                items.extend(r["group_cache"])
         return items
 
     def compute_study_group_figure(
@@ -3805,11 +4805,20 @@ class PreAwakeningManager:
         cond_b: str | None = None,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Collect study ``group_cache`` under ``_lock`` and compute participant-first group figure unlocked."""
+        """Ensure required modules are cached, assemble group entries, and compute participant-first group figure."""
+        needed_mods = self._modules_for_group_figure(figure, params)
         with self._lock:
             if not self.study_results:
                 return {"status": "empty", "message": "Run Batch Study Analysis first."}
-            items = self._collect_study_group_cache_locked()
+            if self._has_active_study_processing_locked():
+                return {"status": "empty", "message": "Waiting for participant recalculation to finish..."}
+            keys = list(self.study_selected_keys or self.study_results.keys())
+
+        if needed_mods:
+            self._ensure_study_modules_computed(keys, needed_mods)
+
+        with self._lock:
+            items = self._collect_study_group_cache_locked(needed_mods)
             if not items:
                 return {"status": "empty", "message": "No processed awakenings available for Group Figures."}
         return _compute_study_group_figure_impl(

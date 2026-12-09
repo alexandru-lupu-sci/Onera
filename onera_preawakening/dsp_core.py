@@ -1390,6 +1390,7 @@ def preprocess_awakening_segments(
             if np.any(nf_kept):
                 seg_raw._onera_nonfin_mask = nf_kept
         segments.append(seg_raw)
+        _report(32 + int(56.0 * ((idx + 1) / total_segs)), f"Preprocessed Awakening {idx + 1} of {len(bounds)}...")
 
     val_psd = None
     if compute_validation_psd:

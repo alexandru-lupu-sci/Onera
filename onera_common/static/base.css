@@ -68,6 +68,10 @@
   --onera-coral-hover: #fad5d8;
   --onera-coral-active: #f6c4c8;
 
+  --onera-amber-bg: #fef3c7;
+  --onera-amber-fg: #78350f;
+  --onera-amber-border: #e6b35a;
+
   --onera-sky-bg: #dcebfa;
   --onera-sky-fg: #1b4673;
   --onera-sky-border: #8db7e3;
@@ -117,6 +121,10 @@
   --onera-coral-hover: #341d23;
   --onera-coral-active: #3e232a;
 
+  --onera-amber-bg: #2c2112;
+  --onera-amber-fg: #f6d28b;
+  --onera-amber-border: #6e4e1f;
+
   --onera-sky-bg: #152437;
   --onera-sky-fg: #b6d6f5;
   --onera-sky-border: #2f4f73;
@@ -164,6 +172,10 @@
   --onera-coral-dot: #ad6168;
   --onera-coral-hover: #241619;
   --onera-coral-active: #2d1c20;
+
+  --onera-amber-bg: #1d160b;
+  --onera-amber-fg: #d9bc7a;
+  --onera-amber-border: #4a3717;
 
   --onera-sky-bg: #0d141c;
   --onera-sky-fg: #9fb8d1;
@@ -539,6 +551,146 @@ body {
   font-size: 12.6px;
   line-height: 1.48;
   color: var(--onera-muted);
+}
+
+.onera-modal-backdrop.is-safety-modal {
+  z-index: 260;
+}
+
+.onera-safety-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--onera-border);
+  background: var(--onera-surface-2);
+  color: var(--onera-fg);
+  font-size: 12.8px;
+  line-height: 1.48;
+}
+
+.onera-safety-banner.is-danger {
+  background: var(--onera-coral-bg);
+  border-color: var(--onera-coral-border);
+  color: var(--onera-coral-fg);
+}
+
+.onera-safety-banner.is-warn {
+  background: var(--onera-amber-bg);
+  border-color: var(--onera-amber-border);
+  color: var(--onera-amber-fg);
+}
+
+.onera-safety-path {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--onera-surface-2);
+  border: 1px solid var(--onera-border);
+  color: var(--onera-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.8px;
+  word-break: break-all;
+}
+
+.onera-safety-filelist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.onera-safety-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--onera-surface-2);
+  border: 1px solid var(--onera-border);
+  color: var(--onera-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.onera-safety-file-name {
+  overflow-wrap: anywhere;
+}
+
+.onera-safety-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+
+.onera-safety-badge.is-danger {
+  background: var(--onera-coral-bg);
+  border-color: var(--onera-coral-border);
+  color: var(--onera-coral-fg);
+}
+
+.onera-safety-badge.is-warn {
+  background: var(--onera-amber-bg);
+  border-color: var(--onera-amber-border);
+  color: var(--onera-amber-fg);
+}
+
+.onera-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--onera-border);
+  flex-shrink: 0;
+}
+
+.onera-dir-warn-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.6px;
+  line-height: 1.44;
+  border: 1px solid var(--onera-amber-border);
+  background: var(--onera-amber-bg);
+  color: var(--onera-amber-fg);
+}
+
+.onera-dir-warn-text {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.onera-dir-warn-text code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.14);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.6px;
+}
+
+.onera-dir-warn-btn {
+  min-height: 27px;
+  padding: 3px 10px;
+  font-size: 12px;
+  background: var(--onera-surface);
+  color: var(--onera-amber-fg);
+  border-color: var(--onera-amber-border);
+}
+
+.onera-dir-warn-btn:hover:not(:disabled) {
+  background: var(--onera-surface-2);
 }
 
 [data-theme="night"] .onera-modal-backdrop,

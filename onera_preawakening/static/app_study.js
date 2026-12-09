@@ -215,14 +215,42 @@
     var pathsChanged = Boolean(curData && state.scannedDirsKey && curKey && curKey !== state.scannedDirsKey);
 
     if (targetMode === "batch") {
-      var prepSync = (prevMode === "single" && state.overview && !state.drilldownRecKey)
-        ? apiJson("/api/preprocess/config", {
+      var syncTasks = [];
+      if (prevMode === "single" && state.overview && !state.drilldownRecKey) {
+        if (state.targetTimer) {
+          clearTimeout(state.targetTimer);
+          state.targetTimer = null;
+          var z = readDrilldownZoneASettings();
+          syncTasks.push(apiJson("/api/target/update", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(buildPreprocessUiPayload())
-          }).catch(function () {})
-        : Promise.resolve();
-      prepSync.finally(function () {
+            body: JSON.stringify({
+              awake_marker: z.awake_marker,
+              window_min: z.window_min,
+              event_markers: z.event_markers,
+              fs: z.fs,
+              hypno_markers: widgets.hypnoMarkersMs ? widgets.hypnoMarkersMs.getSelected() : null,
+              snap_to_wake: z.snap_to_wake,
+              snap_wake_tol_sec: z.snap_wake_tol_sec
+            })
+          }).catch(function () {}));
+        }
+        if (state.artEvalTimer && state.preprocessed && PA.readArtifactControlsPayload) {
+          clearTimeout(state.artEvalTimer);
+          state.artEvalTimer = null;
+          syncTasks.push(apiJson("/api/artifacts/evaluate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(PA.readArtifactControlsPayload())
+          }).catch(function () {}));
+        }
+        syncTasks.push(apiJson("/api/preprocess/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildPreprocessUiPayload())
+        }).catch(function () {}));
+      }
+      Promise.all(syncTasks).finally(function () {
         if (state.activeScanES || state.activeScanAbort) return;
         if (pathsChanged && isNonRootFolderPath(curData)) {
           scanStudyDirectories({ force: true });
@@ -259,16 +287,66 @@
     return Object.keys(map).length > 0;
   }
 
-  /** Return true when Master Export & Stats Export actions should wait on active batch/recalculation jobs. */
+  /** Return true when Master Export & Stats Export actions should wait on active batch/recalculation/export jobs. */
   function isStudyBusyForExport() {
-    return Boolean(state.activeStudyES) || hasActiveStudyReprocess();
+    return Boolean(state.activeStudyES) || Boolean(state.startingStudyBatch) || hasActiveStudyReprocess() || Boolean(state.activeStudyExportES) || Boolean(state.startingStudyExport) || Boolean(state.checkingStudyExport);
   }
 
-  /** Disable/enable Master Export buttons and display a status notice while background recalculation runs. */
+  /** Summarize completed Batch QC recordings and per-participant overrides for discard guards. */
+  function getBatchWorkSummary() {
+    var completedKeys = {};
+    var overrideKeys = {};
+    var rows = (state.studyResult && Array.isArray(state.studyResult.rows)) ? state.studyResult.rows : [];
+    rows.forEach(function (row) {
+      if (!row || !row.recording_key) return;
+      if (row.status === "ok" || row.status === "flagged" || row.status === "error") {
+        completedKeys[row.recording_key] = true;
+      }
+      if (row.has_overrides) {
+        overrideKeys[row.recording_key] = true;
+      }
+    });
+    var recs = (state.studyCatalog && Array.isArray(state.studyCatalog.recordings)) ? state.studyCatalog.recordings : [];
+    recs.forEach(function (r) {
+      if (r && r.recording_key && r.has_overrides) {
+        overrideKeys[r.recording_key] = true;
+      }
+    });
+    var nCompleted = Object.keys(completedKeys).length;
+    var nOverrides = Object.keys(overrideKeys).length;
+    return {
+      hasWork: nCompleted > 0 || nOverrides > 0,
+      nCompleted: nCompleted,
+      nOverrides: nOverrides
+    };
+  }
+
+  /** Prompt to confirm resetting completed Batch QC results / per-participant overrides. */
+  function confirmResetBatchWork(title, actionDesc, confirmText) {
+    var summary = getBatchWorkSummary();
+    if (!summary.hasWork) return Promise.resolve(true);
+    var parts = [];
+    if (summary.nCompleted > 0) parts.push(summary.nCompleted + " completed recording(s)");
+    if (summary.nOverrides > 0) parts.push(summary.nOverrides + " participant override(s)");
+    var detail = parts.length ? ("Current batch has " + parts.join(" and ") + ". ") : "";
+    return C.confirmAction({
+      title: title || "Discard Batch QC Progress?",
+      message: detail + (actionDesc || "Continuing will reset your current Batch QC progress."),
+      severity: "warn",
+      confirmText: confirmText || "Continue",
+      cancelText: "Cancel"
+    });
+  }
+
+  /** Disable/enable Master Export buttons and display a status notice while background jobs run. */
   function syncStudyExportGuardUI() {
-    var busy = isStudyBusyForExport();
+    var exportActive = Boolean(state.activeStudyExportES || state.startingStudyExport);
     var recalcActive = hasActiveStudyReprocess();
-    var guardTitle = busy ? "Waiting for background participant recalculation to finish..." : "";
+    var batchActive = Boolean(state.activeStudyES || state.startingStudyBatch);
+    var busy = batchActive || recalcActive || exportActive;
+    var guardTitle = exportActive
+      ? "Computing selected analyses for export..."
+      : (busy ? "Waiting for background participant recalculation to finish..." : "");
 
     var saveBtn = $("study_export_save_btn");
     if (saveBtn && !saveBtn.dataset.origText) {
@@ -282,9 +360,16 @@
         b.title = guardTitle;
       }
     });
+    document.querySelectorAll(".study-sheet-chk").forEach(function (c) {
+      c.disabled = exportActive;
+    });
+    ["study_exp_all_btn", "study_exp_core_btn", "study_export_format_select", "study_export_dir_input", "study_export_filename_input"].forEach(function (id) {
+      var el = $(id);
+      if (el) el.disabled = exportActive;
+    });
     var callout = $("study_export_recalc_callout");
     if (callout) {
-      if (recalcActive || state.activeStudyES) {
+      if ((recalcActive || batchActive) && !exportActive) {
         callout.textContent = "⏳ Recalculating updated participant in the background — Master Export buttons will unlock automatically as soon as it finishes.";
         callout.classList.remove("hidden");
       } else {
@@ -294,14 +379,98 @@
     syncStudySelectedPill();
   }
 
-  /** Refresh selected recording count badge and disable Batch Run when 0 files or job active. */
+  /** Compute whether the current selection has resumable partial results under matching global settings. */
+  function getStudyResumeState() {
+    var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
+    var chosenKeys = recs
+      .filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); })
+      .map(function (r) { return r.recording_key; });
+
+    var rowsByKey = {};
+    var rows = (state.studyResult && Array.isArray(state.studyResult.rows)) ? state.studyResult.rows : [];
+    rows.forEach(function (row) {
+      if (row && row.recording_key) rowsByKey[row.recording_key] = row;
+    });
+
+    var completedInChosen = 0;
+    var pendingInChosen = 0;
+    chosenKeys.forEach(function (rk) {
+      var row = rowsByKey[rk];
+      if (row && (row.status === "ok" || row.status === "flagged" || row.status === "error")) {
+        completedInChosen += 1;
+      } else {
+        pendingInChosen += 1;
+      }
+    });
+
+    var curData = (($("study_data_dir_input") && $("study_data_dir_input").value) || "").trim();
+    var curMark = (($("study_markers_dir_input") && $("study_markers_dir_input").value) || "").trim();
+    var curKey = PA.buildScanDirsKey ? PA.buildScanDirsKey(curData, curMark) : "";
+    var pathsChanged = Boolean(curData && state.scannedDirsKey && curKey && curKey !== state.scannedDirsKey);
+    var globalChanged = Boolean(
+      (state.studyCatalog && state.studyCatalog.global_settings_changed) ||
+      (state.studyResult && state.studyResult.global_settings_changed)
+    );
+    var qcCfg = (state.studyResult && state.studyResult.qc_config) || (state.studyCatalog && state.studyCatalog.qc_config) || null;
+    var minPctRaw = Number($("study_qc_pct_input") && $("study_qc_pct_input").value);
+    var minEpRaw = Number($("study_qc_ep_input") && $("study_qc_ep_input").value);
+    var qcThreshChanged = Boolean(
+      qcCfg &&
+      ((Number.isFinite(minPctRaw) && Math.abs(minPctRaw - Number(qcCfg.min_clean_pct)) > 1e-6) ||
+       (Number.isFinite(minEpRaw) && Math.round(minEpRaw) !== Number(qcCfg.min_clean_epochs)))
+    );
+
+    var canResume = !pathsChanged && !globalChanged && !qcThreshChanged && completedInChosen > 0 && pendingInChosen > 0;
+    return {
+      nSel: chosenKeys.length,
+      nTotal: recs.length,
+      completedInChosen: completedInChosen,
+      pendingInChosen: pendingInChosen,
+      pathsChanged: pathsChanged,
+      globalChanged: globalChanged,
+      qcThreshChanged: qcThreshChanged,
+      canResume: canResume
+    };
+  }
+
+  /** Refresh selected recording count badge, Run/Resume button state, and Restart visibility. */
   function syncStudySelectedPill() {
     if (!$("study_selected_pill")) return;
-    var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
-    var nSel = recs.filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); }).length;
-    $("study_selected_pill").textContent = nSel + " / " + recs.length + " selected";
-    if ($("study_run_btn")) {
-      $("study_run_btn").disabled = nSel === 0 || Boolean(state.activeStudyES) || hasActiveStudyReprocess();
+    var rs = getStudyResumeState();
+    $("study_selected_pill").textContent = rs.nSel + " / " + rs.nTotal + " selected";
+    var busy = Boolean(state.activeStudyES) || Boolean(state.startingStudyBatch) || hasActiveStudyReprocess() || Boolean(state.activeStudyExportES) || Boolean(state.startingStudyExport);
+
+    var runBtn = $("study_run_btn");
+    if (runBtn) {
+      runBtn.disabled = rs.nSel === 0 || busy;
+      if (rs.canResume) {
+        runBtn.textContent = "▶ Resume Preprocessing & Artifact Rejection (" + rs.pendingInChosen + " remaining)";
+        runBtn.dataset.mode = "resume";
+        runBtn.title = "Continue processing only the remaining unfinished recordings without overwriting completed results";
+      } else {
+        runBtn.textContent = "▶ Run Preprocessing & Artifact Rejection";
+        runBtn.dataset.mode = "run";
+        runBtn.title = "";
+      }
+    }
+
+    var restartBtn = $("study_restart_btn");
+    if (restartBtn) {
+      restartBtn.classList.toggle("hidden", !(rs.canResume && !busy));
+      restartBtn.disabled = rs.nSel === 0 || busy;
+    }
+
+    var callout = $("study_run_callout");
+    if (callout && !busy) {
+      if (rs.globalChanged && rs.completedInChosen > 0 && rs.pendingInChosen > 0) {
+        callout.className = "onera-callout is-info";
+        callout.textContent = "Global pipeline settings changed — clicking Run Preprocessing & Artifact Rejection will start fresh so all recordings share identical settings.";
+        callout.dataset.autoGlobalWarn = "1";
+        callout.classList.remove("hidden");
+      } else if (callout.dataset.autoGlobalWarn === "1") {
+        callout.classList.add("hidden");
+        delete callout.dataset.autoGlobalWarn;
+      }
     }
   }
 
@@ -440,6 +609,7 @@
         if (cat.data_dir && $("study_data_dir_input")) $("study_data_dir_input").value = cat.data_dir;
         if (cat.markers_dir && $("study_markers_dir_input")) $("study_markers_dir_input").value = cat.markers_dir;
       }
+      if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
       if (cat.scanned && cat.data_dir && catKey) {
         state.scannedDirsKey = catKey;
       }
@@ -460,6 +630,9 @@
       if (cat.active_scan_job_id && !state.activeScanES && PA.subscribeScanProgress) {
         PA.subscribeScanProgress(cat.active_scan_job_id, { source: "batch", autoBoot: false });
         return;
+      }
+      if (cat.active_study_job_id && !state.activeStudyES) {
+        subscribeStudyProgress(cat.active_study_job_id);
       }
       if (cat.has_results && !opts.skipResultFetch) {
         fetchStudyResult();
@@ -506,6 +679,9 @@
             }
           }
         });
+      }
+      if (res && res.active_study_job_id && !state.activeStudyES) {
+        subscribeStudyProgress(res.active_study_job_id);
       }
       renderStudyMatrix(res);
       syncStudyExportGuardUI();
@@ -791,8 +967,178 @@
     });
   }
 
-  /** Validate selection and launch background sequential `/api/study/run` batch processing. */
-  function startStudyBatch() {
+  /** Format live remaining duration for Batch QC and Export progress headers. */
+  function formatEtaRemaining(etaSec, etaMode) {
+    if (etaMode === "estimating") return "Estimating…";
+    if (etaSec == null || !Number.isFinite(Number(etaSec)) || Number(etaSec) <= 0) return "";
+    var s = Math.max(1, Math.round(Number(etaSec)));
+    if (s < 60) return "~" + s + "s remaining";
+    var m = Math.floor(s / 60);
+    var remS = s % 60;
+    if (m < 60) return remS > 0 ? ("~" + m + "m " + remS + "s remaining") : ("~" + m + "m remaining");
+    var h = Math.floor(m / 60);
+    var remM = m % 60;
+    return remM > 0 ? ("~" + h + "h " + remM + "m remaining") : ("~" + h + "h remaining");
+  }
+
+  /** Update or hide an ETA badge element cleanly. */
+  function setProgressEta(elId, etaSec, etaMode) {
+    var el = $(elId);
+    if (!el) return;
+    var txt = formatEtaRemaining(etaSec, etaMode);
+    if (txt) {
+      el.textContent = txt;
+      el.classList.remove("hidden");
+    } else {
+      el.textContent = "";
+      el.classList.add("hidden");
+    }
+  }
+
+  /** Build the concise active status pill label for a processing or opening QC Matrix row. */
+  function formatStudyStatusLabel(stage, compAw, totalAw, isOpeningRow, openingSegIdx) {
+    if (isOpeningRow) {
+      return openingSegIdx != null ? ("Opening A#" + (Number(openingSegIdx) + 1) + "…") : "Opening…";
+    }
+    if (stage === "recalculating" && compAw === 0) return "Recalculating…";
+    if (stage === "loading") return "Loading…";
+    if (stage === "preprocessing") return "Preprocessing…";
+    if (totalAw > 0) return "Processing (" + compAw + "/" + totalAw + ")";
+    return "Loading…";
+  }
+
+  /** Apply left-to-right GPU-accelerated `scaleX` fill, stage reset, and I/O shimmer on one status pill. */
+  function applyStatusPillProgress(pill, stage, stepProgress, statusLabel, opts) {
+    if (!pill) return;
+    opts = opts || {};
+    var isOpening = Boolean(opts.isOpening);
+    var fill = pill.querySelector(".qc-status-fill");
+    var sp = pill.querySelector(".qc-inline-spinner");
+    var txtNode = pill.querySelector(".qc-status-text");
+    if (!fill || !sp || !txtNode) {
+      pill.innerHTML = "";
+      fill = document.createElement("span");
+      fill.className = "qc-status-fill";
+      fill.setAttribute("aria-hidden", "true");
+      sp = document.createElement("span");
+      sp.className = "qc-inline-spinner";
+      sp.setAttribute("aria-hidden", "true");
+      txtNode = document.createElement("span");
+      txtNode.className = "qc-status-text";
+      pill.appendChild(fill);
+      pill.appendChild(sp);
+      pill.appendChild(txtNode);
+    }
+
+    var stageKey = isOpening ? "opening" : String(stage || "loading");
+    var prevStage = pill.dataset.stage || "";
+    var clamped = isOpening ? 0.0 : Math.max(0.0, Math.min(1.0, Number(stepProgress) || 0.0));
+    if (prevStage && prevStage !== stageKey) {
+      fill.classList.add("is-resetting");
+      fill.style.transform = "scaleX(0)";
+      void fill.offsetWidth;
+      fill.classList.remove("is-resetting");
+    }
+    pill.dataset.stage = stageKey;
+
+    var ioWait = !isOpening && (
+      stageKey === "loading" ||
+      stageKey === "recalculating" ||
+      (stageKey === "preprocessing" && clamped < 0.35)
+    );
+    pill.classList.toggle("is-io-wait", ioWait);
+    fill.style.transform = "scaleX(" + clamped.toFixed(4) + ")";
+    txtNode.textContent = statusLabel;
+  }
+
+  /** Update only the active recording row's status pill directly without re-rendering the matrix or scrolling. */
+  function updateStudyRowStatusPillProgress(recKey, stage, stepProgress, compAw, nAw) {
+    if (!recKey) return;
+    if (state.studyResult && Array.isArray(state.studyResult.rows)) {
+      state.studyResult.rows.forEach(function (row) {
+        if (row && row.recording_key === recKey && row.status === "processing") {
+          row.processing_stage = stage || row.processing_stage;
+          row.step_progress = Number(stepProgress) || 0;
+        }
+      });
+    }
+    var wrap = $("study_matrix_wrap");
+    if (!wrap) return;
+    var rows = wrap.querySelectorAll("tbody tr");
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      if (tr.dataset.recKey === recKey) {
+        var pill = tr.querySelector(".study-status-pill.is-processing");
+        if (pill) {
+          var lbl = formatStudyStatusLabel(stage, Number(compAw || 0), Number(nAw || 0), false, null);
+          applyStatusPillProgress(pill, stage, stepProgress, lbl, { isOpening: false });
+        }
+        break;
+      }
+    }
+  }
+
+  /** Throttle fallback `/api/study/job/{jobId}` checks when WebView2 EventSource fires `onerror`. */
+  function pollStudyJobOnError(jobId, es, pollState, onTerminal) {
+    var now = Date.now();
+    if (pollState.inFlight || (now - pollState.lastAt) < 1200) return;
+    pollState.inFlight = true;
+    pollState.lastAt = now;
+    apiJson("/api/study/job/" + encodeURIComponent(jobId)).then(function (job) {
+      if (!job) return;
+      if (job.status === "done" || job.status === "cancelled" || job.status === "error" || job.status === "unknown") {
+        onTerminal(job);
+      } else if (es && es.readyState === EventSource.CLOSED) {
+        onTerminal(job);
+      }
+    }).catch(function () {
+      if (es && es.readyState === EventSource.CLOSED) {
+        onTerminal({ status: "error", error: "Progress stream disconnected." });
+      }
+    }).finally(function () {
+      pollState.inFlight = false;
+    });
+  }
+
+  /** Reset Batch QC progress bar, ETA, Stop button, and action button guard state cleanly. */
+  function cleanupStudyBatchProgressUI() {
+    if (state.activeStudyES) {
+      try { state.activeStudyES.close(); } catch (e) {}
+      state.activeStudyES = null;
+    }
+    state.startingStudyBatch = false;
+    state.studyStopRequested = false;
+    if ($("study_progress_card")) $("study_progress_card").classList.add("hidden");
+    setProgressEta("study_progress_eta", null, "");
+    if ($("study_cancel_btn")) {
+      $("study_cancel_btn").classList.add("hidden");
+      $("study_cancel_btn").disabled = false;
+      $("study_cancel_btn").textContent = "Stop analysis here";
+    }
+    syncStudyExportGuardUI();
+  }
+
+  /** Render the Batch QC terminal status banner (`done`, `cancelled`, or `error`). */
+  function showStudyBatchTerminalCallout(job) {
+    var c = $("study_run_callout");
+    if (!c) return;
+    delete c.dataset.autoGlobalWarn;
+    if (job.status === "error") {
+      c.className = "onera-callout is-danger";
+      c.textContent = "❌ Batch Export failed: " + (job.error || "Unknown error");
+      c.classList.remove("hidden");
+    } else if (job.status === "cancelled") {
+      c.className = "onera-callout is-warn";
+      c.textContent = "⏹ Analysis stopped cleanly. Completed recordings and overrides are preserved — click Resume Preprocessing & Artifact Rejection to continue.";
+      c.classList.remove("hidden");
+    } else {
+      c.classList.add("hidden");
+    }
+  }
+
+  /** Validate selection and launch (or resume) sequential `/api/study/run` batch processing. */
+  function startStudyBatch(opts) {
+    opts = opts || {};
     var recs = (state.studyCatalog && state.studyCatalog.recordings) || [];
     var chosen = recs
       .filter(function (r) { return Boolean(state.studyCheckedMap[r.recording_key]); })
@@ -804,12 +1150,29 @@
       return;
     }
 
+    var rs = getStudyResumeState();
+    var isResume = typeof opts.resume === "boolean"
+      ? opts.resume
+      : Boolean($("study_run_btn") && $("study_run_btn").dataset.mode === "resume" && rs.canResume);
+
+    if (!isResume && !(opts && opts.skipConfirm) && getBatchWorkSummary().hasWork) {
+      confirmResetBatchWork(
+        "Restart Batch QC From Scratch?",
+        "Restarting Batch QC from scratch will clear completed results and recompute all selected recordings.",
+        "Restart From Scratch"
+      ).then(function (ok) {
+        if (ok) startStudyBatch(Object.assign({}, opts, { resume: false, skipConfirm: true }));
+      });
+      return;
+    }
+
     if (state.activeStudyES) {
       try { state.activeStudyES.close(); } catch (e) {}
       state.activeStudyES = null;
     }
     state.lastStudyCompletedCount = -1;
     state.lastStudyMatrixRev = -1;
+    state.startingStudyBatch = true;
     state.studyStopRequested = false;
 
     var minPct = Number($("study_qc_pct_input") && $("study_qc_pct_input").value);
@@ -817,16 +1180,25 @@
     if (!Number.isFinite(minPct)) minPct = 20;
     if (!Number.isFinite(minEp)) minEp = 3;
 
-    $("study_run_callout").classList.add("hidden");
+    if ($("study_run_callout")) {
+      $("study_run_callout").classList.add("hidden");
+      delete $("study_run_callout").dataset.autoGlobalWarn;
+    }
     $("study_progress_card").classList.remove("hidden");
-    $("study_progress_title").textContent = "Running Batch Export...";
-    $("study_progress_fill").style.width = "3%";
-    $("study_progress_pct").textContent = "3%";
-    $("study_progress_subtitle").textContent = "Initializing sequential batch queue (" + chosen.length + " recordings)...";
-    $("study_run_btn").disabled = true;
+    $("study_progress_title").textContent = isResume ? "Resuming Batch Export..." : "Running Batch Export...";
+    var initPct = isResume
+      ? Math.max(3, Math.round(100 * rs.completedInChosen / Math.max(1, chosen.length)))
+      : 3;
+    $("study_progress_fill").style.width = initPct + "%";
+    $("study_progress_pct").textContent = initPct + "%";
+    setProgressEta("study_progress_eta", null, "estimating");
+    $("study_progress_subtitle").textContent = isResume
+      ? ("Resuming remaining " + rs.pendingInChosen + " of " + chosen.length + " recording(s)...")
+      : ("Initializing sequential batch queue (" + chosen.length + " recordings)...");
     $("study_cancel_btn").classList.remove("hidden");
     $("study_cancel_btn").disabled = false;
     $("study_cancel_btn").textContent = "Stop analysis here";
+    syncStudyExportGuardUI();
 
     (state.drilldownExitPromise || Promise.resolve()).then(function () {
       return apiJson("/api/study/run", {
@@ -835,18 +1207,18 @@
         body: JSON.stringify({
           recording_keys: chosen,
           min_clean_pct: minPct,
-          min_clean_epochs: Math.round(minEp)
+          min_clean_epochs: Math.round(minEp),
+          resume: Boolean(isResume)
         })
       });
     }).then(function (res) {
+      state.startingStudyBatch = false;
+      if (state.studyStopRequested) {
+        apiJson("/api/study/cancel", { method: "POST" }).catch(function () {});
+      }
       subscribeStudyProgress(res.job_id);
     }).catch(function (err) {
-      state.studyStopRequested = false;
-      $("study_progress_card").classList.add("hidden");
-      $("study_cancel_btn").classList.add("hidden");
-      $("study_cancel_btn").textContent = "Stop analysis here";
-      $("study_run_btn").disabled = false;
-      syncStudyExportGuardUI();
+      cleanupStudyBatchProgressUI();
       $("study_run_callout").className = "onera-callout is-danger";
       $("study_run_callout").textContent = "❌ Could not start Batch Export: " + err.message;
       $("study_run_callout").classList.remove("hidden");
@@ -855,9 +1227,34 @@
 
   /** Stream `/api/study/progress/{jobId}` SSE updates and live-refresh QC matrix progressively. */
   function subscribeStudyProgress(jobId) {
+    if (state.activeStudyES) {
+      try { state.activeStudyES.close(); } catch (e) {}
+      state.activeStudyES = null;
+    }
     var es = new EventSource("/api/study/progress/" + encodeURIComponent(jobId));
     state.activeStudyES = es;
+    state.startingStudyBatch = false;
+    var pollState = { inFlight: false, lastAt: 0 };
+    var finished = false;
+    $("study_progress_card").classList.remove("hidden");
+    $("study_cancel_btn").classList.remove("hidden");
+    if (!state.studyStopRequested) {
+      $("study_cancel_btn").disabled = false;
+      $("study_cancel_btn").textContent = "Stop analysis here";
+    }
     syncStudyExportGuardUI();
+
+    function finalize(job) {
+      if (finished) return;
+      finished = true;
+      if (typeof job.completed_count === "number") state.lastStudyCompletedCount = job.completed_count;
+      if (typeof job.matrix_rev === "number") state.lastStudyMatrixRev = job.matrix_rev;
+      cleanupStudyBatchProgressUI();
+      fetchStudyResult();
+      loadStudyCatalog({ skipResultFetch: true });
+      showStudyBatchTerminalCallout(job);
+    }
+
     es.onmessage = function (ev) {
       var job = JSON.parse(ev.data || "{}");
       $("study_progress_pct").textContent = (job.pct || 0) + "%";
@@ -867,35 +1264,25 @@
         $("study_progress_subtitle").textContent = subTxt.indexOf("Waiting for last participant QC") === 0
           ? subTxt
           : "Waiting for last participant QC...";
-      } else if (job.subtitle) {
-        $("study_progress_subtitle").textContent = job.subtitle;
+        setProgressEta("study_progress_eta", null, "");
+      } else {
+        if (job.subtitle) $("study_progress_subtitle").textContent = job.subtitle;
+        setProgressEta("study_progress_eta", job.eta_sec, job.eta_mode);
       }
 
       if (job.status === "done" || job.status === "cancelled" || job.status === "error") {
-        if (typeof job.completed_count === "number") state.lastStudyCompletedCount = job.completed_count;
-        if (typeof job.matrix_rev === "number") state.lastStudyMatrixRev = job.matrix_rev;
-        es.close();
-        state.activeStudyES = null;
-        state.studyStopRequested = false;
-        $("study_progress_card").classList.add("hidden");
-        $("study_cancel_btn").classList.add("hidden");
-        $("study_cancel_btn").textContent = "Stop analysis here";
-        syncStudyExportGuardUI();
-        fetchStudyResult();
-
-        var c = $("study_run_callout");
-        if (job.status === "error") {
-          c.className = "onera-callout is-danger";
-          c.textContent = "❌ Batch Export failed: " + (job.error || "Unknown error");
-          c.classList.remove("hidden");
-        } else if (job.status === "cancelled") {
-          c.className = "onera-callout is-warn";
-          c.textContent = "⏹ Analysis stopped after completing the current participant. Completed recordings remain available below.";
-          c.classList.remove("hidden");
-        } else {
-          c.classList.add("hidden");
-        }
+        finalize(job);
         return;
+      }
+
+      if (job.active_rec_key) {
+        updateStudyRowStatusPillProgress(
+          job.active_rec_key,
+          job.active_stage,
+          job.active_step_progress,
+          job.active_completed_aw,
+          job.active_n_aw
+        );
       }
 
       var compChanged = typeof job.completed_count === "number" && job.completed_count !== state.lastStudyCompletedCount;
@@ -910,13 +1297,8 @@
       }
     };
     es.onerror = function () {
-      if (es.readyState === EventSource.CLOSED) {
-        state.activeStudyES = null;
-        state.studyStopRequested = false;
-        $("study_cancel_btn").classList.add("hidden");
-        $("study_cancel_btn").textContent = "Stop analysis here";
-        syncStudyExportGuardUI();
-      }
+      if (finished) return;
+      pollStudyJobOnError(jobId, es, pollState, finalize);
     };
   }
 
@@ -925,6 +1307,7 @@
     state.studyStopRequested = true;
     $("study_cancel_btn").disabled = true;
     $("study_cancel_btn").textContent = "Waiting for last participant QC...";
+    setProgressEta("study_progress_eta", null, "");
     if ($("study_progress_subtitle")) {
       $("study_progress_subtitle").textContent = "Waiting for last participant QC...";
     }
@@ -939,6 +1322,8 @@
       try { prev.es.close(); } catch (e) {}
     }
     var lastRev = -1;
+    var pollState = { inFlight: false, lastAt: 0 };
+    var finished = false;
     var es = new EventSource("/api/study/progress/" + encodeURIComponent(jobId));
     state.reprocessingRecKeys[recKey] = { jobId: jobId, es: es };
     syncStudyExportGuardUI();
@@ -952,18 +1337,33 @@
       syncStudyExportGuardUI();
     }
 
+    function finalize(job) {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      fetchStudyResult();
+      loadStudyCatalog({ skipResultFetch: true });
+      if (job && job.status === "error" && $("study_run_callout")) {
+        $("study_run_callout").className = "onera-callout is-danger";
+        $("study_run_callout").textContent = "❌ Failed to recalculate participant: " + (job.error || "Unknown error");
+        $("study_run_callout").classList.remove("hidden");
+      }
+    }
+
     es.onmessage = function (ev) {
       var job = JSON.parse(ev.data || "{}");
       if (job.status === "done" || job.status === "error" || job.status === "cancelled") {
-        cleanup();
-        fetchStudyResult();
-        loadStudyCatalog({ skipResultFetch: true });
-        if (job.status === "error" && $("study_run_callout")) {
-          $("study_run_callout").className = "onera-callout is-danger";
-          $("study_run_callout").textContent = "❌ Failed to recalculate participant: " + (job.error || "Unknown error");
-          $("study_run_callout").classList.remove("hidden");
-        }
+        finalize(job);
         return;
+      }
+      if (job.active_rec_key) {
+        updateStudyRowStatusPillProgress(
+          job.active_rec_key,
+          job.active_stage,
+          job.active_step_progress,
+          job.active_completed_aw,
+          job.active_n_aw
+        );
       }
       if (typeof job.matrix_rev === "number" && job.matrix_rev !== lastRev) {
         lastRev = job.matrix_rev;
@@ -971,10 +1371,8 @@
       }
     };
     es.onerror = function () {
-      if (es.readyState === EventSource.CLOSED) {
-        cleanup();
-        fetchStudyResult();
-      }
+      if (finished) return;
+      pollStudyJobOnError(jobId, es, pollState, finalize);
     };
   }
 
@@ -983,6 +1381,10 @@
     var awSig = (r.awakenings_qc || []).map(function (aw) {
       return [aw.awakening_num, aw.flagged ? 1 : 0, aw.n_clean, aw.n_total, aw.clean_pct, aw.flag_reason || ""].join(":");
     }).join(",");
+    var op = state.openingDrilldown;
+    var openingSig = op
+      ? (op.recKey === r.recording_key ? ("open:" + (op.segIdx != null ? op.segIdx : "row")) : "busy")
+      : "";
     return [
       r.status || "",
       r.processing_stage || "",
@@ -995,7 +1397,8 @@
       r.has_overrides ? 1 : 0,
       r.overrides_applied || "",
       r.error_msg || "",
-      awSig
+      awSig,
+      openingSig
     ].join("|");
   }
 
@@ -1003,12 +1406,17 @@
   function patchStudyMatrixRow(tr, r) {
     var isProcessing = r.status === "processing";
     var isPending = r.status === "pending";
-    var canDrilldown = !isProcessing && !isPending;
+    var op = state.openingDrilldown;
+    var isOpeningRow = Boolean(op && op.recKey === r.recording_key);
+    var openingSegIdx = isOpeningRow ? op.segIdx : null;
+    var canDrilldown = !isProcessing && !isPending && !op;
 
     tr.className = canDrilldown ? "is-clickable" : "";
     if (r.status === "error") tr.classList.add("qc-row-error");
     else if (r.status === "flagged") tr.classList.add("qc-row-flagged");
-    else if (isProcessing) tr.classList.add("qc-row-processing");
+    else if (isProcessing || isOpeningRow) tr.classList.add("qc-row-processing");
+    if (isOpeningRow) tr.setAttribute("aria-busy", "true");
+    else tr.removeAttribute("aria-busy");
     tr.onclick = canDrilldown ? function () { enterStudyDrilldown(r.recording_key, null); } : null;
 
     var tdRec = tr.children[0];
@@ -1019,7 +1427,11 @@
     var tdOv = tr.children[5];
     var tdStatus = tr.children[6];
 
-    tdRec.innerHTML = "<strong>" + escHtml(r.label || r.recording_key) + "</strong>";
+    if (isOpeningRow && openingSegIdx == null) {
+      tdRec.innerHTML = "<span class='qc-rec-loading-wrap'><span class='qc-inline-spinner' aria-hidden='true'></span><strong>" + escHtml(r.label || r.recording_key) + "</strong></span>";
+    } else {
+      tdRec.innerHTML = "<strong>" + escHtml(r.label || r.recording_key) + "</strong>";
+    }
     tdPn.textContent = (r.participant || "—") + " · " + (r.night || "—");
 
     var tst = r.tst_min != null ? (Number(r.tst_min).toFixed(1) + " min") : "—";
@@ -1037,82 +1449,117 @@
       tdChips.innerHTML = "";
       tdChips.appendChild(chipsWrap);
     }
-    chipsWrap.innerHTML = "";
-
     var awList = r.awakenings_qc || [];
-    awList.forEach(function (aw) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "qc-chip " + (aw.flagged ? "is-flagged" : "is-ok");
-      btn.textContent = "A#" + aw.awakening_num;
-      btn.title = "A#" + aw.awakening_num + ": " + aw.clean_pct + "% clean (" +
-        aw.n_clean + "/" + aw.n_total + " epochs)" +
-        (aw.flagged && aw.flag_reason ? (" — " + aw.flag_reason) : "") +
-        (canDrilldown ? " — Click to inspect" : " — Processing...");
-      if (canDrilldown) {
-        btn.onclick = function (ev) {
-          ev.stopPropagation();
-          enterStudyDrilldown(r.recording_key, aw.index);
-        };
-      } else {
-        btn.disabled = true;
-      }
-      chipsWrap.appendChild(btn);
-    });
+    var totalAw = Number(r.n_awakenings || 0);
+    var procStage = String(r.processing_stage || "");
+    var isPreAwakening = isProcessing && awList.length === 0 && (
+      procStage === "" ||
+      procStage === "loading" ||
+      procStage === "preprocessing" ||
+      procStage === "recalculating" ||
+      totalAw === 0
+    );
 
-    if (isProcessing) {
-      var loadChip = document.createElement("span");
-      loadChip.className = "qc-chip is-loading";
-      var chipSp = document.createElement("span");
-      chipSp.className = "qc-inline-spinner";
-      chipSp.setAttribute("aria-hidden", "true");
-      var chipTxt = document.createElement("span");
-      var totalAw = Number(r.n_awakenings || 0);
-      if (r.processing_stage === "recalculating" && awList.length === 0) {
-        chipTxt.textContent = "Recalculating…";
-      } else if (r.processing_stage === "preprocessing" && awList.length === 0) {
-        chipTxt.textContent = "Preprocessing…";
-      } else if (totalAw > 0 && awList.length < totalAw) {
-        chipTxt.textContent = "A#" + (awList.length + 1);
+    if (isPreAwakening) {
+      var spinnerLabel = procStage === "preprocessing"
+        ? "Preprocessing"
+        : (procStage === "recalculating" ? "Recalculating" : "Loading");
+      var existingSpinner = (
+        chipsWrap.children.length === 1 &&
+        chipsWrap.firstElementChild.classList.contains("qc-chips-spinner")
+      ) ? chipsWrap.firstElementChild : null;
+      if (existingSpinner) {
+        existingSpinner.setAttribute("aria-label", spinnerLabel);
       } else {
-        chipTxt.textContent = "Loading…";
+        chipsWrap.innerHTML = "";
+        var bareWrap = document.createElement("span");
+        bareWrap.className = "qc-chips-spinner";
+        bareWrap.setAttribute("role", "status");
+        bareWrap.setAttribute("aria-label", spinnerLabel);
+        var bareSp = document.createElement("span");
+        bareSp.className = "qc-inline-spinner";
+        bareSp.setAttribute("aria-hidden", "true");
+        bareWrap.appendChild(bareSp);
+        chipsWrap.appendChild(bareWrap);
       }
-      loadChip.appendChild(chipSp);
-      loadChip.appendChild(chipTxt);
-      chipsWrap.appendChild(loadChip);
-    } else if (!awList.length) {
-      chipsWrap.innerHTML = PA.mutedDashHtml();
+    } else {
+      chipsWrap.innerHTML = "";
+      awList.forEach(function (aw) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        var isOpeningChip = Boolean(isOpeningRow && openingSegIdx != null && Number(aw.index) === Number(openingSegIdx));
+        if (isOpeningChip) {
+          btn.className = "qc-chip is-loading";
+          btn.disabled = true;
+          btn.setAttribute("aria-busy", "true");
+          btn.title = "Opening A#" + aw.awakening_num + " in Single Recording…";
+          var spEl = document.createElement("span");
+          spEl.className = "qc-inline-spinner";
+          spEl.setAttribute("aria-hidden", "true");
+          var txtEl = document.createElement("span");
+          txtEl.textContent = "A#" + aw.awakening_num;
+          btn.appendChild(spEl);
+          btn.appendChild(txtEl);
+        } else {
+          btn.className = "qc-chip " + (aw.flagged ? "is-flagged" : "is-ok");
+          btn.textContent = "A#" + aw.awakening_num;
+          btn.title = "A#" + aw.awakening_num + ": " + aw.clean_pct + "% clean (" +
+            aw.n_clean + "/" + aw.n_total + " epochs)" +
+            (aw.flagged && aw.flag_reason ? (" — " + aw.flag_reason) : "") +
+            (canDrilldown ? " — Click to inspect" : (op ? " — Loading Single Recording..." : " — Processing..."));
+          if (canDrilldown) {
+            btn.onclick = function (ev) {
+              ev.stopPropagation();
+              enterStudyDrilldown(r.recording_key, aw.index);
+            };
+          } else {
+            btn.disabled = true;
+          }
+        }
+        chipsWrap.appendChild(btn);
+      });
+
+      if (isProcessing) {
+        var loadChip = document.createElement("span");
+        loadChip.className = "qc-chip is-loading";
+        var chipSp = document.createElement("span");
+        chipSp.className = "qc-inline-spinner";
+        chipSp.setAttribute("aria-hidden", "true");
+        var chipTxt = document.createElement("span");
+        if (totalAw > 0 && awList.length < totalAw) {
+          chipTxt.textContent = "A#" + (awList.length + 1);
+        } else {
+          chipTxt.textContent = "Finalizing…";
+        }
+        loadChip.appendChild(chipSp);
+        loadChip.appendChild(chipTxt);
+        chipsWrap.appendChild(loadChip);
+      } else if (!awList.length) {
+        chipsWrap.innerHTML = PA.mutedDashHtml();
+      }
     }
 
     tdOv.innerHTML = r.has_overrides
       ? ("<span class='meta-pill is-sky'>" + escHtml(r.overrides_applied) + "</span>")
       : PA.mutedDashHtml();
 
-    if (isProcessing) {
+    if (isProcessing || isOpeningRow) {
       var totalAwStatus = Number(r.n_awakenings || 0);
-      var statusLabel = (r.processing_stage === "recalculating" && awList.length === 0)
-        ? "Recalculating…"
-        : (totalAwStatus > 0
-          ? ("Processing (" + awList.length + "/" + totalAwStatus + ")")
-          : "Processing…");
+      var statusLabel = formatStudyStatusLabel(r.processing_stage, awList.length, totalAwStatus, isOpeningRow, openingSegIdx);
       var existingPill = tdStatus.firstElementChild;
-      if (existingPill && existingPill.classList.contains("study-status-pill") && existingPill.classList.contains("is-processing")) {
-        var txtNode = existingPill.querySelector(".qc-status-text");
-        if (txtNode) txtNode.textContent = statusLabel;
-      } else {
-        var procPill = document.createElement("span");
-        procPill.className = "study-status-pill is-processing";
-        var procSp = document.createElement("span");
-        procSp.className = "qc-inline-spinner";
-        procSp.setAttribute("aria-hidden", "true");
-        var procTxt = document.createElement("span");
-        procTxt.className = "qc-status-text";
-        procTxt.textContent = statusLabel;
-        procPill.appendChild(procSp);
-        procPill.appendChild(procTxt);
+      if (!existingPill || !existingPill.classList.contains("study-status-pill") || !existingPill.classList.contains("is-processing")) {
+        existingPill = document.createElement("span");
+        existingPill.className = "study-status-pill is-processing";
         tdStatus.innerHTML = "";
-        tdStatus.appendChild(procPill);
+        tdStatus.appendChild(existingPill);
       }
+      applyStatusPillProgress(
+        existingPill,
+        r.processing_stage,
+        r.step_progress,
+        statusLabel,
+        { isOpening: isOpeningRow }
+      );
     } else {
       var stClass = r.status === "ok" ? "is-ok" : (r.status === "error" ? "is-error" : (r.status === "flagged" ? "is-flagged" : "is-pending"));
       var stLabel = r.status === "ok"
@@ -1214,6 +1661,12 @@
       if (tr.dataset.rowSig !== rowSig) {
         patchStudyMatrixRow(tr, r);
         tr.dataset.rowSig = rowSig;
+      } else if (r.status === "processing") {
+        var procPill = tr.querySelector(".study-status-pill.is-processing");
+        if (procPill) {
+          var stLbl = formatStudyStatusLabel(r.processing_stage, (r.awakenings_qc || []).length, Number(r.n_awakenings || 0), false, null);
+          applyStatusPillProgress(procPill, r.processing_stage, r.step_progress, stLbl, { isOpening: false });
+        }
       }
       if (tbody.children[idx] !== tr) {
         tbody.insertBefore(tr, tbody.children[idx] || null);
@@ -1275,6 +1728,7 @@
     if (res.default_filename && $("study_export_filename_input") && !$("study_export_filename_input").value.trim()) {
       $("study_export_filename_input").value = res.default_filename;
     }
+    if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
 
     var sheets = res.sheets || [];
     var tabsEl = $("study_sheet_tabs");
@@ -1292,10 +1746,11 @@
     tabsEl.classList.remove("hidden");
     tabsEl.innerHTML = "";
     sheets.forEach(function (sh) {
+      var isUncomputed = sh.computed === false;
       var b = document.createElement("button");
       b.type = "button";
-      b.className = "sheet-tab-btn" + (sh.key === state.studyActiveSheetKey ? " is-active" : "");
-      b.textContent = sh.label + " (" + sh.n_rows + ")";
+      b.className = "sheet-tab-btn" + (sh.key === state.studyActiveSheetKey ? " is-active" : "") + (isUncomputed ? " is-uncomputed" : "");
+      b.textContent = isUncomputed ? (sh.label + " (on export)") : (sh.label + " (" + sh.n_rows + ")");
       b.onclick = function () {
         state.studyActiveSheetKey = sh.key;
         renderStudyExport(state.studyResult);
@@ -1304,69 +1759,286 @@
     });
 
     var activeSh = sheets.find(function (s) { return s.key === state.studyActiveSheetKey; }) || sheets[0];
-    PA.renderDataTable(wrapEl, activeSh.table, { paginate: true, pageSize: 25 });
+    if (activeSh.computed === false) {
+      wrapEl.innerHTML = "<p class='hint-line'>This analysis is computed on demand when checked and exported, then cached for instant reuse.</p>";
+    } else {
+      PA.renderDataTable(wrapEl, activeSh.table, { paginate: true, pageSize: 25 });
+    }
+  }
+
+  /** Clean up export progress UI and SSE connection after export completion, error, or cancellation. */
+  function finishStudyExportProgressUI() {
+    if (state.activeStudyExportES) {
+      try { state.activeStudyExportES.close(); } catch (e) {}
+      state.activeStudyExportES = null;
+    }
+    state.startingStudyExport = false;
+    state.studyExportStopRequested = false;
+    if ($("study_export_progress_card")) $("study_export_progress_card").classList.add("hidden");
+    setProgressEta("study_export_progress_eta", null, "");
+    if ($("study_export_cancel_btn")) {
+      $("study_export_cancel_btn").disabled = false;
+      $("study_export_cancel_btn").textContent = "Stop";
+    }
+    syncStudyExportGuardUI();
+  }
+
+  /** Stream `/api/study/export/progress/{jobId}` SSE updates and finalize save or download. */
+  function subscribeStudyExportProgress(jobId, mode, fallbackName) {
+    var es = new EventSource("/api/study/export/progress/" + encodeURIComponent(jobId));
+    state.activeStudyExportES = es;
+    state.startingStudyExport = false;
+    var pollState = { inFlight: false, lastAt: 0 };
+    var finished = false;
+    syncStudyExportGuardUI();
+
+    function handleExportTerminal(job) {
+      if (finished) return;
+      finished = true;
+      finishStudyExportProgressUI();
+      fetchStudyResult();
+      var st = $("study_export_save_callout");
+      if (job.status === "cancelled") {
+        if (st) {
+          st.className = "onera-callout is-warn";
+          st.textContent = "⏹ Export stopped cleanly. No file was written.";
+          st.classList.remove("hidden");
+        }
+        return;
+      }
+      if (job.status === "error" || job.status === "unknown") {
+        if (st) {
+          st.className = "onera-callout is-danger";
+          st.textContent = "❌ Export failed: " + (job.error || "Unknown error");
+          st.classList.remove("hidden");
+        }
+        return;
+      }
+      var res = job.export_result || {};
+      if (mode === "save") {
+        if (st) {
+          st.className = "onera-callout is-success";
+          st.textContent = "✅ Saved " + (res.n_rows || 0) + " total rows across selected sheets to: " + (res.target_path || res.filename || "");
+          st.classList.remove("hidden");
+        }
+      } else {
+        fetch("/api/study/export/artifact/" + encodeURIComponent(jobId))
+          .then(function (resp) {
+            if (!resp.ok) {
+              return resp.json().catch(function () { return {}; }).then(function (d) {
+                throw new Error((d && d.detail) || ("Download failed (" + resp.status + ")"));
+              });
+            }
+            var cd = resp.headers.get("Content-Disposition") || "";
+            var m = cd.match(/filename="([^"]+)"/);
+            var fname = m ? m[1] : (res.filename || fallbackName || "onera_study_export");
+            return resp.blob().then(function (blob) {
+              C.downloadBlob(blob, fname);
+              if (st) {
+                st.className = "onera-callout is-success";
+                st.textContent = "✅ Downloaded " + (res.n_rows || 0) + " total rows across selected sheets (" + fname + ").";
+                st.classList.remove("hidden");
+              }
+            });
+          })
+          .catch(function (err) {
+            if (st) {
+              st.className = "onera-callout is-danger";
+              st.textContent = "❌ Export download failed: " + err.message;
+              st.classList.remove("hidden");
+            }
+          });
+      }
+    }
+
+    es.onmessage = function (ev) {
+      var job = JSON.parse(ev.data || "{}");
+      if ($("study_export_progress_pct")) $("study_export_progress_pct").textContent = (job.pct || 0) + "%";
+      if ($("study_export_progress_fill")) $("study_export_progress_fill").style.width = (job.pct || 0) + "%";
+      if (state.studyExportStopRequested) {
+        if ($("study_export_progress_subtitle")) {
+          $("study_export_progress_subtitle").textContent = job.subtitle || "Stopping export cleanly...";
+        }
+        setProgressEta("study_export_progress_eta", null, "");
+      } else {
+        if (job.subtitle && $("study_export_progress_subtitle")) {
+          $("study_export_progress_subtitle").textContent = job.subtitle;
+        }
+        setProgressEta("study_export_progress_eta", job.eta_sec, job.eta_mode);
+      }
+
+      if (job.status === "done" || job.status === "cancelled" || job.status === "error") {
+        handleExportTerminal(job);
+      }
+    };
+
+    es.onerror = function () {
+      if (finished) return;
+      pollStudyJobOnError(jobId, es, pollState, handleExportTerminal);
+    };
+  }
+
+  /** Start Phase 2 on-demand export job for selected sheets (`"save"` or `"download"`). */
+  function startStudyExport(mode) {
+    if (isStudyBusyForExport()) return;
+    var sheets = getSelectedStudySheets();
+    var st = $("study_export_save_callout");
+    if (!sheets.length) {
+      if (st) {
+        st.className = "onera-callout is-warn";
+        st.textContent = "Select at least one sheet to export.";
+        st.classList.remove("hidden");
+      }
+      return;
+    }
+    var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
+    var fname = ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx";
+    var payload = {
+      mode: mode === "download" ? "download" : "save",
+      fmt: fmt,
+      save_dir: ($("study_export_dir_input") && $("study_export_dir_input").value) || ".",
+      filename: fname,
+      sheets: sheets,
+      wide_scope: state.studyExportWideScope || "summary"
+    };
+
+    var launchStudyExportJob = function () {
+      if (state.activeStudyExportES) {
+        try { state.activeStudyExportES.close(); } catch (e) {}
+        state.activeStudyExportES = null;
+      }
+      state.startingStudyExport = true;
+      state.studyExportStopRequested = false;
+      syncStudyExportGuardUI();
+      if (st) st.classList.add("hidden");
+      if ($("study_export_progress_card")) $("study_export_progress_card").classList.remove("hidden");
+      if ($("study_export_progress_title")) {
+        $("study_export_progress_title").textContent = payload.mode === "download"
+          ? "Computing & Preparing Download..."
+          : "Computing & Saving Export...";
+      }
+      if ($("study_export_progress_pct")) $("study_export_progress_pct").textContent = "2%";
+      if ($("study_export_progress_fill")) $("study_export_progress_fill").style.width = "2%";
+      setProgressEta("study_export_progress_eta", null, "estimating");
+      if ($("study_export_progress_subtitle")) {
+        $("study_export_progress_subtitle").textContent = "Starting on-demand computation for selected sheets...";
+      }
+      if ($("study_export_cancel_btn")) {
+        $("study_export_cancel_btn").disabled = false;
+        $("study_export_cancel_btn").textContent = "Stop";
+      }
+
+      apiJson("/api/study/export/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).then(function (res) {
+        subscribeStudyExportProgress(res.job_id, payload.mode, fname);
+      }).catch(function (err) {
+        finishStudyExportProgressUI();
+        if (st) {
+          st.className = "onera-callout is-danger";
+          st.textContent = "❌ Could not start export: " + err.message;
+          st.classList.remove("hidden");
+        }
+      });
+    };
+
+    if (payload.mode === "save") {
+      var saveBtn = $("study_export_save_btn");
+      state.checkingStudyExport = true;
+      if (st) st.classList.add("hidden");
+      PA.setButtonBusy(saveBtn, true, "Checking…");
+      syncStudyExportGuardUI();
+      apiJson("/api/study/export/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fmt: payload.fmt,
+          save_dir: payload.save_dir,
+          filename: payload.filename,
+          sheets: payload.sheets,
+          wide_scope: payload.wide_scope
+        })
+      }).then(function (checkRes) {
+        state.checkingStudyExport = false;
+        PA.setButtonBusy(saveBtn, false);
+        syncStudyExportGuardUI();
+        if (!checkRes.writable) {
+          if (st) {
+            st.className = "onera-callout is-danger";
+            st.textContent = "❌ Cannot save: " + (checkRes.write_error || "Output folder is not writable.");
+            st.classList.remove("hidden");
+          }
+          return null;
+        }
+        if (checkRes.needs_confirmation) {
+          return C.confirmExportSafety(checkRes).then(function (choice) {
+            if (choice === "cancel") return null;
+            if (choice === "subfolder" && checkRes.safe_subfolder) {
+              payload.save_dir = checkRes.safe_subfolder;
+              if ($("study_export_dir_input")) $("study_export_dir_input").value = checkRes.safe_subfolder;
+              if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+            }
+            return true;
+          });
+        }
+        return true;
+      }).then(function (proceed) {
+        if (proceed) launchStudyExportJob();
+      }).catch(function (err) {
+        state.checkingStudyExport = false;
+        PA.setButtonBusy(saveBtn, false);
+        syncStudyExportGuardUI();
+        if (st) {
+          st.className = "onera-callout is-danger";
+          st.textContent = "❌ Pre-flight export check failed: " + err.message;
+          st.classList.remove("hidden");
+        }
+      });
+      return;
+    }
+
+    launchStudyExportJob();
+  }
+
+  /** Request cooperative cancellation for an active Batch Study export job. */
+  function cancelStudyExport() {
+    state.studyExportStopRequested = true;
+    setProgressEta("study_export_progress_eta", null, "");
+    if ($("study_export_cancel_btn")) {
+      $("study_export_cancel_btn").disabled = true;
+      $("study_export_cancel_btn").textContent = "Stopping...";
+    }
+    if ($("study_export_progress_subtitle")) {
+      $("study_export_progress_subtitle").textContent = "Stopping export cleanly...";
+    }
+    apiJson("/api/study/export/cancel", { method: "POST" }).catch(function () {});
   }
 
   /** Download the combined study workbook (`xlsx`, `xlsx_wide`, or `csv`/`zip`). */
   function downloadStudyFile() {
-    if (isStudyBusyForExport()) return;
-    var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
-    var payload = {
-      fmt: fmt,
-      filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
-      sheets: getSelectedStudySheets(),
-      wide_scope: state.studyExportWideScope || "summary"
-    };
-    C.downloadPostFile(
-      "/api/study/export/download",
-      payload,
-      "onera_study_master." + fmt,
-      "Study export failed"
-    ).catch(function (err) {
-      alert(err.message);
-    });
+    startStudyExport("download");
   }
 
   /** Save the combined study workbook directly to the configured destination directory on disk. */
   function saveStudyFile() {
-    if (isStudyBusyForExport()) return;
-    var btn = $("study_export_save_btn");
-    if (btn && btn.disabled) return;
-    var fmt = ($("study_export_format_select") && $("study_export_format_select").value) || "xlsx";
-    var payload = {
-      fmt: fmt,
-      save_dir: ($("study_export_dir_input") && $("study_export_dir_input").value) || "",
-      filename: ($("study_export_filename_input") && $("study_export_filename_input").value) || "onera_study_master.xlsx",
-      sheets: getSelectedStudySheets(),
-      wide_scope: state.studyExportWideScope || "summary"
-    };
-    PA.setButtonBusy(btn, true, "Saving…");
-    apiJson("/api/study/export/save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    }).then(function (res) {
-      var st = $("study_export_save_callout");
-      st.className = "onera-callout is-success";
-      st.textContent = "✅ Saved " + res.n_rows + " total rows across selected sheets to: " + res.target_path;
-      st.classList.remove("hidden");
-    }).catch(function (err) {
-      var st = $("study_export_save_callout");
-      st.className = "onera-callout is-danger";
-      st.textContent = "❌ Failed to save study workbook: " + err.message;
-      st.classList.remove("hidden");
-    }).finally(function () {
-      PA.setButtonBusy(btn, false);
-    });
+    startStudyExport("save");
   }
 
   /** Switch temporarily to Single-Recording view on `recKey` to tune per-recording overrides. */
   function enterStudyDrilldown(recKey, segIdx) {
-    if (state.enteringDrilldown) return;
+    if (state.enteringDrilldown || state.openingDrilldown || state.activeStudyExportES) return;
     state.enteringDrilldown = true;
+    state.openingDrilldown = {
+      recKey: recKey,
+      segIdx: segIdx != null ? Number(segIdx) : null
+    };
     if (document.body) document.body.style.cursor = "progress";
-
     var matrixWrap = $("study_matrix_wrap");
+    if (matrixWrap) matrixWrap.classList.add("is-drilldown-loading");
+    if (state.studyResult) renderStudyMatrix(state.studyResult);
+
     var scrollBox = matrixWrap ? matrixWrap.querySelector(".data-table-wrap") : null;
     state.studyMatrixReturnScroll = {
       top: scrollBox ? scrollBox.scrollTop : (state.studyMatrixScrollTop || 0),
@@ -1418,7 +2090,10 @@
       c.classList.remove("hidden");
     }).finally(function () {
       state.enteringDrilldown = false;
+      state.openingDrilldown = null;
       if (document.body) document.body.style.cursor = "";
+      if (matrixWrap) matrixWrap.classList.remove("is-drilldown-loading");
+      if (state.studyResult) renderStudyMatrix(state.studyResult);
     });
   }
 
@@ -1627,10 +2302,21 @@
       if ($(id)) {
         $(id).addEventListener("input", function () {
           if (PA.syncFolderInputsFrom) PA.syncFolderInputsFrom("batch");
+          if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+          syncStudySelectedPill();
+        });
+        $(id).addEventListener("change", function () {
+          if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
         });
         $(id).addEventListener("keydown", function (e) {
           if (e.key === "Enter") scanStudyDirectories({ force: true });
         });
+      }
+    });
+    ["study_qc_pct_input", "study_qc_ep_input"].forEach(function (id) {
+      if ($(id)) {
+        $(id).addEventListener("input", syncStudySelectedPill);
+        $(id).addEventListener("change", syncStudySelectedPill);
       }
     });
     if ($("study_search_input")) $("study_search_input").oninput = renderStudyChecklist;
@@ -1663,7 +2349,8 @@
         window.scrollTo({ top: 0, behavior: "smooth" });
       };
     }
-    if ($("study_run_btn")) $("study_run_btn").onclick = startStudyBatch;
+    if ($("study_run_btn")) $("study_run_btn").onclick = function () { startStudyBatch(); };
+    if ($("study_restart_btn")) $("study_restart_btn").onclick = function () { startStudyBatch({ resume: false }); };
     if ($("study_cancel_btn")) $("study_cancel_btn").onclick = cancelStudyBatch;
     PA.wireSegmentedControl($("study_matrix_filter_seg"), function (val) {
       state.studyMatrixFilter = val || "all";
@@ -1686,8 +2373,17 @@
       c.onchange = syncStudyExportFilenameExtension;
     });
     if ($("study_export_format_select")) $("study_export_format_select").onchange = syncStudyExportFilenameExtension;
+    if ($("study_export_dir_input")) {
+      $("study_export_dir_input").addEventListener("input", function () {
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+      });
+      $("study_export_dir_input").addEventListener("change", function () {
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+      });
+    }
     if ($("study_export_download_btn")) $("study_export_download_btn").onclick = downloadStudyFile;
     if ($("study_export_save_btn")) $("study_export_save_btn").onclick = saveStudyFile;
+    if ($("study_export_cancel_btn")) $("study_export_cancel_btn").onclick = cancelStudyExport;
 
     // Batch Study Sub-Tabs & Group Figures Studio
     if ($("study_subtab_seg")) {
@@ -1809,6 +2505,8 @@
   PA.updateDrilldownBanner = updateDrilldownBanner;
   PA.syncDrilldownActionButtons = syncDrilldownActionButtons;
   PA.hasActiveStudyReprocess = hasActiveStudyReprocess;
+  PA.getBatchWorkSummary = getBatchWorkSummary;
+  PA.confirmResetBatchWork = confirmResetBatchWork;
   PA.syncStudyExportGuardUI = syncStudyExportGuardUI;
   PA.buildPreprocessUiPayload = buildPreprocessUiPayload;
   PA.switchAppMode = switchAppMode;
@@ -1835,6 +2533,7 @@
   PA.renderStudyExport = renderStudyExport;
   PA.downloadStudyFile = downloadStudyFile;
   PA.saveStudyFile = saveStudyFile;
+  PA.cancelStudyExport = cancelStudyExport;
   PA.enterStudyDrilldown = enterStudyDrilldown;
   PA.commitStudyDrilldown = commitStudyDrilldown;
   PA.resetStudyDrilldown = resetStudyDrilldown;

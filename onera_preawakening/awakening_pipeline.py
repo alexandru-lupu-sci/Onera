@@ -203,7 +203,7 @@ def process_awakening_segment(
 
     if win_stage_markers is not None:
         win_st, win_mk = win_stage_markers
-    else:
+    elif bool(groups & {"trajectory", "micro", "coupling", "rem", "complexity", "physiology"}) or build_group_entry or keep_ctx:
         win_st, win_mk = extract_window_stages_and_markers(
             awakenings=awakenings,
             df_stages=df_stages,
@@ -214,6 +214,8 @@ def process_awakening_segment(
             awake_marker=awake_marker,
             event_markers=event_markers,
         )
+    else:
+        win_st, win_mk = [], []
 
     rej_iv = [
         (((int(ri) * ep_dur) / 60.0) - total_dur_min, (((int(ri) + 1) * ep_dur) / 60.0) - total_dur_min)
@@ -361,7 +363,7 @@ def process_awakening_segment(
                     tables["trajectory"] = traj_df_b
 
             # Compute Posterior Hot Zone at most ONCE per awakening and share across asymmetry, wPLI, and group cache.
-            if ("asymmetry" in groups) or ("connectivity" in groups) or build_group_entry or keep_ctx:
+            if ("asymmetry" in groups) or ("connectivity" in groups) or keep_ctx:
                 hz_b = compute_posterior_hot_zone(psd_bundle, use_median=use_median)
 
             if "asymmetry" in groups:

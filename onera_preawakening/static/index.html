@@ -359,7 +359,10 @@
                   <input type="checkbox" id="flat_enabled_chk" class="criterion-toggle-chk" checked />
                   <span class="field-label">Min Flatline</span>
                 </label>
-                <span id="flat_val" class="slider-val">0.5 µV</span>
+                <div class="slider-head-right">
+                  <span id="flat_rej_badge" class="slider-rej-badge hidden"></span>
+                  <span id="flat_val" class="slider-val">0.5 µV</span>
+                </div>
               </div>
               <div class="slider-wrap">
                 <input id="flat_slider" type="range" min="0.1" max="2.0" step="0.1" value="0.5" />
@@ -371,7 +374,10 @@
                   <input type="checkbox" id="ptp_enabled_chk" class="criterion-toggle-chk" checked />
                   <span class="field-label">Max EEG PTP</span>
                 </label>
-                <span id="ptp_val" class="slider-val">400 µV</span>
+                <div class="slider-head-right">
+                  <span id="ptp_rej_badge" class="slider-rej-badge hidden"></span>
+                  <span id="ptp_val" class="slider-val">400 µV</span>
+                </div>
               </div>
               <div class="slider-wrap">
                 <input id="ptp_slider" type="range" min="100" max="1000" step="25" value="400" />
@@ -383,7 +389,10 @@
                   <input type="checkbox" id="step_enabled_chk" class="criterion-toggle-chk" checked />
                   <span class="field-label">Max Step</span>
                 </label>
-                <span id="step_val" class="slider-val">50 µV/ms</span>
+                <div class="slider-head-right">
+                  <span id="step_rej_badge" class="slider-rej-badge hidden"></span>
+                  <span id="step_val" class="slider-val">50 µV/ms</span>
+                </div>
               </div>
               <div class="slider-wrap">
                 <input id="step_slider" type="range" min="10" max="100" step="5" value="50" />
@@ -395,7 +404,10 @@
                   <input type="checkbox" id="emg_enabled_chk" class="criterion-toggle-chk" checked />
                   <span class="field-label">Max EMG PTP</span>
                 </label>
-                <span id="emg_val" class="slider-val">100 µV</span>
+                <div class="slider-head-right">
+                  <span id="emg_rej_badge" class="slider-rej-badge hidden"></span>
+                  <span id="emg_val" class="slider-val">100 µV</span>
+                </div>
               </div>
               <div class="slider-wrap">
                 <input id="emg_slider" type="range" min="20" max="300" step="10" value="100" />
@@ -1591,6 +1603,7 @@
                 <button type="button" id="export_save_btn" class="btn btn-sage">Save to Folder</button>
                 <button type="button" id="export_download_btn" class="btn">⬇ Browser Download</button>
               </div>
+              <div id="export_dir_warn_banner" class="onera-dir-warn-banner hidden" role="status" aria-live="polite"></div>
               <div id="export_save_callout" class="onera-callout hidden"></div>
               <div id="batch_sheet_tabs" class="sheet-tabs-row"></div>
               <div id="batch_table_wrap" class="batch-table-scroll"></div>
@@ -1688,7 +1701,8 @@
               </label>
             </div>
             <div class="section-header-actions">
-              <button type="button" id="study_run_btn" class="btn btn-sage">▶ Run Batch Analysis</button>
+              <button type="button" id="study_run_btn" class="btn btn-sage">▶ Run Preprocessing &amp; Artifact Rejection</button>
+              <button type="button" id="study_restart_btn" class="btn btn-sm hidden" title="Clear partial batch results and restart from recording #1">↺ Restart</button>
               <button type="button" id="study_cancel_btn" class="btn btn-coral hidden">Stop analysis here</button>
             </div>
           </div>
@@ -1696,7 +1710,10 @@
           <div id="study_progress_card" class="onera-summary-card progress-card hidden">
             <div class="progress-card-head">
               <span id="study_progress_title">Running Batch Export Analysis</span>
-              <span id="study_progress_pct">0%</span>
+              <div class="progress-card-meta">
+                <span id="study_progress_eta" class="progress-eta-pill hidden"></span>
+                <span id="study_progress_pct">0%</span>
+              </div>
             </div>
             <div class="progress-track">
               <div id="study_progress_fill" class="progress-fill"></div>
@@ -2029,6 +2046,7 @@
                 Autonomic Physiology (ECG/EMG/Resp)
               </label>
             </div>
+            <div class="hint-line">Only checked analyses are computed during export and cached for instant reuse across Master, Wide, and CSV formats.</div>
           </div>
 
           <div id="study_export_recalc_callout" class="onera-callout is-info hidden"></div>
@@ -2059,6 +2077,23 @@
             </div>
             <button type="button" id="study_export_save_btn" class="btn btn-sage">Save to Folder</button>
             <button type="button" id="study_export_download_btn" class="btn">⬇ Browser Download</button>
+          </div>
+          <div id="study_export_dir_warn_banner" class="onera-dir-warn-banner hidden" role="status" aria-live="polite"></div>
+          <div id="study_export_progress_card" class="onera-summary-card progress-card-sm progress-card-with-action hidden" role="status" aria-live="polite">
+            <div class="progress-card-main">
+              <div class="progress-card-head">
+                <span id="study_export_progress_title">Computing Selected Analyses for Export</span>
+                <div class="progress-card-meta">
+                  <span id="study_export_progress_eta" class="progress-eta-pill hidden"></span>
+                  <span id="study_export_progress_pct">0%</span>
+                </div>
+              </div>
+              <div class="progress-track">
+                <div id="study_export_progress_fill" class="progress-fill"></div>
+              </div>
+              <div id="study_export_progress_subtitle" class="progress-card-sub">Preparing selected analyses...</div>
+            </div>
+            <button type="button" id="study_export_cancel_btn" class="btn btn-sm btn-coral">Stop</button>
           </div>
           <div id="study_export_save_callout" class="onera-callout hidden"></div>
           <div id="study_sheet_tabs" class="sheet-tabs-row"></div>

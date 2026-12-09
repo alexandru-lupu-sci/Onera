@@ -298,6 +298,16 @@
    */
   function bindSetupControls() {
     $("scan_dirs_btn").onclick = S.scanDirectories;
+    ["data_dir_input", "output_dir_input"].forEach(function (id) {
+      if ($(id)) {
+        $(id).addEventListener("input", function () {
+          if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
+        });
+        $(id).addEventListener("change", function () {
+          if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
+        });
+      }
+    });
     if ($("lightsoff_select")) {
       $("lightsoff_select").onchange = S.updateRecordingMarkerPills;
     }
@@ -462,6 +472,7 @@
 
     // Capture phase intercepts scoring shortcuts before focused buttons or sliders consume them.
     global.addEventListener("keydown", function (e) {
+      if (C.isSafetyModalOpen && C.isSafetyModalOpen()) return;
       // Escape dismissal priority: modals -> hypnogram image menu -> waveform ruler -> native/CSS fullscreen.
       var modalEl = $("how_it_works_modal");
       if (e.key === "Escape" && modalEl && !modalEl.classList.contains("hidden")) {
@@ -560,6 +571,7 @@
       }
       if (initSt.data_dir) $("data_dir_input").value = initSt.data_dir;
       if (initSt.output_dir) $("output_dir_input").value = initSt.output_dir;
+      if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
       if (initSt.scanned && initSt.recordings && initSt.recordings.length) {
         $("recording_selector_row").classList.remove("hidden");
         $("scan_callout").className = "onera-callout is-info";

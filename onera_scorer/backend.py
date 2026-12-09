@@ -345,6 +345,15 @@ def get_waveforms(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.post("/api/export/check")
+def export_check(req: ExportRequest) -> dict[str, Any]:
+    """``POST /api/export/check``: pre-flight writability, input-folder, and overwrite collision check."""
+    try:
+        return manager.check_export_safety(req.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/export/preview")
 def export_preview(req: ExportRequest) -> dict[str, Any]:
     """``POST /api/export/preview``: render export counts and truncated text preview without disk I/O."""

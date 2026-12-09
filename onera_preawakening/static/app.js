@@ -262,6 +262,7 @@
     });
 
     global.addEventListener("keydown", function (e) {
+      if (C.isSafetyModalOpen && C.isSafetyModalOpen()) return;
       if (e.key === "Escape") {
         if (!$("how_modal").classList.contains("hidden")) PA.closeHowModal();
         if (!$("update_modal").classList.contains("hidden")) $("update_modal").classList.add("hidden");
@@ -397,6 +398,10 @@
     ["data_dir_input", "markers_dir_input"].forEach(function (id) {
       $(id).addEventListener("input", function () {
         if (PA.syncFolderInputsFrom) PA.syncFolderInputsFrom("single");
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+      });
+      $(id).addEventListener("change", function () {
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
       });
       $(id).addEventListener("keydown", function (e) {
         if (e.key === "Enter") PA.scanDirectories({ source: "single", force: true });
@@ -595,6 +600,14 @@
     };
     $("run_batch_btn").onclick = PA.startBatchExport;
     $("export_format_select").onchange = PA.syncExportFilenameExtension;
+    if ($("export_dir_input")) {
+      $("export_dir_input").addEventListener("input", function () {
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+      });
+      $("export_dir_input").addEventListener("change", function () {
+        if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+      });
+    }
     if ($("export_wide_scope_seg")) {
       PA.wireSegmentedControl($("export_wide_scope_seg"), function (val) {
         state.exportWideScope = val === "all_channels" ? "all_channels" : "summary";
@@ -611,7 +624,7 @@
     };
     $("export_save_btn").onclick = function () {
       var btn = $("export_save_btn");
-      if (btn && btn.disabled) return;
+      if (state.savingSingleExport || (btn && btn.disabled)) return;
       var fmt = ($("export_format_select") && $("export_format_select").value) || "xlsx";
       var payload = {
         table: "master",
@@ -621,12 +634,43 @@
         groups: PA.getSelectedExportGroups(),
         wide_scope: state.exportWideScope || "summary"
       };
-      PA.setButtonBusy(btn, true, "Saving…");
-      apiJson("/api/export/save", {
+      state.savingSingleExport = true;
+      PA.setButtonBusy(btn, true, "Checking…");
+      apiJson("/api/export/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
+      }).then(function (checkRes) {
+        if (!checkRes.writable) {
+          var stErr = $("export_save_callout");
+          stErr.className = "onera-callout is-danger";
+          stErr.textContent = "❌ Cannot save: " + (checkRes.write_error || "Output folder is not writable.");
+          stErr.classList.remove("hidden");
+          return null;
+        }
+        if (checkRes.needs_confirmation) {
+          PA.setButtonBusy(btn, false);
+          return C.confirmExportSafety(checkRes).then(function (choice) {
+            if (choice === "cancel") return null;
+            if (choice === "subfolder" && checkRes.safe_subfolder) {
+              payload.save_dir = checkRes.safe_subfolder;
+              if ($("export_dir_input")) $("export_dir_input").value = checkRes.safe_subfolder;
+              if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
+            }
+            return true;
+          });
+        }
+        return true;
+      }).then(function (proceed) {
+        if (!proceed) return null;
+        PA.setButtonBusy(btn, true, "Saving…");
+        return apiJson("/api/export/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
       }).then(function (res) {
+        if (!res) return;
         var st = $("export_save_callout");
         st.className = "onera-callout is-success";
         st.textContent = "✅ Saved " + res.n_rows + " rows to: " + res.target_path;
@@ -637,6 +681,7 @@
         st.textContent = "❌ Failed to save: " + err.message;
         st.classList.remove("hidden");
       }).finally(function () {
+        state.savingSingleExport = false;
         PA.setButtonBusy(btn, false);
       });
     };
@@ -661,6 +706,7 @@
         $("markers_dir_input").value = initSt.markers_dir;
         if ($("study_markers_dir_input")) $("study_markers_dir_input").value = initSt.markers_dir;
       }
+      if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
       if (initSt.drilldown_recording_key) {
         state.drilldownRecKey = initSt.drilldown_recording_key;
         state.drilldownRecLabel = initSt.current_recording_label || initSt.drilldown_recording_key;

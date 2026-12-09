@@ -573,6 +573,13 @@
         trigger.disabled = options.length === 0;
         closeMenu();
       },
+      setValue: function (val) {
+        if (val && options.indexOf(val) >= 0) {
+          value = val;
+          triggerText.textContent = value;
+        }
+        closeMenu();
+      },
       getValue: function () { return value; }
     };
   }
@@ -786,6 +793,359 @@
     });
   }
 
+  var _safetyModalEl = null;
+  var _safetyResolve = null;
+  var _confirmModalEl = null;
+  var _confirmResolve = null;
+
+  /**
+   * Return true while a shared safety or confirmation modal is open.
+   * @returns {boolean}
+   */
+  function isSafetyModalOpen() {
+    var sOpen = Boolean(_safetyModalEl && !_safetyModalEl.classList.contains("hidden"));
+    var cOpen = Boolean(_confirmModalEl && !_confirmModalEl.classList.contains("hidden"));
+    return sOpen || cOpen;
+  }
+
+  function closeSafetyModal(choice) {
+    if (_safetyModalEl) _safetyModalEl.classList.add("hidden");
+    var res = _safetyResolve;
+    _safetyResolve = null;
+    if (res) res(choice);
+  }
+
+  function ensureSafetyModal() {
+    if (_safetyModalEl) return _safetyModalEl;
+    var backdrop = document.createElement("div");
+    backdrop.id = "onera_safety_modal";
+    backdrop.className = "onera-modal-backdrop is-safety-modal hidden";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "onera_safety_title");
+    backdrop.innerHTML =
+      "<div class='onera-card onera-modal-card'>" +
+        "<div class='onera-modal-head'>" +
+          "<h3 id='onera_safety_title'>Export Safety Warning</h3>" +
+          "<button type='button' id='onera_safety_close_btn' class='btn onera-modal-close' title='Cancel (Esc)'>✕</button>" +
+        "</div>" +
+        "<div id='onera_safety_body' class='onera-modal-body'></div>" +
+        "<div class='onera-modal-footer'>" +
+          "<button type='button' id='onera_safety_cancel_btn' class='btn'>Cancel</button>" +
+          "<button type='button' id='onera_safety_subfolder_btn' class='btn btn-sage'>Save to \"onera_exports\" Subfolder</button>" +
+          "<button type='button' id='onera_safety_overwrite_btn' class='btn btn-coral'>Overwrite Anyway</button>" +
+        "</div>" +
+      "</div>";
+    document.body.appendChild(backdrop);
+
+    backdrop.querySelector("#onera_safety_close_btn").onclick = function () { closeSafetyModal("cancel"); };
+    backdrop.querySelector("#onera_safety_cancel_btn").onclick = function () { closeSafetyModal("cancel"); };
+    backdrop.querySelector("#onera_safety_subfolder_btn").onclick = function () { closeSafetyModal("subfolder"); };
+    backdrop.querySelector("#onera_safety_overwrite_btn").onclick = function () { closeSafetyModal("overwrite"); };
+    backdrop.addEventListener("click", function (e) {
+      if (e.target === backdrop) closeSafetyModal("cancel");
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && _safetyModalEl && !_safetyModalEl.classList.contains("hidden")) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSafetyModal("cancel");
+      }
+    }, true);
+
+    _safetyModalEl = backdrop;
+    return backdrop;
+  }
+
+  /**
+   * Prompt user when export target matches input/markers folders or existing files.
+   * @param {Object} checkRes Result from `/api/export/check` or `/api/study/export/check`.
+   * @returns {Promise<"cancel"|"subfolder"|"overwrite">}
+   */
+  function confirmExportSafety(checkRes) {
+    var modal = ensureSafetyModal();
+    if (_safetyResolve) closeSafetyModal("cancel");
+
+    var res = checkRes || {};
+    var srcList = res.source_file_collisions || [];
+    var existingList = res.existing_files || [];
+    var matchedDirs = res.matched_input_dirs || [];
+    var sameAsInput = Boolean(res.same_as_input);
+    var isDanger = srcList.length > 0 || sameAsInput || res.severity === "danger";
+
+    var titleEl = modal.querySelector("#onera_safety_title");
+    var bodyEl = modal.querySelector("#onera_safety_body");
+    var owBtn = modal.querySelector("#onera_safety_overwrite_btn");
+    var subBtn = modal.querySelector("#onera_safety_subfolder_btn");
+
+    if (titleEl) {
+      titleEl.textContent = srcList.length
+        ? "Original Source File Collision"
+        : (sameAsInput ? "Output Folder Matches Input Folder" : "Existing Export File(s) Will Be Overwritten");
+    }
+
+    var srcSet = {};
+    for (var si = 0; si < srcList.length; si++) {
+      srcSet[srcList[si]] = true;
+    }
+
+    var msgs = [];
+    if (srcList.length) {
+      msgs.push("<strong>Danger:</strong> The export filename matches an original loaded input/marker file. Overwriting it could permanently alter your experimental data.");
+    }
+    if (sameAsInput) {
+      var dirLbls = matchedDirs.length ? matchedDirs.join(" / ") : "the loaded input folder";
+      msgs.push(
+        "<strong>Input Folder Match:</strong> The selected output folder is the same folder as <strong>" +
+        escHtml(dirLbls) +
+        "</strong> — saving here risks overwriting your original experimental data whenever exported filenames match existing files (such as <code>.vmrk</code>, <code>.Markers</code>, or existing exports)."
+      );
+    }
+    if (existingList.length && !srcList.length) {
+      msgs.push("<strong>Overwrite Warning:</strong> " + existingList.length + " file(s) with the same name already exist in the destination folder and will be replaced.");
+    } else if (existingList.length > srcList.length) {
+      msgs.push("Additional existing file(s) in this folder will also be overwritten.");
+    }
+
+    var filesHtml = "";
+    if (existingList.length) {
+      filesHtml =
+        "<div><strong>Colliding file(s):</strong></div>" +
+        "<div class='onera-safety-filelist'>" +
+        existingList.map(function (fn) {
+          var isSrc = Boolean(srcSet[fn]);
+          var badgeCls = isSrc ? "is-danger" : "is-warn";
+          var badgeTxt = isSrc ? "ORIGINAL SOURCE FILE" : "EXISTING FILE";
+          return "<div class='onera-safety-file-item'>" +
+            "<span class='onera-safety-file-name'>" + escHtml(fn) + "</span>" +
+            "<span class='onera-safety-badge " + badgeCls + "'>" + badgeTxt + "</span>" +
+          "</div>";
+        }).join("") +
+        "</div>";
+    }
+
+    var safeSub = res.safe_subfolder || "";
+    var safeHtml = safeSub
+      ? ("<div><strong>Safe redirect path:</strong><code class='onera-safety-path'>" + escHtml(safeSub) + "</code></div>")
+      : "";
+
+    bodyEl.innerHTML =
+      "<div class='onera-safety-banner " + (isDanger ? "is-danger" : "is-warn") + "'>" +
+        msgs.join("<br />") +
+      "</div>" +
+      "<div><strong>Selected output folder:</strong><code class='onera-safety-path'>" + escHtml(res.output_dir || ".") + "</code></div>" +
+      filesHtml +
+      safeHtml;
+
+    if (owBtn) {
+      owBtn.textContent = existingList.length ? "Overwrite Anyway" : "Save Here Anyway";
+    }
+    if (subBtn) {
+      subBtn.classList.toggle("hidden", !safeSub);
+    }
+
+    modal.classList.remove("hidden");
+    return new Promise(function (resolve) {
+      _safetyResolve = resolve;
+      if (subBtn && !subBtn.classList.contains("hidden")) {
+        try { subBtn.focus(); } catch (e) {}
+      }
+    });
+  }
+
+  function closeConfirmModal(confirmed) {
+    if (_confirmModalEl) _confirmModalEl.classList.add("hidden");
+    var res = _confirmResolve;
+    _confirmResolve = null;
+    if (res) res(Boolean(confirmed));
+  }
+
+  function ensureConfirmModal() {
+    if (_confirmModalEl) return _confirmModalEl;
+    var backdrop = document.createElement("div");
+    backdrop.id = "onera_confirm_modal";
+    backdrop.className = "onera-modal-backdrop is-safety-modal hidden";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "onera_confirm_title");
+    backdrop.innerHTML =
+      "<div class='onera-card onera-modal-card is-compact'>" +
+        "<div class='onera-modal-head'>" +
+          "<h3 id='onera_confirm_title'>Confirm Action</h3>" +
+          "<button type='button' id='onera_confirm_close_btn' class='btn onera-modal-close' title='Cancel (Esc)'>✕</button>" +
+        "</div>" +
+        "<div id='onera_confirm_body' class='onera-modal-body'></div>" +
+        "<div class='onera-modal-footer'>" +
+          "<button type='button' id='onera_confirm_cancel_btn' class='btn'>Cancel</button>" +
+          "<button type='button' id='onera_confirm_ok_btn' class='btn btn-coral'>Continue</button>" +
+        "</div>" +
+      "</div>";
+    document.body.appendChild(backdrop);
+
+    backdrop.querySelector("#onera_confirm_close_btn").onclick = function () { closeConfirmModal(false); };
+    backdrop.querySelector("#onera_confirm_cancel_btn").onclick = function () { closeConfirmModal(false); };
+    backdrop.querySelector("#onera_confirm_ok_btn").onclick = function () { closeConfirmModal(true); };
+    backdrop.addEventListener("click", function (e) {
+      if (e.target === backdrop) closeConfirmModal(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && _confirmModalEl && !_confirmModalEl.classList.contains("hidden")) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeConfirmModal(false);
+      }
+    }, true);
+
+    _confirmModalEl = backdrop;
+    return backdrop;
+  }
+
+  /**
+   * Show a clean confirmation modal for destructive/unsaved-work actions.
+   * @param {{title?: string, message: string, severity?: "warn"|"danger", confirmText?: string, cancelText?: string}} opts
+   * @returns {Promise<boolean>}
+   */
+  function confirmAction(opts) {
+    var cfg = opts || {};
+    var modal = ensureConfirmModal();
+    if (_confirmResolve) closeConfirmModal(false);
+
+    var titleEl = modal.querySelector("#onera_confirm_title");
+    var bodyEl = modal.querySelector("#onera_confirm_body");
+    var cancelBtn = modal.querySelector("#onera_confirm_cancel_btn");
+    var okBtn = modal.querySelector("#onera_confirm_ok_btn");
+    var sev = cfg.severity === "danger" ? "is-danger" : "is-warn";
+
+    if (titleEl) titleEl.textContent = cfg.title || "Unsaved Changes";
+    if (bodyEl) {
+      bodyEl.innerHTML = "<div class='onera-safety-banner " + sev + "'>" + escHtml(cfg.message || "") + "</div>";
+    }
+    if (cancelBtn) cancelBtn.textContent = cfg.cancelText || "Cancel";
+    if (okBtn) okBtn.textContent = cfg.confirmText || "Continue";
+
+    modal.classList.remove("hidden");
+    return new Promise(function (resolve) {
+      _confirmResolve = resolve;
+      if (cancelBtn) {
+        try { cancelBtn.focus(); } catch (e) {}
+      }
+    });
+  }
+
+  /**
+   * Normalize a user-typed folder path for client-side equality checks across slashes, trailing slashes, and Windows case.
+   * @param {string} rawPath Raw directory string.
+   * @returns {string}
+   */
+  function normalizeComparablePath(rawPath) {
+    var raw = String(rawPath == null ? "" : rawPath).trim();
+    if (raw.length >= 2 && raw.charAt(0) === raw.charAt(raw.length - 1) && (raw.charAt(0) === '"' || raw.charAt(0) === "'")) {
+      raw = raw.slice(1, -1).trim();
+    }
+    if (!raw) return "";
+    var isWin = raw.indexOf("\\") >= 0 ||
+      /^[A-Za-z]:/.test(raw) ||
+      (typeof navigator !== "undefined" && /win/i.test(String(navigator.platform || "") + " " + String(navigator.userAgent || "")));
+    var p = raw.replace(/\\/g, "/");
+    var isUnc = p.indexOf("//") === 0;
+    p = isUnc ? ("//" + p.slice(2).replace(/\/+/g, "/")) : p.replace(/\/+/g, "/");
+    while (p.length > 1 && p.charAt(p.length - 1) === "/") {
+      if (/^[A-Za-z]:\/$/.test(p)) break;
+      if (isUnc && p.slice(2).indexOf("/") < 0) break;
+      p = p.slice(0, -1);
+    }
+    return isWin ? p.toLowerCase() : p;
+  }
+
+  /**
+   * Append a subfolder name (default "onera_exports") to a directory path using platform-appropriate separators.
+   * @param {string} rawPath Existing directory path.
+   * @param {string} [subfolderName] Subfolder name to append.
+   * @returns {string}
+   */
+  function appendSubfolderPath(rawPath, subfolderName) {
+    var sub = subfolderName || "onera_exports";
+    var raw = String(rawPath == null ? "" : rawPath).trim();
+    if (raw.length >= 2 && raw.charAt(0) === raw.charAt(raw.length - 1) && (raw.charAt(0) === '"' || raw.charAt(0) === "'")) {
+      raw = raw.slice(1, -1).trim();
+    }
+    if (!raw) return sub;
+    var useBackslash = raw.indexOf("\\") >= 0 ||
+      /^[A-Za-z]:/.test(raw) ||
+      (typeof navigator !== "undefined" && /win/i.test(String(navigator.platform || "") + " " + String(navigator.userAgent || "")));
+    var sep = useBackslash ? "\\" : "/";
+    var cleaned = raw.replace(/[\\/]+$/, "");
+    if (!cleaned) return sep + sub;
+    return cleaned + sep + sub;
+  }
+
+  /**
+   * Show or hide a non-blocking amber warning banner when an Output Directory input matches an input/markers directory.
+   * @param {HTMLElement|null} bannerEl Target warning banner element.
+   * @param {{outputInputEl: HTMLInputElement|null, inputSources: Array<{label: string, getValue: function(): string}>, examplesText?: string, onRedirect?: function(string): void}} opts
+   * @returns {boolean} True when a directory collision warning is active.
+   */
+  function updateDirCollisionBanner(bannerEl, opts) {
+    if (!bannerEl || !opts || !opts.outputInputEl) return false;
+    var outRaw = opts.outputInputEl.value || "";
+    var outNorm = normalizeComparablePath(outRaw);
+    if (!outNorm) {
+      bannerEl.classList.add("hidden");
+      bannerEl.innerHTML = "";
+      return false;
+    }
+
+    var matchedLabels = [];
+    var seen = {};
+    var sources = opts.inputSources || [];
+    for (var i = 0; i < sources.length; i++) {
+      var src = sources[i];
+      if (!src || typeof src.getValue !== "function") continue;
+      var srcNorm = normalizeComparablePath(src.getValue());
+      if (srcNorm && srcNorm === outNorm && !seen[src.label]) {
+        seen[src.label] = true;
+        matchedLabels.push(src.label);
+      }
+    }
+
+    if (!matchedLabels.length) {
+      bannerEl.classList.add("hidden");
+      bannerEl.innerHTML = "";
+      return false;
+    }
+
+    var folderPhrase = matchedLabels.length === 1
+      ? ("your " + matchedLabels[0])
+      : ("your " + matchedLabels.join(" and "));
+    var examplesPart = opts.examplesText ? (" (such as " + opts.examplesText + ")") : "";
+
+    bannerEl.innerHTML = "";
+    var textEl = document.createElement("span");
+    textEl.className = "onera-dir-warn-text";
+    textEl.innerHTML =
+      "⚠️ <strong>Output folder matches " + escHtml(folderPhrase) + "</strong> — " +
+      "if exported files share the same name as existing files" + examplesPart +
+      ", they could overwrite your original experimental data.";
+
+    var fixBtn = document.createElement("button");
+    fixBtn.type = "button";
+    fixBtn.className = "btn btn-sm onera-dir-warn-btn";
+    fixBtn.textContent = 'Use "onera_exports" subfolder';
+    fixBtn.onclick = function () {
+      var nextDir = appendSubfolderPath(opts.outputInputEl.value, "onera_exports");
+      opts.outputInputEl.value = nextDir;
+      updateDirCollisionBanner(bannerEl, opts);
+      if (typeof opts.onRedirect === "function") {
+        opts.onRedirect(nextDir);
+      }
+    };
+
+    bannerEl.appendChild(textEl);
+    bannerEl.appendChild(fixBtn);
+    bannerEl.classList.remove("hidden");
+    return true;
+  }
+
   installInitialFocusGuard();
 
   global.OneraCommon = {
@@ -803,6 +1163,12 @@
     hasNativeFs: hasNativeFs,
     bindLifecycle: bindLifecycle,
     createComboBox: createComboBox,
-    createMultiSelect: createMultiSelect
+    createMultiSelect: createMultiSelect,
+    isSafetyModalOpen: isSafetyModalOpen,
+    confirmExportSafety: confirmExportSafety,
+    confirmAction: confirmAction,
+    normalizeComparablePath: normalizeComparablePath,
+    appendSubfolderPath: appendSubfolderPath,
+    updateDirCollisionBanner: updateDirCollisionBanner
   };
 })(window);

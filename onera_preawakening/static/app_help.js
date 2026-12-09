@@ -330,7 +330,7 @@
           list: [
             "<strong>Scan &amp; select recordings:</strong> Enter your <strong>Raw Data Directory</strong> (leave <strong>Markers / Scoring Directory</strong> blank if both live in the same folder tree), click <strong>Scan Study Folders</strong>, and keep the recordings you want checked in the table.",
             "<strong>Verify Global Settings &amp; QC Thresholds:</strong> Check the summary pills in Section 2 (click <strong>Edit Global Settings</strong> if you need to adjust channels, filters, or awakening markers in Single Recording mode) and set your <strong>Clean %</strong> / <strong>Clean Epochs</strong> limits.",
-            "<strong>Run Batch Analysis:</strong> Click <strong>▶ Run Batch Analysis</strong> and watch the live progress bar and QC Matrix fill in recording by recording.",
+            "<strong>Run Preprocessing &amp; Artifact Rejection:</strong> Click <strong>▶ Run Preprocessing &amp; Artifact Rejection</strong> and watch the live progress bar and QC Matrix fill in recording by recording.",
             "<strong>Inspect &amp; fix exceptions (optional):</strong> Switch the QC Matrix filter to <strong>Flagged / Errors Only</strong>, click any flagged chip (e.g., <code>A#3</code>) to fix just that recording, and click <strong>✓ Apply &amp; Return to Batch</strong> to recalculate it in the background.",
             "<strong>Export the combined study workbook:</strong> Choose which study sheets and format (<code>.xlsx</code> or <code>.csv / .zip</code>) to include in Section 4, preview the tabs, and click <strong>Save to Folder</strong> or <strong>⬇ Browser Download</strong>."
           ]

@@ -212,11 +212,12 @@ class ExportTableRequest(BaseModel):
 
 
 class StudyRunRequest(BaseModel):
-    """Batch Study execution payload: ``recording_keys``, ``min_clean_pct`` (%), and ``min_clean_epochs``."""
+    """Batch Study execution payload: ``recording_keys``, ``min_clean_pct`` (%), ``min_clean_epochs``, and ``resume``."""
 
     recording_keys: list[str] = []
     min_clean_pct: float = 20.0
     min_clean_epochs: int = 3
+    resume: bool = False
 
 
 class StudyDrilldownRequest(BaseModel):
@@ -271,6 +272,12 @@ class StudyExportRequest(BaseModel):
     save_dir: str = "."
     filename: str = ""
     wide_scope: str = "summary"
+
+
+class StudyExportStartRequest(StudyExportRequest):
+    """Async Batch Study Phase 2 export job request (`mode`: ``save`` | ``download``)."""
+
+    mode: str = "save"
 
 
 class FigureExportRequest(BaseModel):
@@ -458,6 +465,13 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
                 job.get("error"),
                 job.get("completed_count"),
                 job.get("matrix_rev"),
+                job.get("eta_sec"),
+                job.get("eta_mode"),
+                job.get("active_rec_key"),
+                job.get("active_stage"),
+                job.get("active_step_progress"),
+                job.get("active_completed_aw"),
+                job.get("active_n_aw"),
             )
             if sig != last_sig:
                 last_sig = sig
@@ -689,6 +703,22 @@ def get_batch_result() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/export/check")
+def export_check(req: ExportTableRequest) -> dict[str, Any]:
+    """Pre-flight writability, input-folder, and collision check for single-recording export."""
+    try:
+        return manager.check_table_export_safety(
+            req.table,
+            fmt=req.fmt,
+            save_dir=req.save_dir or ".",
+            filename=req.filename or None,
+            groups=req.groups,
+            wide_scope=req.wide_scope,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/export/download")
 def export_download(req: ExportTableRequest) -> Response:
     """Download a single table or master batch package as CSV, ZIP, or XLSX."""
@@ -769,12 +799,13 @@ def get_study_catalog() -> dict[str, Any]:
 
 @app.post("/api/study/run")
 def start_study_run(req: StudyRunRequest) -> dict[str, str]:
-    """Start sequential Batch Study execution across selected recordings."""
+    """Start sequential Batch Study execution across selected recordings (or resume remaining)."""
     try:
         job_id = manager.start_study_batch_job(
             recording_keys=req.recording_keys,
             min_clean_pct=req.min_clean_pct,
             min_clean_epochs=req.min_clean_epochs,
+            resume=req.resume,
         )
         return {"job_id": job_id}
     except Exception as exc:
@@ -791,6 +822,15 @@ def cancel_study_run() -> dict[str, Any]:
 async def stream_study_progress(job_id: str) -> StreamingResponse:
     """Stream SSE progress for a Batch Study job."""
     return _stream_job_progress(job_id)
+
+
+@app.get("/api/study/job/{job_id}")
+def get_study_job_status(job_id: str) -> dict[str, Any]:
+    """Return current status snapshot for a Batch Study or Export job."""
+    job = manager.get_job_status(job_id)
+    if job is None:
+        return {"job_id": job_id, "status": "unknown"}
+    return job
 
 
 @app.get("/api/study/result")
@@ -836,6 +876,21 @@ def reset_study_drilldown(req: StudyResetRequest | None = Body(default=None)) ->
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/study/export/check")
+def study_export_check(req: StudyExportRequest) -> dict[str, Any]:
+    """Pre-flight writability, input-folder, and collision check before Batch Study Phase 2 export."""
+    try:
+        return manager.check_study_export_safety(
+            fmt=req.fmt,
+            sheets=req.sheets,
+            save_dir=req.save_dir or ".",
+            filename=req.filename or None,
+            wide_scope=req.wide_scope,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/study/export/download")
 def study_export_download(req: StudyExportRequest) -> Response:
     """Download consolidated Batch Study sheets as CSV, ZIP, or XLSX."""
@@ -873,6 +928,51 @@ def study_export_save(req: StudyExportRequest) -> dict[str, Any]:
         # export_study_master returns a metadata dict whenever save_dir is non-None.
         assert isinstance(res, dict)
         return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/export/start")
+def start_study_export(req: StudyExportStartRequest) -> dict[str, str]:
+    """Start async Phase 2 computation + packaging job for Batch Study export."""
+    try:
+        job_id = manager.start_study_export_job(
+            mode=req.mode,
+            fmt=req.fmt,
+            sheets=req.sheets,
+            save_dir=req.save_dir or ".",
+            filename=req.filename or None,
+            wide_scope=req.wide_scope,
+        )
+        return {"job_id": job_id}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/study/export/cancel")
+def cancel_study_export() -> dict[str, Any]:
+    """Signal cooperative cancellation for the active Batch Study export job."""
+    return manager.cancel_study_export_job()
+
+
+@app.get("/api/study/export/progress/{job_id}")
+async def stream_study_export_progress(job_id: str) -> StreamingResponse:
+    """Stream SSE progress for a Batch Study export job."""
+    return _stream_job_progress(job_id)
+
+
+@app.get("/api/study/export/artifact/{job_id}")
+def get_study_export_artifact(job_id: str) -> Response:
+    """Download packaged file bytes produced by a completed Batch Study export job."""
+    try:
+        raw_bytes, fname, media_type = manager.get_study_export_artifact(job_id)
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": content_disposition_attachment(str(fname))},
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

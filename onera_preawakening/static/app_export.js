@@ -75,6 +75,53 @@
     });
   }
 
+  /** Update live inline directory-collision warning banners for Single Recording and Batch Study exports. */
+  function syncExportDirCollisionWarnings() {
+    var singleSources = [
+      {
+        label: "raw data folder",
+        getValue: function () { return $("data_dir_input") ? $("data_dir_input").value : ""; }
+      },
+      {
+        label: "markers folder",
+        getValue: function () { return $("markers_dir_input") ? $("markers_dir_input").value : ""; }
+      }
+    ];
+    C.updateDirCollisionBanner($("export_dir_warn_banner"), {
+      outputInputEl: $("export_dir_input"),
+      inputSources: singleSources,
+      examplesText: "existing <code>.xlsx</code>, <code>.csv</code>, or marker files",
+      onRedirect: function () {
+        syncExportDirCollisionWarnings();
+      }
+    });
+
+    var studySources = [
+      {
+        label: "raw data folder",
+        getValue: function () {
+          var s = $("study_data_dir_input") ? $("study_data_dir_input").value : "";
+          return s || ($("data_dir_input") ? $("data_dir_input").value : "");
+        }
+      },
+      {
+        label: "markers folder",
+        getValue: function () {
+          var s = $("study_markers_dir_input") ? $("study_markers_dir_input").value : "";
+          return s || ($("markers_dir_input") ? $("markers_dir_input").value : "");
+        }
+      }
+    ];
+    C.updateDirCollisionBanner($("study_export_dir_warn_banner"), {
+      outputInputEl: $("study_export_dir_input"),
+      inputSources: studySources,
+      examplesText: "existing <code>.xlsx</code>, <code>.csv</code>, or marker files",
+      onRedirect: function () {
+        syncExportDirCollisionWarnings();
+      }
+    });
+  }
+
   /** Sync master export filename suffix (`_Summary` vs `_Wide`) and extension (`.xlsx`/`.csv`/`.zip`). */
   function syncExportFilenameExtension() {
     var fmt = ($("export_format_select") && $("export_format_select").value) || "xlsx";
@@ -114,6 +161,7 @@
     if (res.default_dir) $("export_dir_input").value = res.default_dir;
     if (res.default_filename) $("export_filename_input").value = res.default_filename;
     syncExportFilenameExtension();
+    syncExportDirCollisionWarnings();
     $("export_save_callout").classList.add("hidden");
 
     var tabsEl = $("batch_sheet_tabs");
@@ -1006,6 +1054,7 @@
 
   PA.getSelectedExportGroups = getSelectedExportGroups;
   PA.startBatchExport = startBatchExport;
+  PA.syncExportDirCollisionWarnings = syncExportDirCollisionWarnings;
   PA.syncExportFilenameExtension = syncExportFilenameExtension;
   PA.renderBatchResult = renderBatchResult;
   PA.closeFigureExportMenu = closeFigureExportMenu;

@@ -30,6 +30,7 @@
       $("markers_dir_input").value = ov.markers_dir;
       if ($("study_markers_dir_input")) $("study_markers_dir_input").value = ov.markers_dir;
     }
+    if (PA.syncExportDirCollisionWarnings) PA.syncExportDirCollisionWarnings();
 
     if (!ov.n_recordings) {
       state.recordingsList = [];
@@ -375,6 +376,7 @@
     $("toggle_filter_psds_btn").classList.add("hidden");
     $("filter_val_grid").classList.add("hidden");
     if ($("prep_collapsed_status")) $("prep_collapsed_status").classList.add("hidden");
+    syncArtifactRejectionHighlights(null);
     syncArtifactConfirmUI();
     PA.syncWorkspaceModules();
   }
@@ -703,6 +705,7 @@
       if (bar) bar.innerHTML = "";
       if (diagLine) diagLine.innerHTML = "<span>No epochs available</span>";
       state.rejectedIntervals = [];
+      syncArtifactRejectionHighlights(null);
       PA.updatePipelineRibbon();
       return;
     }
@@ -761,6 +764,7 @@
     charts.artAfter.setData(art.psd_after, [], sharedY);
 
     charts.tfr.setRejectedIntervals(state.rejectedIntervals);
+    syncArtifactRejectionHighlights(art);
     PA.updatePipelineRibbon();
   }
 
@@ -995,12 +999,30 @@
     var source = opts.source === "batch" ? "batch" : "single";
     var isAuto = Boolean(opts.autoBoot === true);
     var force = opts.force !== false;
-    syncFolderInputsFrom(source);
 
     var dataEl = $(source === "batch" ? "study_data_dir_input" : "data_dir_input");
     var markersEl = $(source === "batch" ? "study_markers_dir_input" : "markers_dir_input");
     var dataDir = (dataEl && dataEl.value || "").trim();
     var markersDir = (markersEl && markersEl.value || "").trim();
+
+    if (!isAuto && !opts.skipBatchGuard && PA.getBatchWorkSummary && PA.getBatchWorkSummary().hasWork) {
+      var candKey = buildScanDirsKey(dataDir, markersDir);
+      var willReset = force || !state.scannedDirsKey || candKey !== state.scannedDirsKey;
+      if (willReset && PA.confirmResetBatchWork) {
+        PA.confirmResetBatchWork(
+          "Scan New Folder?",
+          "Scanning folders will clear your current Batch QC results and per-participant overrides.",
+          "Scan & Reset Batch"
+        ).then(function (ok) {
+          if (ok) scanDirectories(Object.assign({}, opts, { skipBatchGuard: true }));
+        });
+        return;
+      }
+    }
+
+    syncFolderInputsFrom(source);
+    dataDir = (dataEl && dataEl.value || "").trim();
+    markersDir = (markersEl && markersEl.value || "").trim();
 
     var reqSeq = ++state.scanReqSeq;
     var scanId = createScanId();
@@ -1380,11 +1402,60 @@
   }
 
   var ARTIFACT_CRITERIA_UI = [
-    { key: "flat", chkId: "flat_enabled_chk", sliderId: "flat_slider", valId: "flat_val", cardId: "flat_slider_card", valKey: "flat_uv", enKey: "flat_enabled", unit: " µV", defVal: 0.5 },
-    { key: "ptp", chkId: "ptp_enabled_chk", sliderId: "ptp_slider", valId: "ptp_val", cardId: "ptp_slider_card", valKey: "ptp_uv", enKey: "ptp_enabled", unit: " µV", defVal: 400 },
-    { key: "step", chkId: "step_enabled_chk", sliderId: "step_slider", valId: "step_val", cardId: "step_slider_card", valKey: "step_uv_ms", enKey: "step_enabled", unit: " µV/ms", defVal: 50 },
-    { key: "emg", chkId: "emg_enabled_chk", sliderId: "emg_slider", valId: "emg_val", cardId: "emg_slider_card", valKey: "emg_uv", enKey: "emg_enabled", unit: " µV", defVal: 100 }
+    { key: "flat", chkId: "flat_enabled_chk", sliderId: "flat_slider", valId: "flat_val", cardId: "flat_slider_card", badgeId: "flat_rej_badge", dropKey: "Min Amplitude (Flatline)", valKey: "flat_uv", enKey: "flat_enabled", unit: " µV", defVal: 0.5 },
+    { key: "ptp", chkId: "ptp_enabled_chk", sliderId: "ptp_slider", valId: "ptp_val", cardId: "ptp_slider_card", badgeId: "ptp_rej_badge", dropKey: "Max Amplitude (PTP)", valKey: "ptp_uv", enKey: "ptp_enabled", unit: " µV", defVal: 400 },
+    { key: "step", chkId: "step_enabled_chk", sliderId: "step_slider", valId: "step_val", cardId: "step_slider_card", badgeId: "step_rej_badge", dropKey: "Voltage Step", valKey: "step_uv_ms", enKey: "step_enabled", unit: " µV/ms", defVal: 50 },
+    { key: "emg", chkId: "emg_enabled_chk", sliderId: "emg_slider", valId: "emg_val", cardId: "emg_slider_card", badgeId: "emg_rej_badge", dropKey: "EMG Activity", valKey: "emg_uv", enKey: "emg_enabled", unit: " µV", defVal: 100 }
   ];
+
+  /** Highlight active artifact criterion cards (> 0 rejected epochs) and clear neutral/disabled cards. */
+  function syncArtifactRejectionHighlights(art) {
+    var ok = Boolean(art && art.status === "ok");
+    var nTotal = ok ? Math.max(0, Number(art.n_total) || 0) : 0;
+    var dropCounts = (ok && art.drop_counts) || {};
+    var breakdown = (ok && art.artifact_breakdown) || {};
+
+    ARTIFACT_CRITERIA_UI.forEach(function (spec) {
+      var card = $(spec.cardId);
+      var badge = $(spec.badgeId);
+      var chk = $(spec.chkId);
+      if (!card) return;
+
+      if (!ok) {
+        card.classList.remove("is-rejecting-warn", "is-rejecting-high");
+        if (badge) {
+          badge.textContent = "";
+          badge.classList.add("hidden");
+        }
+        return;
+      }
+
+      var info = breakdown[spec.dropKey] || {};
+      var enabled = (chk ? Boolean(chk.checked) : true) && (info.enabled !== false);
+      var rawCount = dropCounts[spec.dropKey] != null ? dropCounts[spec.dropKey] : info.count;
+      var count = Math.max(0, Number(rawCount) || 0);
+
+      if (!enabled || count <= 0) {
+        card.classList.remove("is-rejecting-warn", "is-rejecting-high");
+        if (badge) {
+          badge.textContent = "";
+          badge.classList.add("hidden");
+        }
+        return;
+      }
+
+      var pct = info.pct != null ? Number(info.pct) : (nTotal > 0 ? (100.0 * count / nTotal) : 0);
+      var isHigh = pct >= 25.0;
+      card.classList.toggle("is-rejecting-high", isHigh);
+      card.classList.toggle("is-rejecting-warn", !isHigh);
+      if (badge) {
+        var pctTxt = pct >= 10 ? Math.round(pct) + "%" : (Number(pct.toFixed(1)) + "%");
+        badge.textContent = count + " (" + pctTxt + ")";
+        badge.title = count + " of " + nTotal + " epochs rejected (" + pct.toFixed(1) + "%) by this criterion";
+        badge.classList.remove("hidden");
+      }
+    });
+  }
 
   /** Sync disabled/dimmed state and readout label for one artifact criterion card. */
   function syncArtifactCriterionUI(key) {
@@ -1394,12 +1465,22 @@
     var sl = $(spec.sliderId);
     var valEl = $(spec.valId);
     var card = $(spec.cardId);
+    var badge = $(spec.badgeId);
     var enabled = chk ? Boolean(chk.checked) : true;
     if (sl) {
       sl.disabled = !enabled;
       PA.syncSliderTrack(sl);
     }
-    if (card) card.classList.toggle("is-criterion-disabled", !enabled);
+    if (card) {
+      card.classList.toggle("is-criterion-disabled", !enabled);
+      if (!enabled) {
+        card.classList.remove("is-rejecting-warn", "is-rejecting-high");
+      }
+    }
+    if (!enabled && badge) {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
     if (valEl) {
       valEl.textContent = enabled ? ((sl ? sl.value : spec.defVal) + spec.unit) : "Off";
     }
@@ -1497,6 +1578,7 @@
   PA.subscribePreprocessProgress = subscribePreprocessProgress;
   PA.startPreprocessing = startPreprocessing;
   PA.selectAwakening = selectAwakening;
+  PA.syncArtifactRejectionHighlights = syncArtifactRejectionHighlights;
   PA.syncArtifactCriterionUI = syncArtifactCriterionUI;
   PA.applyArtifactConfigToUI = applyArtifactConfigToUI;
   PA.readArtifactControlsPayload = readArtifactControlsPayload;

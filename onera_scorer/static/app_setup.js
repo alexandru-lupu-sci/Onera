@@ -150,6 +150,9 @@
     localUndoStack: [],
     serverHadPreexistingUndo: false,
     maReviewedSet: new Set(),
+    unsavedChanges: false,
+    unsavedDiscardedForRecKey: null,
+    savingExport: false,
     sessionStats: { meanConf: 0, meanAgr: 0 },
     domCache: { row1: "", row2: "", votes: "", consIrr: "", fsSum: "" },
     probBarNodes: null,
@@ -547,58 +550,139 @@
   }
 
   /**
+   * Update live inline directory-collision warning banners in Section 1 (Import) and Section 4 (Export).
+   */
+  function syncDirCollisionWarnings() {
+    var dataEl = $("data_dir_input");
+    var importSrcs = [{
+      label: "raw data folder",
+      getValue: function () { return dataEl ? dataEl.value : ""; }
+    }];
+    C.updateDirCollisionBanner($("import_dir_warn_banner"), {
+      outputInputEl: $("output_dir_input"),
+      inputSources: importSrcs,
+      examplesText: "<code>.vmrk</code> or <code>.Markers</code>",
+      onRedirect: function (newDir) {
+        var expEl = $("export_dir_input");
+        if (expEl && dataEl && C.normalizeComparablePath(expEl.value) === C.normalizeComparablePath(dataEl.value)) {
+          expEl.value = newDir;
+        }
+        syncDirCollisionWarnings();
+      }
+    });
+    C.updateDirCollisionBanner($("export_dir_warn_banner"), {
+      outputInputEl: $("export_dir_input"),
+      inputSources: importSrcs,
+      examplesText: "<code>.vmrk</code> or <code>.Markers</code>",
+      onRedirect: function () {
+        syncDirCollisionWarnings();
+      }
+    });
+  }
+
+  /**
+   * Prompt to confirm discarding unsaved scoring edits before destructive actions.
+   * @param {string} actionDesc Description of the action about to discard edits.
+   * @param {string} [confirmText] Confirm button label.
+   * @returns {Promise<boolean>}
+   */
+  function confirmDiscardUnsavedChanges(actionDesc, confirmText) {
+    if (!state.session || !state.unsavedChanges) return Promise.resolve(true);
+    return C.confirmAction({
+      title: "Unsaved Scoring Edits",
+      message: actionDesc + " will discard your unsaved stage/+MA edits in the current session. Export first or continue to discard them.",
+      severity: "warn",
+      confirmText: confirmText || "Discard & Continue",
+      cancelText: "Keep Editing"
+    });
+  }
+
+  /**
    * Load recording metadata for `recKey` via `POST /api/recording/select`.
    * @param {string} recKey Catalog key returned by `/api/scan`.
+   * @param {{skipUnsavedCheck?: boolean}} [opts] Optional flags.
    */
-  function selectRecording(recKey) {
+  function selectRecording(recKey, opts) {
     if (!recKey) return;
-    apiJson("/api/recording/select", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ recording_key: recKey })
-    })
-      .then(renderRecordingMeta)
-      .catch(function (err) {
-        $("recording_meta_card").classList.add("hidden");
-        $("session_err_callout").textContent = "⚠️ Session Error: " + err.message;
-        $("session_err_callout").classList.remove("hidden");
+    var prevKey = state.recMeta ? state.recMeta.recording_key : "";
+    var doLoad = function () {
+      apiJson("/api/recording/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recording_key: recKey })
+      })
+        .then(renderRecordingMeta)
+        .catch(function (err) {
+          $("recording_meta_card").classList.add("hidden");
+          $("session_err_callout").textContent = "⚠️ Session Error: " + err.message;
+          $("session_err_callout").classList.remove("hidden");
+        });
+    };
+    if (!(opts && opts.skipUnsavedCheck) && state.session && state.unsavedChanges && prevKey && recKey !== prevKey) {
+      confirmDiscardUnsavedChanges("Loading a different recording", "Discard & Load Recording").then(function (ok) {
+        if (!ok) {
+          if (widgets.recCombo && typeof widgets.recCombo.setValue === "function") {
+            widgets.recCombo.setValue(prevKey);
+          }
+          return;
+        }
+        state.unsavedDiscardedForRecKey = recKey;
+        doLoad();
       });
+      return;
+    }
+    doLoad();
   }
 
   /**
    * Scan data/output directories via `POST /api/scan`, update recording combobox, and auto-select first entry.
+   * @param {{skipUnsavedCheck?: boolean}} [opts] Optional flags.
    */
-  function scanDirectories() {
-    var dataDir = $("data_dir_input").value.trim();
-    var outputDir = $("output_dir_input").value.trim();
-    var callout = $("scan_callout");
-    callout.className = "onera-callout is-info";
-    callout.textContent = "Scanning directory...";
-    apiJson("/api/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data_dir: dataDir, output_dir: outputDir })
-    })
-      .then(function (res) {
-        var recs = res.recordings || [];
-        if (res.warning) {
-          callout.className = "onera-callout is-warn";
-          callout.textContent = "⚠️ " + res.warning;
-          $("recording_selector_row").classList.add("hidden");
-          $("recording_meta_card").classList.add("hidden");
-          $("config_section").classList.add("hidden");
-          return;
-        }
-        callout.className = "onera-callout is-info";
-        callout.innerHTML = "Found <strong>" + res.count + "</strong> recording(s).";
-        $("recording_selector_row").classList.remove("hidden");
-        widgets.recCombo.setOptions(recs, recs[0] || "");
-        if (recs.length) selectRecording(recs[0]);
+  function scanDirectories(opts) {
+    var cleanOpts = (opts && typeof opts === "object" && !(opts instanceof Event)) ? opts : {};
+    var doScan = function () {
+      var dataDir = $("data_dir_input").value.trim();
+      var outputDir = $("output_dir_input").value.trim();
+      var callout = $("scan_callout");
+      callout.className = "onera-callout is-info";
+      callout.textContent = "Scanning directory...";
+      apiJson("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data_dir: dataDir, output_dir: outputDir })
       })
-      .catch(function (err) {
-        callout.className = "onera-callout is-danger";
-        callout.textContent = "❌ " + err.message;
+        .then(function (res) {
+          syncDirCollisionWarnings();
+          var recs = res.recordings || [];
+          if (res.warning) {
+            callout.className = "onera-callout is-warn";
+            callout.textContent = "⚠️ " + res.warning;
+            $("recording_selector_row").classList.add("hidden");
+            $("recording_meta_card").classList.add("hidden");
+            $("config_section").classList.add("hidden");
+            return;
+          }
+          callout.className = "onera-callout is-info";
+          callout.innerHTML = "Found <strong>" + res.count + "</strong> recording(s).";
+          $("recording_selector_row").classList.remove("hidden");
+          widgets.recCombo.setOptions(recs, recs[0] || "");
+          if (recs.length) {
+            state.unsavedDiscardedForRecKey = recs[0];
+            selectRecording(recs[0], { skipUnsavedCheck: true });
+          }
+        })
+        .catch(function (err) {
+          callout.className = "onera-callout is-danger";
+          callout.textContent = "❌ " + err.message;
+        });
+    };
+    if (!cleanOpts.skipUnsavedCheck && state.session && state.unsavedChanges) {
+      confirmDiscardUnsavedChanges("Scanning a new directory", "Discard & Scan").then(function (ok) {
+        if (ok) doScan();
       });
+      return;
+    }
+    doScan();
   }
 
   /**
@@ -995,14 +1079,10 @@
    * Validate setup inputs, submit `POST /api/score/start`, stream progress via SSE (with status fallback),
    * and hydrate the workspace via `GET /api/session`.
    * @param {"auto"|"manual"|"resume"|"consensus"} mode Scoring run mode.
+   * @param {{skipUnsavedCheck?: boolean}} [opts] Optional flags.
    */
-  function startScoring(mode) {
+  function startScoring(mode, opts) {
     if (!state.recMeta) return;
-    if (state.progressES) {
-      try { state.progressES.close(); } catch (e) {}
-      state.progressES = null;
-    }
-
     if (mode === "resume") {
       var hasExtResume = Boolean(state.resumeFile);
       var hasDiscResume = Boolean(state.selectedSavedId);
@@ -1026,6 +1106,24 @@
         scrollToProgressBar();
         return;
       }
+    }
+
+    var curRecKey = state.recMeta ? state.recMeta.recording_key : null;
+    if (!(opts && opts.skipUnsavedCheck) && state.session && state.unsavedChanges && state.unsavedDiscardedForRecKey !== curRecKey) {
+      var modeLabel = mode === "auto"
+        ? "Re-running automated YASA scoring"
+        : (mode === "manual"
+          ? "Starting manual scoring"
+          : (mode === "resume" ? "Resuming a saved scoring file" : "Starting Two-Scorer Consensus"));
+      confirmDiscardUnsavedChanges(modeLabel, "Discard & Continue").then(function (ok) {
+        if (ok) startScoring(mode, { skipUnsavedCheck: true });
+      });
+      return;
+    }
+
+    if (state.progressES) {
+      try { state.progressES.close(); } catch (e) {}
+      state.progressES = null;
     }
 
     var withYasa = $("cons_with_yasa_chk").checked;
@@ -1222,6 +1320,8 @@
   S.syncResumeSelectedUI = syncResumeSelectedUI;
   S.renderSavedScorings = renderSavedScorings;
   S.setExternalResumeFile = setExternalResumeFile;
+  S.syncDirCollisionWarnings = syncDirCollisionWarnings;
+  S.confirmDiscardUnsavedChanges = confirmDiscardUnsavedChanges;
   S.selectRecording = selectRecording;
   S.scanDirectories = scanDirectories;
   S.stripScoringExt = stripScoringExt;

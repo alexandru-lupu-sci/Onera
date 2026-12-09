@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy import signal as scipy_signal
 
+from onera_common.path_safety import atomic_write_text, check_dir_writable, check_export_safety
 from onera_common.paths import default_start_dir as _default_start_dir
 from onera_common.paths import normalize_user_path as _normalize_user_path
 from onera_prefs import get_pref, set_prefs
@@ -450,6 +451,7 @@ class SessionManager:
             raise ValueError(
                 "Please select both Scorer 1 and Scorer 2 scoring files before starting Consensus Mode."
             )
+        resume_source_path: str | None = None
         if is_resume_run and (not resume_bytes or not resume_filename) and config.get("resume_session_id"):
             disc_id = str(config.get("resume_session_id"))
             with self._lock:
@@ -461,6 +463,7 @@ class SessionManager:
                 )
             resume_bytes = disc_path.read_bytes()
             resume_filename = disc_path.name
+            resume_source_path = str(disc_path)
         if is_resume_run and (not resume_bytes or not resume_filename):
             raise ValueError(
                 "Please select a detected session or browse for a scoring file "
@@ -513,6 +516,7 @@ class SessionManager:
                 scorer1_filename,
                 scorer2_bytes,
                 scorer2_filename,
+                resume_source_path,
             ),
             daemon=True,
         )
@@ -552,6 +556,7 @@ class SessionManager:
         scorer1_filename: str | None = None,
         scorer2_bytes: bytes | None = None,
         scorer2_filename: str | None = None,
+        resume_source_path: str | None = None,
     ) -> None:
         """Execute end-to-end scoring under ``_lock``: stream raw data, run YASA/SOS filters, build bundle."""
         t_init_start = time.perf_counter()
@@ -973,6 +978,7 @@ class SessionManager:
                     "committed_meas_date": meas_date,
                     "committed_stem": committed_stem,
                     "committed_data_file": committed_data_file,
+                    "committed_resume_path": resume_source_path,
                     "init_active_ep": int(init_active),
                     "init_selected_eps": list(init_selected),
                     "default_output_dir": str(output_dir),
@@ -1698,6 +1704,62 @@ class SessionManager:
             cons_counts,
         )
 
+    def _collect_export_safety_refs_locked(
+        self, bundle: dict[str, object]
+    ) -> tuple[list[tuple[str, str | Path | None]], list[str | Path | None]]:
+        """Collect input folders and original source/marker files for export collision checks (requires ``_lock``)."""
+        input_dirs: list[tuple[str, str | Path | None]] = [("Input EEG folder", self.data_dir)]
+        source_files: list[str | Path | None] = []
+        eeg_path_str = bundle.get("committed_eeg_path")
+        stem_low = str(bundle.get("committed_stem") or "").strip().lower()
+        if eeg_path_str:
+            eeg_path = Path(str(eeg_path_str))
+            input_dirs.append(("Recording folder", eeg_path.parent))
+            source_files.append(eeg_path)
+            if eeg_path.suffix.lower() == ".vhdr":
+                try:
+                    vhdr_meta = detect_vhdr_metadata(eeg_path)
+                except Exception:
+                    vhdr_meta = {}
+                marker_file = vhdr_meta.get("marker_file") if isinstance(vhdr_meta, dict) else None
+                if marker_file:
+                    cand_mf = eeg_path.parent / str(marker_file)
+                    if cand_mf.is_file():
+                        source_files.append(cand_mf)
+                vmrk_sib = eeg_path.with_suffix(".vmrk")
+                if vmrk_sib.is_file():
+                    source_files.append(vmrk_sib)
+            if stem_low and eeg_path.parent.is_dir():
+                target_names = {f"{stem_low}.vmrk", f"{stem_low}.markers"}
+                try:
+                    for entry in eeg_path.parent.iterdir():
+                        if entry.is_file() and entry.name.lower() in target_names:
+                            source_files.append(entry)
+                except OSError:
+                    pass
+        resume_path_str = bundle.get("committed_resume_path")
+        if resume_path_str:
+            rp = Path(str(resume_path_str))
+            if rp.is_file() and not rp.name.lower().endswith(".onera.json"):
+                source_files.append(rp)
+        return input_dirs, source_files
+
+    def check_export_safety(self, req: dict[str, object]) -> dict[str, object]:
+        """Check whether export destination overlaps input folders or existing/source files."""
+        with self._lock:
+            bundle, _, _, _ = self._active_context_locked()
+            fmt_key = normalize_export_fmt_key(str(req.get("fmt_key") or req.get("format") or "markers"))
+            stem = str(bundle["committed_stem"])
+            fname = resolve_export_filename(fmt_key, str(req.get("filename") or ""), stem)
+            target_dir = _normalize_user_path(str(req.get("output_dir") or ""), ".")
+            input_dirs, source_files = self._collect_export_safety_refs_locked(bundle)
+        return check_export_safety(
+            target_dir,
+            [fname],
+            input_dirs=input_dirs,
+            source_files=source_files,
+        )
+
     def preview_export(self, req: dict[str, object]) -> dict[str, object]:
         """Return export stats, unresolved conflict counts, and truncated text preview without disk writes."""
         _, n_rows, n_unscored, preview_str, _, target_path, fname, bundle, _, _, _, cons_counts = self._prepare_export(req)
@@ -1731,10 +1793,11 @@ class SessionManager:
             mas_copy,
             cons_counts,
         ) = self._prepare_export(req)
-        target_dir.mkdir(parents=True, exist_ok=True)
+        writable, write_err = check_dir_writable(target_dir, create=True)
+        if not writable:
+            raise PermissionError(write_err or f"Output folder is not writable: {target_dir}")
         # Force newline="" so Windows text mode never converts LF exports into CRLF.
-        with open(target_path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(export_text)
+        atomic_write_text(target_path, export_text, encoding="utf-8", newline="")
         set_prefs("scorer", {"output_dir": str(target_dir)})
 
         # Best-effort sidecar write: never fail an already-written primary export on sidecar I/O errors.
@@ -1750,7 +1813,7 @@ class SessionManager:
             sidecar_dir = target_dir / ".onera_sessions"
             sidecar_dir.mkdir(parents=True, exist_ok=True)
             sidecar_path = sidecar_dir / f"{target_path.stem}.onera.json"
-            sidecar_path.write_text(json.dumps(sidecar_payload, indent=2), encoding="utf-8", newline="")
+            atomic_write_text(sidecar_path, json.dumps(sidecar_payload, indent=2), encoding="utf-8", newline="")
             sidecar_path_str = f".onera_sessions/{sidecar_path.name}"
         except Exception:
             pass

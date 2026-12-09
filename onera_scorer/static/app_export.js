@@ -496,6 +496,14 @@
    */
   function bindExportControls() {
     $("export_format_select").onchange = syncExportFormatFields;
+    if ($("export_dir_input")) {
+      $("export_dir_input").addEventListener("input", function () {
+        if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
+      });
+      $("export_dir_input").addEventListener("change", function () {
+        if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
+      });
+    }
     document.querySelectorAll('input[name="notation_radio"]').forEach(function (radEl) {
       radEl.addEventListener("change", updateExportNotationNote);
     });
@@ -528,14 +536,53 @@
     };
 
     $("export_save_btn").onclick = function () {
+      var btn = $("export_save_btn");
+      if (state.savingExport || (btn && btn.disabled)) return;
       var payload = getExportPayload();
+      state.savingExport = true;
+      var origTxt = btn ? btn.textContent : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Checking…";
+      }
       state.editQueue.then(function () {
+        return apiJson("/api/export/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      }).then(function (checkRes) {
+        if (!checkRes.writable) {
+          var stErr = $("export_status_callout");
+          stErr.className = "onera-callout is-danger";
+          stErr.textContent = "❌ Cannot save: " + (checkRes.write_error || "Output folder is not writable.");
+          stErr.classList.remove("hidden");
+          return null;
+        }
+        if (checkRes.needs_confirmation) {
+          return C.confirmExportSafety(checkRes).then(function (choice) {
+            if (choice === "cancel") return null;
+            if (choice === "subfolder" && checkRes.safe_subfolder) {
+              payload.output_dir = checkRes.safe_subfolder;
+              if ($("export_dir_input")) $("export_dir_input").value = checkRes.safe_subfolder;
+              if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
+            }
+            return true;
+          });
+        }
+        return true;
+      }).then(function (proceed) {
+        if (!proceed) return null;
+        if (btn) btn.textContent = "Saving…";
         return apiJson("/api/export/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
       }).then(function (res) {
+        if (!res) return;
+        state.unsavedChanges = false;
+        state.unsavedDiscardedForRecKey = null;
         showExportUnscored(res.n_unscored, payload.fmt_key);
         if (typeof res.n_unresolved_conflicts === "number") {
           updateExportConflictCallout(res.n_unresolved_conflicts, res.s1_label);
@@ -552,6 +599,12 @@
         st.className = "onera-callout is-danger";
         st.textContent = "❌ Failed to save: " + err.message;
         st.classList.remove("hidden");
+      }).finally(function () {
+        state.savingExport = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origTxt || "Save to Folder";
+        }
       });
     };
 
@@ -559,6 +612,9 @@
       var payload = getExportPayload();
       state.editQueue.then(function () {
         return C.downloadPostFile("/api/export/download", payload, payload.filename || "hypnogram.txt", "Download failed");
+      }).then(function () {
+        state.unsavedChanges = false;
+        state.unsavedDiscardedForRecKey = null;
       }).catch(function (err) {
         alert(err.message);
       });

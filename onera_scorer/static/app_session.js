@@ -929,6 +929,8 @@
     state.localUndoStack = [];
     state.serverHadPreexistingUndo = Boolean(sess.can_undo);
     state.maReviewedSet = new Set();
+    state.unsavedChanges = false;
+    state.unsavedDiscardedForRecKey = null;
     state.domCache = { row1: "", row2: "", votes: "", consIrr: "", fsSum: "" };
 
     state.session = sess;
@@ -1034,6 +1036,7 @@
     updateToolbarState();
 
     $("export_dir_input").value = sess.default_output_dir || $("output_dir_input").value || ".";
+    if (S.syncDirCollisionWarnings) S.syncDirCollisionWarnings();
     S.syncExportFormatFields();
     S.updateExportConflictCallout();
     S.updateExportNotationNote();
@@ -1166,12 +1169,18 @@
     });
   }
 
+  function markUnsavedChanges() {
+    state.unsavedChanges = true;
+    state.unsavedDiscardedForRecKey = null;
+  }
+
   /**
    * Optimistically assign `newStage` (`W/N1/N2/N3/S4/REM/ART`) to `state.selectedEps` and enqueue server persistence.
    * @param {string} newStage Canonical stage code.
    */
   function applyStage(newStage) {
     if (!state.session || !state.selectedEps.length) return;
+    markUnsavedChanges();
     var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
     var snap = snapshotEpochsForUndo(targets);
     state.localUndoStack.push(snap);
@@ -1200,6 +1209,7 @@
     if (!state.session || !state.selectedEps.length) return;
     var sess = state.session;
     if (!sess.is_consensus_mode || !sess.consensus) return;
+    markUnsavedChanges();
     var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
     var snap = snapshotEpochsForUndo(targets);
     state.localUndoStack.push(snap);
@@ -1231,6 +1241,7 @@
    */
   function toggleMa() {
     if (!state.session || !state.selectedEps.length) return;
+    markUnsavedChanges();
     var targets = state.selectedEps.slice().sort(function (a, b) { return a - b; });
     var snap = snapshotEpochsForUndo(targets);
     state.localUndoStack.push(snap);
@@ -1265,6 +1276,7 @@
   function revertLast() {
     if (!state.session) return;
     if (state.localUndoStack.length > 0) {
+      markUnsavedChanges();
       var snap = state.localUndoStack.pop();
       var ep = state.session.epochs;
       var restored = [];
@@ -1299,6 +1311,7 @@
       return;
     }
     if (!state.session.can_undo) return;
+    markUnsavedChanges();
     var seqSrv = ++state.editSeq;
     enqueueMutation("/api/edits/undo", null, seqSrv, [], {
       errPrefix: "Undo failed: ",
@@ -1321,6 +1334,7 @@
    */
   function clearAllEdits() {
     if (!state.session) return;
+    markUnsavedChanges();
     state.localUndoStack = [];
     state.serverHadPreexistingUndo = false;
     state.maReviewedSet.clear();
