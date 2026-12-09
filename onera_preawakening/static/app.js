@@ -426,12 +426,15 @@
     $("nav_prev_awake_btn").onclick = function () { PA.selectAwakening(state.activeSegmentIdx - 1); };
     $("nav_next_awake_btn").onclick = function () { PA.selectAwakening(state.activeSegmentIdx + 1); };
     if ($("confirm_artifacts_btn")) $("confirm_artifacts_btn").onclick = PA.confirmArtifactRejection;
+    if ($("reset_artifacts_btn")) $("reset_artifacts_btn").onclick = PA.resetArtifactRejectionControls;
 
     $("epoch_len_slider").oninput = function () {
       $("epoch_len_val").textContent = $("epoch_len_slider").value + " s";
       PA.syncSliderTrack($("epoch_len_slider"));
+      if (PA.syncArtifactResetButton) PA.syncArtifactResetButton();
     };
     $("epoch_len_slider").onchange = function () {
+      if (PA.syncArtifactResetButton) PA.syncArtifactResetButton();
       PA.selectAwakening(state.activeSegmentIdx);
     };
 
@@ -710,6 +713,9 @@
       if (initSt.drilldown_recording_key) {
         state.drilldownRecKey = initSt.drilldown_recording_key;
         state.drilldownRecLabel = initSt.current_recording_label || initSt.drilldown_recording_key;
+        state.drilldownGlobalArtifacts = initSt.drilldown_global_artifact_config || null;
+      } else {
+        state.drilldownGlobalArtifacts = null;
       }
       if (initSt.active_scan_job_id) {
         PA.subscribeScanProgress(initSt.active_scan_job_id, { source: state.appMode, autoBoot: false });
@@ -718,8 +724,15 @@
       } else if (initSt.auto_scan_saved && initSt.data_dir) {
         PA.scanDirectories({ source: "single", autoBoot: true, force: false });
       }
+      if ($("epoch_len_slider") && initSt.epoch_len != null) {
+        $("epoch_len_slider").value = initSt.epoch_len;
+        if ($("epoch_len_val")) $("epoch_len_val").textContent = initSt.epoch_len + " s";
+        PA.syncSliderTrack($("epoch_len_slider"));
+      }
       if (initSt.artifact_config && PA.applyArtifactConfigToUI) {
         PA.applyArtifactConfigToUI(initSt.artifact_config);
+      } else if (PA.syncArtifactResetButton) {
+        PA.syncArtifactResetButton();
       }
       PA.updateDrilldownBanner();
       if (initSt.has_preprocessed) {

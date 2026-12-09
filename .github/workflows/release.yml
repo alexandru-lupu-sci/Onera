@@ -69,7 +69,9 @@ jobs:
             apps/Onera_Hub.py \
             apps/Onera_SleepScorer.py \
             apps/Onera_PreAwakening.py \
+            apps/Onera_MarkerEditor.py \
             onera_common/__init__.py \
+            onera_common/dialog_picker.py \
             onera_common/paths.py \
             onera_common/server.py \
             onera_common/updates.py \
@@ -87,6 +89,9 @@ jobs:
             onera_hub/static/index.html \
             onera_hub/static/style.css \
             onera_hub/static/app.js \
+            onera_markereditor/__init__.py \
+            onera_markereditor/backend.py \
+            onera_markereditor/static/index.html \
             onera_scorer/backend.py \
             onera_preawakening/backend.py \
             onera_prefs.py \

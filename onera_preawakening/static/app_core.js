@@ -164,6 +164,7 @@
     pendingFilterValPsd: null,
     filterValPsdRendered: false,
     drilldownBaseline: null,
+    drilldownGlobalArtifacts: null,
     drilldownPrepReady: false,
     drilldownWasReset: false,
     drilldownExitPromise: null,

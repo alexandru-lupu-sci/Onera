@@ -1408,6 +1408,77 @@
     { key: "emg", chkId: "emg_enabled_chk", sliderId: "emg_slider", valId: "emg_val", cardId: "emg_slider_card", badgeId: "emg_rej_badge", dropKey: "EMG Activity", valKey: "emg_uv", enKey: "emg_enabled", unit: " µV", defVal: 100 }
   ];
 
+  var DEFAULT_ARTIFACT_RESET = {
+    epoch_len: 4,
+    flat_uv: 0.5,
+    ptp_uv: 400,
+    step_uv_ms: 50,
+    emg_uv: 100,
+    flat_enabled: true,
+    ptp_enabled: true,
+    step_enabled: true,
+    emg_enabled: true
+  };
+
+  /** Return the target artifact rejection config for Reset (Global Batch in drill-down, standard defaults otherwise). */
+  function getArtifactResetTarget() {
+    var src = DEFAULT_ARTIFACT_RESET;
+    if (state.drilldownRecKey) {
+      if (state.drilldownGlobalArtifacts) {
+        src = state.drilldownGlobalArtifacts;
+      } else if (state.studyCatalog && state.studyCatalog.global_summary) {
+        var gs = state.studyCatalog.global_summary;
+        src = Object.assign({}, gs.artifact_config || {}, { epoch_len: gs.epoch_len });
+      }
+    }
+    var epRaw = Number(src.epoch_len);
+    var target = {
+      epoch_len: (Number.isFinite(epRaw) && epRaw >= 1) ? epRaw : DEFAULT_ARTIFACT_RESET.epoch_len
+    };
+    ARTIFACT_CRITERIA_UI.forEach(function (spec) {
+      var v = Number(src[spec.valKey]);
+      target[spec.valKey] = Number.isFinite(v) ? v : spec.defVal;
+      target[spec.enKey] = src[spec.enKey] !== false;
+    });
+    return target;
+  }
+
+  /** Return true when all Step 3 artifact sliders and checkboxes already match the Reset target. */
+  function isArtifactAtResetTarget() {
+    var target = getArtifactResetTarget();
+    var epSl = $("epoch_len_slider");
+    if (epSl && Math.abs(Number(epSl.value) - target.epoch_len) > 1e-6) {
+      return false;
+    }
+    for (var i = 0; i < ARTIFACT_CRITERIA_UI.length; i++) {
+      var spec = ARTIFACT_CRITERIA_UI[i];
+      var sl = $(spec.sliderId);
+      var chk = $(spec.chkId);
+      if (sl && Math.abs(Number(sl.value) - target[spec.valKey]) > 1e-6) return false;
+      if (chk && Boolean(chk.checked) !== Boolean(target[spec.enKey])) return false;
+    }
+    return true;
+  }
+
+  /** Sync Step 3 Reset button label, tooltip, and disabled state with current controls and drill-down context. */
+  function syncArtifactResetButton() {
+    var btn = $("reset_artifacts_btn");
+    if (!btn) return;
+    var inDrilldown = Boolean(state.drilldownRecKey);
+    var atTarget = isArtifactAtResetTarget();
+    btn.textContent = inDrilldown ? "↺ Reset to Global" : "↺ Reset";
+    if (inDrilldown) {
+      btn.title = atTarget
+        ? "Artifact rejection already matches Batch Global Pipeline Settings"
+        : "Reset artifact rejection sliders and checkboxes to Batch Global Pipeline Settings";
+    } else {
+      btn.title = atTarget
+        ? "Artifact rejection already at standard defaults (4 s, 0.5 µV, 400 µV, 50 µV/ms, 100 µV)"
+        : "Reset artifact rejection sliders and checkboxes to standard defaults (4 s, 0.5 µV, 400 µV, 50 µV/ms, 100 µV)";
+    }
+    btn.disabled = atTarget;
+  }
+
   /** Highlight active artifact criterion cards (> 0 rejected epochs) and clear neutral/disabled cards. */
   function syncArtifactRejectionHighlights(art) {
     var ok = Boolean(art && art.status === "ok");
@@ -1484,6 +1555,7 @@
     if (valEl) {
       valEl.textContent = enabled ? ((sl ? sl.value : spec.defVal) + spec.unit) : "Off";
     }
+    syncArtifactResetButton();
   }
 
   /** Apply server ``artifact_config`` thresholds and ``*_enabled`` flags to Step 3 controls. */
@@ -1496,6 +1568,7 @@
       if (chk) chk.checked = cfg[spec.enKey] !== false;
       syncArtifactCriterionUI(spec.key);
     });
+    syncArtifactResetButton();
   }
 
   /** Read current Step 3 threshold values and enabled toggles for API submission. */
@@ -1528,6 +1601,46 @@
         PA.syncWorkspaceModules();
       }).catch(function () {});
     }, 45);
+  }
+
+  /** Restore Step 3 artifact rejection sliders and checkboxes to defaults (or Batch Global in drill-down). */
+  function resetArtifactRejectionControls() {
+    if (isArtifactAtResetTarget()) {
+      syncArtifactResetButton();
+      return;
+    }
+    var target = getArtifactResetTarget();
+    var epSl = $("epoch_len_slider");
+    var prevEpochLen = epSl ? Number(epSl.value) : 4;
+    if (epSl) {
+      epSl.value = target.epoch_len;
+      if ($("epoch_len_val")) $("epoch_len_val").textContent = epSl.value + " s";
+      PA.syncSliderTrack(epSl);
+    }
+    applyArtifactConfigToUI(target);
+    if (PA.syncDrilldownActionButtons) PA.syncDrilldownActionButtons();
+
+    clearTimeout(state.artEvalTimer);
+    if (!state.preprocessed) return;
+
+    var seq = ++state.lastArtReqSeq;
+    var payload = readArtifactControlsPayload();
+    var epochChanged = Math.abs(prevEpochLen - target.epoch_len) > 1e-6;
+    apiJson("/api/artifacts/evaluate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      if (seq !== state.lastArtReqSeq) return;
+      if (epochChanged) {
+        selectAwakening(state.activeSegmentIdx);
+        return;
+      }
+      renderArtifactsPayload(res.artifacts);
+      PA.renderSpectralPayload(res.spectral);
+      PA.markAllPostPrepDirty();
+      PA.syncWorkspaceModules();
+    }).catch(function () {});
   }
 
   /** Recompute spectral bandpower and PSD via `/api/spectral/compute` and cascade dependents. */
@@ -1583,5 +1696,7 @@
   PA.applyArtifactConfigToUI = applyArtifactConfigToUI;
   PA.readArtifactControlsPayload = readArtifactControlsPayload;
   PA.scheduleArtifactEvaluate = scheduleArtifactEvaluate;
+  PA.syncArtifactResetButton = syncArtifactResetButton;
+  PA.resetArtifactRejectionControls = resetArtifactRejectionControls;
   PA.computeSpectralNow = computeSpectralNow;
 })(window);

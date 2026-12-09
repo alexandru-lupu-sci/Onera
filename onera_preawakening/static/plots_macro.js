@@ -1237,6 +1237,13 @@
     var hoverBar = -1;
     var rowBoxes = [];
 
+    if (tooltipEl) {
+      tooltipEl.classList.add("art-bar-tooltip");
+      if (document.body && tooltipEl.parentElement !== document.body) {
+        document.body.appendChild(tooltipEl);
+      }
+    }
+
     var BAR_COLORS = [
       { solid: "#5a9a74", fill: "rgba(90, 154, 116, 0.22)", border: "rgba(90, 154, 116, 0.54)" },
       { solid: "#c46b70", fill: "rgba(196, 107, 112, 0.22)", border: "rgba(196, 107, 112, 0.54)" },
@@ -1258,6 +1265,62 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
+    }
+
+    /** Anchor the floating summary tooltip to the left of the hovered bar (or above/below on narrow viewports). */
+    function positionBarTip(barBox, canvasRect, html) {
+      if (!tooltipEl || !barBox || !canvasRect) return;
+      tooltipEl.innerHTML = html;
+      tooltipEl.style.display = "block";
+      tooltipEl.style.left = "0px";
+      tooltipEl.style.top = "0px";
+
+      var tipRect = tooltipEl.getBoundingClientRect();
+      var tw = Math.ceil(tipRect.width || tooltipEl.offsetWidth || 220);
+      var th = Math.ceil(tipRect.height || tooltipEl.offsetHeight || 64);
+
+      var barLeft = canvasRect.left + barBox.x0;
+      var barRight = canvasRect.left + barBox.x1;
+      var barTop = canvasRect.top + barBox.y0;
+      var barBottom = canvasRect.top + barBox.y1;
+      var barCenterX = (barLeft + barRight) / 2;
+      var barCenterY = (barTop + barBottom) / 2;
+
+      var gap = 12;
+      var margin = 10;
+      var vw = window.innerWidth || document.documentElement.clientWidth || 1200;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+
+      var left;
+      var top;
+      if (barLeft - gap - tw >= margin) {
+        left = barLeft - gap - tw;
+        top = Math.max(margin, Math.min(Math.max(margin, vh - th - margin), barCenterY - th / 2));
+      } else {
+        var spaceAbove = barTop - gap - margin;
+        var spaceBelow = vh - barBottom - gap - margin;
+        if (spaceAbove >= th) {
+          top = barTop - gap - th;
+        } else if (spaceBelow >= th) {
+          top = barBottom + gap;
+        } else if (spaceAbove >= spaceBelow) {
+          top = Math.max(margin, barTop - gap - th);
+        } else {
+          top = Math.min(Math.max(margin, vh - th - margin), barBottom + gap);
+        }
+        left = Math.max(margin, Math.min(Math.max(margin, vw - tw - margin), barCenterX - tw / 2));
+      }
+
+      tooltipEl.style.left = Math.round(left) + "px";
+      tooltipEl.style.top = Math.round(top) + "px";
+    }
+
+    function clearHoverTip() {
+      if (hoverBar >= 0) {
+        hoverBar = -1;
+        scheduleDraw();
+      }
+      hideTip(tooltipEl);
     }
 
     function draw() {
@@ -1353,10 +1416,12 @@
       var cx = e.clientX - rect.left;
       var cy = e.clientY - rect.top;
       var hit = -1;
+      var hitBox = null;
       for (var i = 0; i < rowBoxes.length; i++) {
         var b = rowBoxes[i];
         if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) {
           hit = b.idx;
+          hitBox = b;
           break;
         }
       }
@@ -1388,15 +1453,13 @@
           html += "<div class='tip-muted'>No electrodes exceeded this threshold.</div>";
         }
       }
-      showTip(tooltipEl, rect.width, rect.height, cx, cy, html);
+      positionBarTip(hitBox, rect, html);
       scheduleDraw();
     });
 
-    canvas.addEventListener("mouseleave", function () {
-      hoverBar = -1;
-      hideTip(tooltipEl);
-      scheduleDraw();
-    });
+    canvas.addEventListener("mouseleave", clearHoverTip);
+    window.addEventListener("scroll", clearHoverTip, true);
+    window.addEventListener("resize", clearHoverTip);
 
     return {
       setData: function (dropCounts, total, breakdownData) {
@@ -1406,6 +1469,7 @@
         breakdown = breakdownData || {};
         totalCount = Number(total) || 0;
         hoverBar = -1;
+        hideTip(tooltipEl);
         scheduleDraw();
       },
       setTheme: rt.setTheme

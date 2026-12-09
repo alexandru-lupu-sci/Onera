@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import inspect
 import json
 import os
 import queue
@@ -21,6 +22,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from onera_common.dialog_picker import (
+    normalize_webview_dialog_result,
+    pick_file_native,
+    pick_folder_native,
+    resolve_initial_dir,
+)
 from onera_common.paths import (
     ICON_PATH,
     REPO_ROOT,
@@ -41,7 +48,7 @@ from scripts.update_onera import (
     restore_from_backup,
 )
 
-APP_ORDER = ("scorer", "preawakening")
+APP_ORDER = ("scorer", "preawakening", "markereditor")
 DEFAULT_REVEAL_SETTLE_SECONDS = 0.05
 DEFAULT_REVEAL_FAILSAFE_SECONDS = 1.8
 
@@ -56,6 +63,7 @@ class AppSpec:
     description: str
     entry_script: Path
     extra_args: tuple[str, ...] = ()
+    maximized: bool = True
 
 
 APP_SPECS: dict[str, AppSpec] = {
@@ -72,6 +80,13 @@ APP_SPECS: dict[str, AppSpec] = {
         window_title="Onera Pre-Awakening",
         description="Whole-night macro-architecture & pre-awakening spectral, topographic, and STFT EEG analysis.",
         entry_script=REPO_ROOT / "apps" / "Onera_PreAwakening.py",
+    ),
+    "markereditor": AppSpec(
+        app_id="markereditor",
+        name="Onera MarkerEditor",
+        window_title="Onera MarkerEditor",
+        description="Non-destructive marker timeline viewer, batch renamer/remover & format converter.",
+        entry_script=REPO_ROOT / "apps" / "Onera_MarkerEditor.py",
     ),
 }
 
@@ -189,27 +204,81 @@ def apply_window_icon(window: Any, icon_path: Path = ICON_PATH) -> None:
         pass
 
 
+def apply_window_maximized(window: Any) -> None:
+    """Best-effort maximize a pywebview window while preserving its native title bar and taskbar."""
+    if window is None:
+        return
+    if os.name == "nt":
+        native = getattr(window, "native", None)
+        if native is not None:
+            try:
+                import clr  # type: ignore[import-not-found]
+
+                clr.AddReference("System")
+                clr.AddReference("System.Windows.Forms")
+                import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
+                from System import Action  # type: ignore[import-not-found]
+
+                def _apply_winforms() -> None:
+                    if native.WindowState != WinForms.FormWindowState.Maximized:
+                        native.WindowState = WinForms.FormWindowState.Maximized
+
+                if getattr(native, "InvokeRequired", False):
+                    native.Invoke(Action(_apply_winforms))
+                else:
+                    _apply_winforms()
+                return
+            except Exception:
+                pass
+    elif sys.platform == "darwin":
+        native = getattr(window, "native", None)
+        if native is not None:
+            try:
+                import AppKit  # type: ignore[import-not-found]
+                from PyObjCTools import AppHelper  # type: ignore[import-not-found]
+
+                def _apply_macos() -> None:
+                    screen = native.screen() or AppKit.NSScreen.mainScreen()
+                    if screen is not None:
+                        native.setFrame_display_(screen.visibleFrame(), True)
+
+                AppHelper.callAfter(_apply_macos)
+                return
+            except Exception:
+                pass
+    try:
+        window.maximize()
+    except Exception:
+        pass
+
+
 def focus_native_window(window: Any) -> None:
     """Best-effort restore and raise an existing pywebview window to the foreground."""
     if window is None:
         return
-    try:
-        window.restore()
-    except Exception:
-        pass
+
+    hwnd = _extract_window_hwnd(window) if os.name == "nt" else None
+    if os.name == "nt" and hwnd is not None:
+        try:
+            user32 = ctypes.windll.user32
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE preserves maximized state when un-minimizing.
+        except Exception:
+            pass
+    else:
+        try:
+            window.restore()
+        except Exception:
+            pass
+
     try:
         window.show()
     except Exception:
         pass
 
-    if os.name == "nt":
+    if os.name == "nt" and hwnd is not None:
         try:
-            hwnd = _extract_window_hwnd(window)
-            if hwnd is not None:
-                user32 = ctypes.windll.user32
-                if user32.IsIconic(hwnd):
-                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(hwnd)
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
 
@@ -228,6 +297,7 @@ def reveal_window_when_ready(
     settle_seconds: float = DEFAULT_REVEAL_SETTLE_SECONDS,
     failsafe_seconds: float = DEFAULT_REVEAL_FAILSAFE_SECONDS,
     should_show: Callable[[], bool] | None = None,
+    maximize: bool = False,
 ) -> Callable[[], None]:
     """Reveal a hidden pywebview window once ``loaded`` fires, with a failsafe timer.
 
@@ -266,6 +336,11 @@ def reveal_window_when_ready(
             apply_window_icon(window, icon_path)
         except Exception:
             pass
+        if maximize:
+            try:
+                apply_window_maximized(window)
+            except Exception:
+                pass
         try:
             window.show()
         except Exception:
@@ -297,6 +372,16 @@ def reveal_window_when_ready(
         timers.append(failsafe_timer)
 
     try:
+        if maximize and sys.platform == "darwin":
+            def _on_before_show() -> None:
+                try:
+                    apply_window_maximized(window)
+                except Exception:
+                    pass
+
+            window.events.before_show += _on_before_show
+            if window.events.before_show.is_set():
+                _on_before_show()
         window.events.loaded += _on_loaded
         window.events.closed += _cancel
     except Exception:
@@ -322,6 +407,7 @@ class ChildWindowApi:
         self._manager = manager
         self._window: Any = None
         self._is_fullscreen = False
+        self._dialog_lock = threading.Lock()
 
     def bind_window(self, window: Any) -> None:
         """Attach the created pywebview ``window`` after ``create_window()`` returns."""
@@ -350,6 +436,61 @@ class ChildWindowApi:
             webbrowser.open(cleaned)
             return {"ok": True}
         return {"ok": False}
+
+    def browse_folder(self, initial_dir: str = "", title: str = "Select Folder") -> dict[str, Any]:
+        """Open a native folder picker attached to this child pywebview window."""
+        win = self._window
+        start_dir = resolve_initial_dir(initial_dir)
+        if win is not None:
+            try:
+                import webview
+
+                dialog_type = (
+                    webview.FileDialog.FOLDER
+                    if hasattr(webview, "FileDialog")
+                    else webview.FOLDER_DIALOG
+                )
+                with self._dialog_lock:
+                    res = win.create_file_dialog(
+                        dialog_type,
+                        directory=start_dir,
+                        allow_multiple=False,
+                    )
+                return normalize_webview_dialog_result(res)
+            except Exception:
+                pass
+        return pick_folder_native(initial_dir=start_dir, title=title)
+
+    def browse_file(
+        self,
+        initial_dir: str = "",
+        title: str = "Select File",
+        filters: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Open a native file picker attached to this child pywebview window."""
+        win = self._window
+        start_dir = resolve_initial_dir(initial_dir)
+        if win is not None:
+            try:
+                import webview
+
+                dialog_type = (
+                    webview.FileDialog.OPEN
+                    if hasattr(webview, "FileDialog")
+                    else webview.OPEN_DIALOG
+                )
+                file_types = tuple(str(f) for f in (filters or []) if str(f).strip())
+                with self._dialog_lock:
+                    res = win.create_file_dialog(
+                        dialog_type,
+                        directory=start_dir,
+                        allow_multiple=False,
+                        file_types=file_types,
+                    )
+                return normalize_webview_dialog_result(res)
+            except Exception:
+                pass
+        return pick_file_native(initial_dir=start_dir, title=title, filters=filters)
 
 
 class HubManager:
@@ -871,7 +1012,7 @@ class HubManager:
         self._broadcast_state()
 
     def _open_native_window(self, app_id: str, gen: int, app_url: str) -> None:
-        """Create a 1380x860 pywebview window with ``ChildWindowApi``, falling back to browser on error."""
+        """Create a pywebview window (maximized for analysis apps, 1380x860 restored bounds) with ``ChildWindowApi``."""
         try:
             import webview
         except Exception:
@@ -886,6 +1027,7 @@ class HubManager:
                 focus_native_window(inst.window)
                 return
             title = inst.spec.window_title
+            want_maximized = bool(inst.spec.maximized)
             current_theme = self._theme
             bg_color = theme_background_color(current_theme)
             if inst.port is not None:
@@ -893,17 +1035,20 @@ class HubManager:
 
         api = ChildWindowApi(app_id, self)
         try:
-            win = webview.create_window(
-                title=title,
-                url=app_url,
-                width=1380,
-                height=860,
-                min_size=(900, 600),
-                resizable=True,
-                hidden=True,
-                background_color=bg_color,
-                js_api=api,
-            )
+            create_kwargs: dict[str, Any] = {
+                "title": title,
+                "url": app_url,
+                "width": 1380,
+                "height": 860,
+                "min_size": (900, 600),
+                "resizable": True,
+                "hidden": True,
+                "background_color": bg_color,
+                "js_api": api,
+            }
+            if os.name == "nt" and want_maximized and "maximized" in inspect.signature(webview.create_window).parameters:
+                create_kwargs["maximized"] = True
+            win = webview.create_window(**create_kwargs)
             if win is None:
                 self._fallback_to_browser(app_id, gen, app_url)
                 return
@@ -935,8 +1080,11 @@ class HubManager:
                 icon_path=ICON_PATH,
                 failsafe_seconds=DEFAULT_REVEAL_FAILSAFE_SECONDS,
                 should_show=_can_show_child,
+                maximize=want_maximized,
             )
         except Exception:
+            if want_maximized:
+                apply_window_maximized(win)
             try:
                 win.show()
             except Exception:

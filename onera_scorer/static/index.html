@@ -95,11 +95,17 @@
       <div class="form-grid-paths">
         <div class="field grow">
           <label class="field-label" for="data_dir_input">📂 Raw EEG/PSG Data Path (.vhdr, .edf, .bdf, .fif, .set, .gdf):</label>
-          <input id="data_dir_input" type="text" class="text-input" value="" placeholder="/path/to/raw_eeg_data" />
+          <div class="onera-path-row">
+            <input id="data_dir_input" type="text" class="text-input" value="" placeholder="/path/to/raw_eeg_data" />
+            <button type="button" id="browse_data_dir_btn" class="btn onera-browse-btn" data-browse-target="data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
+          </div>
         </div>
         <div class="field grow">
           <label class="field-label" for="output_dir_input">📂 Output Directory to save Scored Files:</label>
-          <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/scored_outputs" />
+          <div class="onera-path-row">
+            <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/scored_outputs" />
+            <button type="button" id="browse_output_dir_btn" class="btn onera-browse-btn" data-browse-target="output_dir_input" data-browse-title="Select Output Directory">Browse</button>
+          </div>
         </div>
         <button type="button" id="scan_dirs_btn" class="btn">Scan &amp; Load Directories</button>
       </div>
@@ -271,12 +277,12 @@
               </div>
               <div class="resume-mode-group" role="radiogroup" aria-label="Resume or edit scoring mode">
                 <label class="check-label">
-                  <input type="radio" name="resume_mode" id="resume_mode_manual" value="manual" checked />
-                  Edit file directly (Manual)
+                  <input type="radio" name="resume_mode" id="resume_mode_yasa" value="yasa" checked />
+                  Overlay onto YASA probabilities (Automated)
                 </label>
                 <label class="check-label">
-                  <input type="radio" name="resume_mode" id="resume_mode_yasa" value="yasa" />
-                  Overlay onto YASA probabilities (Automated)
+                  <input type="radio" name="resume_mode" id="resume_mode_manual" value="manual" />
+                  Edit file directly (Manual)
                 </label>
               </div>
             </div>
@@ -465,7 +471,7 @@
             </select>
             <div id="onera_wave_title" class="wave-title">30s Pre-Filtered Waveforms</div>
             <div class="wave-controls">
-              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG/EOG traces (Keys: ↑/↓ · EMG/ECG/misc stay auto-scaled)">
+              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG traces (Keys: ↑/↓ · EOG floored at ±100 µV · EMG/ECG/misc stay auto-scaled)">
                 <option value="0">Amp: Auto</option>
                 <option value="35">±35 µV</option>
                 <option value="50">±50 µV</option>
@@ -483,14 +489,14 @@
                 <button type="button" id="onera_cols_1" class="onera-ctrl-btn is-active">1 Col</button>
                 <button type="button" id="onera_cols_2" class="onera-ctrl-btn">2 Col</button>
               </div>
-              <button type="button" id="onera_guide75_btn" class="onera-ctrl-btn is-standalone" title="Toggle ±37.5 µV (75 µV peak-to-peak) slow-wave reference lines on EEG rows" aria-pressed="false">
+              <button type="button" id="onera_guide75_btn" class="onera-ctrl-btn is-standalone is-active" title="Toggle ±37.5 µV (75 µV peak-to-peak) slow-wave reference lines on EEG rows" aria-pressed="true">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                   <line x1="3" y1="7" x2="21" y2="7" stroke-dasharray="3.5 3.5" />
                   <line x1="3" y1="17" x2="21" y2="17" stroke-dasharray="3.5 3.5" />
                 </svg>
                 <span>75 µV Guide</span>
               </button>
-              <button type="button" id="onera_ruler_btn" class="onera-ctrl-btn is-standalone" title="Waveform Ruler / Caliper (or hold Alt + Drag on any trace · Esc to clear)" aria-pressed="false">
+              <button type="button" id="onera_ruler_btn" class="onera-ctrl-btn is-standalone" title="Waveform Ruler / Caliper — free 2D aim with proximity trace snap (Hold Shift for precision · Hold Alt to bypass snap · Esc to clear)" aria-pressed="false">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="7" width="20" height="10" rx="2" />
                   <path d="M6 7v4M10 7v2.5M14 7v4M18 7v2.5" />
@@ -566,7 +572,10 @@
         </div>
         <div class="field grow">
           <label class="field-label" for="export_dir_input">Output Directory (folder):</label>
-          <input id="export_dir_input" type="text" class="text-input" />
+          <div class="onera-path-row">
+            <input id="export_dir_input" type="text" class="text-input" />
+            <button type="button" id="browse_export_dir_btn" class="btn onera-browse-btn" data-browse-target="export_dir_input" data-browse-title="Select Export Output Directory">Browse</button>
+          </div>
         </div>
         <div class="field grow">
           <label id="export_filename_lbl" class="field-label" for="export_filename_input">Output Filename (.Markers):</label>

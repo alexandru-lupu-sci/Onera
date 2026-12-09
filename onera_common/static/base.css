@@ -757,3 +757,23 @@ html.onera-suppress-initial-focus :focus,
 html.onera-suppress-initial-focus :focus-visible {
   outline: none !important;
 }
+
+/* Shared Path Input + Native Browse Button Row */
+.onera-path-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.onera-path-row > .text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.onera-browse-btn {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  font-size: 12px;
+}

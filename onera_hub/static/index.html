@@ -136,12 +136,13 @@
           </div>
         </div>
         <div class="app-card-body">
-          <p class="app-card-lead">Analyze sleep quality and EEG activity before awakenings.</p>
+          <p class="app-card-lead">Analyze whole-night sleep and EEG activity before awakenings.</p>
           <ul class="app-card-bullets">
-            <li>Whole-night hypnograms &amp; sleep statistics</li>
-            <li>Filtering, artifact rejection &amp; PSD bandpower</li>
-            <li>Scalp topomaps &amp; STFT spectrograms</li>
-            <li>Master <code>.csv</code> / <code>.xlsx</code> export</li>
+            <li>Whole-night sleep statistics &amp; pre-awakening stage breakdowns</li>
+            <li>Filtering, interactive artifact rejection &amp; PSD bandpower</li>
+            <li>1/f aperiodic, spindles/SO, REM density, complexity, dwPLI² &amp; HRV/EMG/Resp</li>
+            <li>Single-recording &amp; multi-participant Batch QC with APA7 group figures</li>
+            <li>Master <code>.xlsx</code>, Wide <code>.xlsx</code> &amp; individual <code>.csv</code> export</li>
           </ul>
         </div>
         <div class="app-card-error hidden" data-error-box="preawakening"></div>
@@ -149,6 +150,43 @@
           <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="preawakening">Open in App</button>
           <button type="button" class="btn btn-launch-browser" data-launch-browser="preawakening">Open in Browser</button>
           <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="preawakening">Stop</button>
+        </div>
+      </article>
+
+      <!-- MarkerEditor -->
+      <article class="onera-card app-card" data-app-id="markereditor">
+        <div class="app-card-head">
+          <div class="app-card-icon is-steel" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19h16" />
+              <path d="M7 19V7" />
+              <path d="M7 7h6l-1.5 2.5L13 12H7" />
+              <path d="M16 19v-8" />
+              <circle cx="16" cy="9" r="2" />
+            </svg>
+          </div>
+          <div class="app-card-meta">
+            <h2 class="app-card-title">Onera MarkerEditor</h2>
+            <span class="status-pill hidden" data-status-pill="markereditor">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span data-status-text="markereditor"></span>
+            </span>
+          </div>
+        </div>
+        <div class="app-card-body">
+          <p class="app-card-lead">Inspect, edit, rename, and convert EEG &amp; marker files safely.</p>
+          <ul class="app-card-bullets">
+            <li>Rename or remove individual or multiple marker labels across the entire folder</li>
+            <li>Rename sleep stages (e.g. from "S1" to "N1")</li>
+            <li>Convert to other file formats:<code>.vmrk</code> <code>.Markers</code> <code>_events.tsv</code> <code>_annotations.csv</code></li>
+            <li>Non-destructive export with read-only input. Original data remains intact - Modifications are saved as separate copies</li>
+          </ul>
+        </div>
+        <div class="app-card-error hidden" data-error-box="markereditor"></div>
+        <div class="app-card-actions">
+          <button type="button" class="btn btn-sage btn-launch-app" data-launch-app="markereditor">Open in App</button>
+          <button type="button" class="btn btn-launch-browser" data-launch-browser="markereditor">Open in Browser</button>
+          <button type="button" class="btn btn-coral btn-stop-app hidden" data-stop-app="markereditor">Stop</button>
         </div>
       </article>
     </main>

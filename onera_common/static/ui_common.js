@@ -1146,7 +1146,140 @@
     return true;
   }
 
+  var _browseInFlight = false;
+
+  /**
+   * Open a crisp native folder selection dialog (pywebview JS API in App mode, HTTP fallback in Browser mode).
+   * @param {string} [initialDir] Starting folder path.
+   * @param {{title?: string}} [opts] Optional dialog title.
+   * @returns {Promise<string|null>} Selected folder path, or null if cancelled/unavailable.
+   */
+  function browseFolder(initialDir, opts) {
+    var cfg = opts || {};
+    var title = cfg.title || "Select Folder";
+    var initVal = String(initialDir == null ? "" : initialDir).trim();
+    if (global.pywebview && global.pywebview.api && typeof global.pywebview.api.browse_folder === "function") {
+      try {
+        return Promise.resolve(global.pywebview.api.browse_folder(initVal, title))
+          .then(function (res) {
+            return (res && !res.cancelled && res.path) ? String(res.path) : null;
+          })
+          .catch(function () { return null; });
+      } catch (e) {
+        return Promise.resolve(null);
+      }
+    }
+    return apiJson("/api/browse/folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ initial_dir: initVal, title: title })
+    }).then(function (res) {
+      return (res && !res.cancelled && res.path) ? String(res.path) : null;
+    }).catch(function () {
+      return null;
+    });
+  }
+
+  /**
+   * Open a crisp native file selection dialog (pywebview JS API in App mode, HTTP fallback in Browser mode).
+   * @param {string} [initialDir] Starting folder path.
+   * @param {{title?: string, filters?: string[]}} [opts] Optional dialog title and filters.
+   * @returns {Promise<string|null>} Selected file path, or null if cancelled/unavailable.
+   */
+  function browseFile(initialDir, opts) {
+    var cfg = opts || {};
+    var title = cfg.title || "Select File";
+    var filters = Array.isArray(cfg.filters) ? cfg.filters : [];
+    var initVal = String(initialDir == null ? "" : initialDir).trim();
+    if (global.pywebview && global.pywebview.api && typeof global.pywebview.api.browse_file === "function") {
+      try {
+        return Promise.resolve(global.pywebview.api.browse_file(initVal, title, filters))
+          .then(function (res) {
+            return (res && !res.cancelled && res.path) ? String(res.path) : null;
+          })
+          .catch(function () { return null; });
+      } catch (e) {
+        return Promise.resolve(null);
+      }
+    }
+    return apiJson("/api/browse/file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ initial_dir: initVal, title: title, filters: filters })
+    }).then(function (res) {
+      return (res && !res.cancelled && res.path) ? String(res.path) : null;
+    }).catch(function () {
+      return null;
+    });
+  }
+
+  /**
+   * Wire all `[data-browse-target]` buttons under `rootEl` to native folder/file pickers,
+   * mirroring target input `disabled` state and dispatching `input` + `change` on selection.
+   * @param {ParentNode} [rootEl] Optional root container (defaults to `document`).
+   */
+  function bindPathBrowseButtons(rootEl) {
+    var scope = rootEl || document;
+    var buttons = scope.querySelectorAll ? scope.querySelectorAll("[data-browse-target]") : [];
+    for (var i = 0; i < buttons.length; i++) {
+      (function (btn) {
+        if (!btn || btn.dataset.oneraBrowseBound === "1") return;
+        var targetId = btn.getAttribute("data-browse-target");
+        var inputEl = targetId ? $(targetId) : null;
+        if (!inputEl) return;
+
+        btn.dataset.oneraBrowseBound = "1";
+        var syncDisabled = function () {
+          btn.disabled = Boolean(inputEl.disabled || inputEl.readOnly);
+        };
+        syncDisabled();
+
+        if (typeof MutationObserver !== "undefined") {
+          var obs = new MutationObserver(syncDisabled);
+          obs.observe(inputEl, { attributes: true, attributeFilter: ["disabled", "readonly"] });
+        }
+
+        btn.addEventListener("click", function () {
+          if (_browseInFlight || btn.disabled || inputEl.disabled || inputEl.readOnly) return;
+          var startDir = (inputEl.value || "").trim();
+          if (!startDir) {
+            var fbId = btn.getAttribute("data-browse-fallback-target");
+            var fbEl = fbId ? $(fbId) : null;
+            if (fbEl && fbEl.value) startDir = fbEl.value.trim();
+          }
+          var mode = (btn.getAttribute("data-browse-mode") || "folder").toLowerCase();
+          var title = btn.getAttribute("data-browse-title") || (mode === "file" ? "Select File" : "Select Folder");
+          var rawFilters = btn.getAttribute("data-browse-filters") || "";
+          var filters = rawFilters ? rawFilters.split("|").map(function (s) { return s.trim(); }).filter(Boolean) : [];
+
+          _browseInFlight = true;
+          btn.disabled = true;
+          var pickerPromise = mode === "file"
+            ? browseFile(startDir, { title: title, filters: filters })
+            : browseFolder(startDir, { title: title });
+
+          pickerPromise.then(function (chosen) {
+            if (!chosen) return;
+            inputEl.value = chosen;
+            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+            inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+          }).finally(function () {
+            _browseInFlight = false;
+            syncDisabled();
+          });
+        });
+      })(buttons[i]);
+    }
+  }
+
   installInitialFocusGuard();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", function () {
+      bindPathBrowseButtons(document);
+    });
+  } else {
+    bindPathBrowseButtons(document);
+  }
 
   global.OneraCommon = {
     THEME_ORDER: THEME_ORDER,
@@ -1169,6 +1302,9 @@
     confirmAction: confirmAction,
     normalizeComparablePath: normalizeComparablePath,
     appendSubfolderPath: appendSubfolderPath,
-    updateDirCollisionBanner: updateDirCollisionBanner
+    updateDirCollisionBanner: updateDirCollisionBanner,
+    browseFolder: browseFolder,
+    browseFile: browseFile,
+    bindPathBrowseButtons: bindPathBrowseButtons
   };
 })(window);

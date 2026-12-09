@@ -165,11 +165,17 @@
           <div class="form-grid-paths">
             <div class="field grow">
               <label class="field-label" for="data_dir_input">Raw Data Path (.vhdr, .edf, .bdf, .fif, .set, .gdf):</label>
-              <input id="data_dir_input" type="text" class="text-input" value="" placeholder="C:\path\to\raw_eeg_data" />
+              <div class="onera-path-row">
+                <input id="data_dir_input" type="text" class="text-input" value="" placeholder="C:\path\to\raw_eeg_data" />
+                <button type="button" id="browse_data_dir_btn" class="btn onera-browse-btn" data-browse-target="data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
+              </div>
             </div>
             <div class="field grow">
               <label class="field-label" for="markers_dir_input">Markers / Scoring Path (.Markers, .vmrk, .tsv, .csv, .txt, .onera.json):</label>
-              <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
+              <div class="onera-path-row">
+                <input id="markers_dir_input" type="text" class="text-input" value="" placeholder="Leave blank to reuse Raw Data Path" />
+                <button type="button" id="browse_markers_dir_btn" class="btn onera-browse-btn" data-browse-target="markers_dir_input" data-browse-fallback-target="data_dir_input" data-browse-title="Select Markers / Scoring Folder">Browse</button>
+              </div>
             </div>
             <button type="button" id="scan_dirs_btn" class="btn btn-sky">Scan &amp; Load</button>
           </div>
@@ -338,6 +344,7 @@
             <span id="art_confirm_status_pill" class="meta-pill is-sky">Review &amp; Confirm</span>
           </div>
           <div class="section-header-actions">
+            <button type="button" id="reset_artifacts_btn" class="btn btn-sm" title="Reset artifact rejection sliders and checkboxes to standard defaults" disabled>↺ Reset</button>
             <button type="button" class="btn btn-sm how-trigger-btn" data-how="artifacts">? How It Works</button>
           </div>
         </div>
@@ -451,7 +458,7 @@
               </div>
               <div class="canvas-wrap h-psd">
                 <canvas id="art_bar_canvas"></canvas>
-                <div id="art_bar_tooltip" class="plot-tooltip"></div>
+                <div id="art_bar_tooltip" class="plot-tooltip art-bar-tooltip"></div>
               </div>
             </div>
           </div>
@@ -1594,7 +1601,10 @@
                 </div>
                 <div class="field grow">
                   <label class="field-label" for="export_dir_input">Output Directory:</label>
-                  <input id="export_dir_input" type="text" class="text-input" placeholder="C:\" />
+                  <div class="onera-path-row">
+                    <input id="export_dir_input" type="text" class="text-input" placeholder="C:\" />
+                    <button type="button" id="browse_export_dir_btn" class="btn onera-browse-btn" data-browse-target="export_dir_input" data-browse-title="Select Export Output Directory">Browse</button>
+                  </div>
                 </div>
                 <div class="field grow">
                   <label class="field-label" for="export_filename_input">Output Filename:</label>
@@ -1633,11 +1643,17 @@
           <div class="form-grid-paths">
             <div class="field grow">
               <label class="field-label" for="study_data_dir_input">Raw Data Directory:</label>
-              <input id="study_data_dir_input" type="text" class="text-input" placeholder="C:\path\to\raw_eeg_data" />
+              <div class="onera-path-row">
+                <input id="study_data_dir_input" type="text" class="text-input" placeholder="C:\path\to\raw_eeg_data" />
+                <button type="button" id="browse_study_data_dir_btn" class="btn onera-browse-btn" data-browse-target="study_data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
+              </div>
             </div>
             <div class="field grow">
               <label class="field-label" for="study_markers_dir_input">Markers / Scoring Directory:</label>
-              <input id="study_markers_dir_input" type="text" class="text-input" placeholder="Leave blank to reuse Raw Data Directory" />
+              <div class="onera-path-row">
+                <input id="study_markers_dir_input" type="text" class="text-input" placeholder="Leave blank to reuse Raw Data Directory" />
+                <button type="button" id="browse_study_markers_dir_btn" class="btn onera-browse-btn" data-browse-target="study_markers_dir_input" data-browse-fallback-target="study_data_dir_input" data-browse-title="Select Markers / Scoring Folder">Browse</button>
+              </div>
             </div>
             <button type="button" id="study_scan_dirs_btn" class="btn btn-sky">Scan Study Folders</button>
           </div>
@@ -2069,7 +2085,10 @@
             </div>
             <div class="field grow">
               <label class="field-label" for="study_export_dir_input">Output Directory:</label>
-              <input id="study_export_dir_input" type="text" class="text-input" placeholder="C:\" />
+              <div class="onera-path-row">
+                <input id="study_export_dir_input" type="text" class="text-input" placeholder="C:\" />
+                <button type="button" id="browse_study_export_dir_btn" class="btn onera-browse-btn" data-browse-target="study_export_dir_input" data-browse-title="Select Batch Export Output Directory">Browse</button>
+              </div>
             </div>
             <div class="field grow">
               <label class="field-label" for="study_export_filename_input">Output Filename:</label>

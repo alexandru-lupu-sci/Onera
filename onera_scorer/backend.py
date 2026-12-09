@@ -23,6 +23,7 @@ from onera_common.server import (
     favicon_response,
     mount_shared_static,
     no_cache_index_response,
+    register_dialog_routes,
     stream_lifecycle_response,
 )
 from onera_common.updates import get_local_version, make_cached_update_checker
@@ -35,6 +36,7 @@ _get_cached_update_check = make_cached_update_checker(APP_VERSION)
 
 app = FastAPI(title="Onera SleepScorer", version=APP_VERSION)
 mount_shared_static(app)
+register_dialog_routes(app)
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 manager = SessionManager()

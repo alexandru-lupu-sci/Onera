@@ -18,7 +18,9 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from .dialog_picker import pick_file_native, pick_folder_native
 from .paths import ICON_PATH, load_saved_theme
 
 SHARED_STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -147,6 +149,50 @@ class LifecycleManager:
 def mount_shared_static(app: FastAPI) -> None:
     """Mount shared Onera CSS/JS assets under `/shared` with no-cache headers."""
     app.mount("/shared", NoCacheStaticFiles(directory=str(SHARED_STATIC_DIR)), name="shared")
+
+
+class BrowseFolderRequest(BaseModel):
+    """Request payload for ``POST /api/browse/folder``."""
+
+    initial_dir: str = ""
+    title: str = "Select Folder"
+
+
+class BrowseFileRequest(BaseModel):
+    """Request payload for ``POST /api/browse/file``."""
+
+    initial_dir: str = ""
+    title: str = "Select File"
+    filters: list[str] = []
+
+
+def register_dialog_routes(app: FastAPI) -> None:
+    """Register shared native folder/file picker endpoints for browser-mode fallback."""
+
+    @app.post("/api/browse/folder")
+    async def browse_folder(req: BrowseFolderRequest) -> dict[str, Any]:
+        """``POST /api/browse/folder``: open native OS folder picker off the event loop."""
+        try:
+            return await asyncio.to_thread(
+                pick_folder_native,
+                initial_dir=req.initial_dir,
+                title=req.title,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/api/browse/file")
+    async def browse_file(req: BrowseFileRequest) -> dict[str, Any]:
+        """``POST /api/browse/file``: open native OS file picker off the event loop."""
+        try:
+            return await asyncio.to_thread(
+                pick_file_native,
+                initial_dir=req.initial_dir,
+                title=req.title,
+                filters=req.filters,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 def no_cache_index_response(static_dir: Path) -> FileResponse:

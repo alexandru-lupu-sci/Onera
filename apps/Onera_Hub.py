@@ -157,6 +157,73 @@ def _run_browser_fallback(
     return 0
 
 
+def _get_primary_work_area(webview_mod: object | None = None) -> tuple[int, int] | None:
+    """Return the primary monitor usable work area ``(width, height)`` in logical pixels, or ``None``."""
+    try:
+        if os.name == "nt":
+            import ctypes.wintypes as wintypes
+
+            user32 = ctypes.windll.user32
+            rect = wintypes.RECT()
+            if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                w = int(rect.right - rect.left)
+                h = int(rect.bottom - rect.top)
+                get_dpi = getattr(user32, "GetDpiForSystem", None)
+                dpi = int(get_dpi()) if callable(get_dpi) else 96
+                scale = (dpi / 96.0) if dpi > 0 else 1.0
+                lw, lh = int(round(w / scale)), int(round(h / scale))
+                if lw > 0 and lh > 0:
+                    return (lw, lh)
+        elif sys.platform == "darwin":
+            import AppKit  # type: ignore[import-not-found]
+
+            screen = AppKit.NSScreen.mainScreen()
+            if screen is not None:
+                vf = screen.visibleFrame()
+                lw, lh = int(vf.size.width), int(vf.size.height)
+                if lw > 0 and lh > 0:
+                    return (lw, lh)
+        if webview_mod is not None:
+            screens = getattr(webview_mod, "screens", None)
+            if screens:
+                s = screens[0]
+                frame = getattr(s, "frame", None)
+                if frame is not None and hasattr(frame, "Width") and hasattr(frame, "Height"):
+                    lw, lh = int(frame.Width), int(frame.Height)
+                    if lw > 0 and lh > 0:
+                        return (lw, lh)
+                lw = int(getattr(s, "width", 0) or 0)
+                lh = max(0, int(getattr(s, "height", 0) or 0) - 64)
+                if lw > 0 and lh > 0:
+                    return (lw, lh)
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_hub_window_geometry(
+    work_area: tuple[int, int] | None,
+    *,
+    default_width: int = 1100,
+    default_height: int = 660,
+    min_width: int = 680,
+    min_height: int = 560,
+    margin: int = 24,
+) -> tuple[int, int, tuple[int, int]]:
+    """Compute ``(width, height, min_size)`` clamped safely to ``work_area``."""
+    if work_area is None or work_area[0] <= 0 or work_area[1] <= 0:
+        return (
+            default_width,
+            default_height,
+            (min(min_width, default_width), min(min_height, default_height)),
+        )
+    avail_w = max(320, int(work_area[0]) - margin)
+    avail_h = max(320, int(work_area[1]) - margin)
+    width = min(default_width, avail_w)
+    height = min(default_height, avail_h)
+    return (width, height, (min(min_width, width), min(min_height, height)))
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for launching the unified Onera Hub desktop application.
 
@@ -245,12 +312,15 @@ def main(argv: list[str] | None = None) -> int:
     reveal_cancel: Callable[[], None] | None = None
 
     try:
+        hub_width, hub_height, hub_min_size = _resolve_hub_window_geometry(
+            _get_primary_work_area(webview),
+        )
         hub_win = webview.create_window(
             title="Onera Hub",
             url=hub_window_url,
-            width=840,
-            height=560,
-            min_size=(680, 520),
+            width=hub_width,
+            height=hub_height,
+            min_size=hub_min_size,
             resizable=True,
             hidden=True,
             background_color=bg_color,

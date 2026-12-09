@@ -61,7 +61,7 @@
         _mode: "dark",
         bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
         border: "#1f2228", dragBorder: "#6a8eb3",
-        zero: "#16181d", delta: "rgba(56, 178, 166, 0.44)",
+        zero: "#16181d", delta: "rgba(224, 165, 76, 0.42)",
         grid5s: "#16181d", epBound: "rgba(180,192,208,0.42)",
         // OLED black dark mode draws epoch boundaries over the trace as well so faint transitions remain visible.
         epBoundOverlay: "rgba(180,192,208,0.26)",
@@ -80,6 +80,14 @@
         rulerBadgeFg: "#d4d8de",
         rulerBadgeSub: "#89b4de",
         rulerBadgeShadow: "rgba(0, 0, 0, 0.65)",
+        loupeBg: "rgba(6, 8, 12, 0.96)",
+        loupeStripBg: "rgba(14, 18, 26, 0.97)",
+        loupeBorder: "#33506e",
+        loupeSep: "rgba(148, 163, 184, 0.18)",
+        loupeZero: "rgba(148, 163, 184, 0.24)",
+        loupeGrid: "rgba(148, 163, 184, 0.09)",
+        loupeCrosshair: "rgba(212, 216, 222, 0.62)",
+        loupeAnchor: "#89b4de",
         traces: { eeg: "#79a0c8", eog: "#64b0a4", emg: "#c47d85", ecg: "#789eb8", resp: "#63ab8c", misc: "#8c94a0" }
       };
     } else if (m === "night") {
@@ -87,7 +95,7 @@
         _mode: "night",
         bg: "#0a0f17", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
         border: "#222e42", dragBorder: "#6ea4de",
-        zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(56, 178, 166, 0.48)",
+        zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(224, 165, 76, 0.42)",
         grid5s: "rgba(136, 172, 218, 0.10)", epBound: "rgba(163, 176, 194, 0.36)",
         epBoundOverlay: null,
         hlBg: "rgba(110, 164, 222, 0.06)", dragBg: "rgba(110, 164, 222, 0.16)",
@@ -105,6 +113,14 @@
         rulerBadgeFg: "#e8edf5",
         rulerBadgeSub: "#9ec7f0",
         rulerBadgeShadow: "rgba(0, 0, 0, 0.50)",
+        loupeBg: "rgba(10, 15, 23, 0.96)",
+        loupeStripBg: "rgba(18, 27, 42, 0.97)",
+        loupeBorder: "#385a82",
+        loupeSep: "rgba(148, 168, 196, 0.22)",
+        loupeZero: "rgba(148, 168, 196, 0.26)",
+        loupeGrid: "rgba(136, 172, 218, 0.11)",
+        loupeCrosshair: "rgba(232, 237, 245, 0.64)",
+        loupeAnchor: "#9ec7f0",
         traces: { eeg: "#93b4db", eog: "#78c2ad", emg: "#d9828c", ecg: "#94a3b8", resp: "#78c2ad", misc: "#94a3b8" }
       };
     } else {
@@ -112,7 +128,7 @@
         _mode: "light",
         bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
         border: "#c5ccd6", dragBorder: "#4a6f94",
-        zero: "rgba(140,148,160,0.40)", delta: "rgba(15, 118, 110, 0.50)",
+        zero: "rgba(140,148,160,0.40)", delta: "rgba(180, 118, 28, 0.44)",
         grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(44,52,64,0.38)",
         epBoundOverlay: null,
         hlBg: "rgba(74,111,148,0.045)", dragBg: "rgba(74,111,148,0.10)",
@@ -130,6 +146,14 @@
         rulerBadgeFg: "#1b4673",
         rulerBadgeSub: "#475569",
         rulerBadgeShadow: "rgba(15, 23, 42, 0.14)",
+        loupeBg: "rgba(255, 255, 255, 0.96)",
+        loupeStripBg: "rgba(244, 247, 251, 0.97)",
+        loupeBorder: "#7aa7d6",
+        loupeSep: "rgba(148, 163, 184, 0.32)",
+        loupeZero: "rgba(140, 148, 160, 0.44)",
+        loupeGrid: "rgba(140, 148, 160, 0.18)",
+        loupeCrosshair: "rgba(30, 41, 59, 0.54)",
+        loupeAnchor: "#2364a8",
         traces: { eeg: "#335075", eog: "#2b7a62", emg: "#a8424b", ecg: "#4b5563", resp: "#2b7a62", misc: "#4b5563" }
       };
     }
@@ -178,6 +202,40 @@
     return String(b);
   }
 
+  var EOG_MIN_AMP_UV = 100;
+
+  /** Return true when `ch` represents an EOG channel (by classified type or standard EOG name). */
+  function isEogChannel(ch) {
+    if (!ch) return false;
+    var ct = String(ch.type || "").toLowerCase();
+    if (ct === "eog") return true;
+    if (ct && ct !== "eeg") return false;
+    var up = String(ch.name || "").toUpperCase().trim();
+    if (!up) return false;
+    if (up.indexOf("EOG") >= 0 || up.indexOf("LOC") >= 0 || up.indexOf("ROC") >= 0) return true;
+    return /(?:^|[\s_\-])E[12](?:$|[\s_\-])/.test(up);
+  }
+
+  /**
+   * Resolve effective half-scale amplitude (uV or native units) for channel `ch`.
+   * EEG scales freely with `ampScale`; EOG enforces a fixed ±100 uV minimum floor;
+   * EMG/ECG/resp/misc stay on their channel auto ylim.
+   */
+  function resolveEffectiveYlim(ch, ampScale, dataYlim) {
+    var autoYl = (isFinite(dataYlim) && dataYlim > 0)
+      ? Number(dataYlim)
+      : ((ch && isFinite(ch.ylim) && ch.ylim > 0) ? Number(ch.ylim) : 100);
+    if (!ch) return autoYl;
+    if (isEogChannel(ch)) {
+      var baseEog = (ampScale > 0) ? Number(ampScale) : autoYl;
+      return Math.max(baseEog, EOG_MIN_AMP_UV);
+    }
+    if (ch.type === "eeg") {
+      return (ampScale > 0) ? Number(ampScale) : autoYl;
+    }
+    return autoYl;
+  }
+
   /** Format a caliper delta amplitude (`|val|`), appending `uV` when `isMicroVolt` is true. */
   function fmtRulerAmp(val, isMicroVolt) {
     var a = Math.abs(val);
@@ -189,6 +247,13 @@
     if (a >= 1) return a.toFixed(2);
     if (a === 0) return "0";
     return a.toPrecision(2);
+  }
+
+  /** Format a signed cursor amplitude for the loupe readout strip. */
+  function fmtSignedRulerAmp(val, isMicroVolt) {
+    if (isMicroVolt && Math.abs(val) < 0.05) return "0.0 \u00b5V";
+    if (!isMicroVolt && val === 0) return "0";
+    return (val > 0 ? "+" : "\u2212") + fmtRulerAmp(val, isMicroVolt);
   }
 
   /** Trace a closed rounded-rectangle subpath on `c`; caller invokes `fill()` or `stroke()`. */
@@ -315,12 +380,12 @@
     targetCtx.stroke();
 
     // AASM 75 uV peak-to-peak slow-wave threshold corresponds to ±37.5 uV around 0.
-    if (opts.show75Guide && opts.chType === "eeg" && opts.yl > 37.5) {
+    if (opts.show75Guide && opts.chType === "eeg" && !opts.isEog && opts.yl > 37.5) {
       var dy37 = (37.5 / opts.yl) * (chH * 0.5);
       var yD1 = snapHalf(yMid - dy37), yD2 = snapHalf(yMid + dy37);
       targetCtx.strokeStyle = wt.delta;
-      targetCtx.lineWidth = 0.95;
-      targetCtx.setLineDash([4, 4]);
+      targetCtx.lineWidth = 1.0;
+      targetCtx.setLineDash([5, 5]);
       targetCtx.beginPath();
       targetCtx.moveTo(xPlot, yD1);
       targetCtx.lineTo(xPlot + plotW, yD1);
@@ -391,8 +456,7 @@
     var rowIdx = layout.cols === 2 ? Math.floor(chIdx / 2) : chIdx;
     var yTop = layout.padT + rowIdx * (layout.chH + layout.gapY);
     var yMid = yTop + layout.chH / 2;
-    var isAmpScaled = (c.type === "eeg" || c.type === "eog");
-    var yl = (isAmpScaled && ampScale > 0) ? ampScale : (entData.ylim || c.ylim || 100);
+    var yl = resolveEffectiveYlim(c, ampScale, entData.ylim);
     var encMax = Number(entData.encodeMax || c.encodeMax || yl);
     // De-quantize Int16 samples (encMax / 32767.0) and map +-yl positive-up (yMid - val * yScale).
     var yScale = ((layout.chH / 2) / Math.max(1e-12, yl)) * (encMax / 32767.0);
@@ -504,6 +568,832 @@
     tctx.restore();
   }
 
+  /**
+   * Sample a channel's decoded Int16 epoch buffer at exact time `tSec` (s) using linear interpolation.
+   * For min/max EMG envelopes, interpolates both bounds and homes to the side closest to `refVal`.
+   * @param {Function} getEpochEntry - Lookup returning `{ i16, isMinMax, encodeMax, ylim }` for 0-based epoch index.
+   * @param {Object} chObj - Channel metadata object.
+   * @param {number} totalSec - Recording total duration in seconds.
+   * @param {number} nEp - Total number of 30 s epochs.
+   * @param {number} tSec - Target time in seconds.
+   * @param {number} [refVal] - Reference amplitude for choosing upper vs lower EMG envelope side.
+   * @returns {{valid: boolean, t: number, v: number, lo?: number, hi?: number, isMinMax?: boolean}}
+   */
+  function sampleWaveformAtTime(getEpochEntry, chObj, totalSec, nEp, tSec, refVal) {
+    var tot = (isFinite(totalSec) && totalSec > 0) ? totalSec : 30;
+    var nEpSafe = Math.max(1, nEp || 1);
+    var t = Math.max(0, Math.min(tot, Number(tSec) || 0));
+    var ep = Math.max(0, Math.min(nEpSafe - 1, Math.floor(t / 30.0)));
+    if (t >= (ep + 1) * 30.0 && ep < nEpSafe - 1) ep++;
+    var locSec = Math.max(0, Math.min(30.0, t - ep * 30.0));
+    var ent = getEpochEntry ? getEpochEntry(ep) : null;
+    if (!ent || !ent.i16 || ent.i16.length < 2) {
+      return { valid: false, t: t, v: 0 };
+    }
+    var arr = ent.i16;
+    var scale = Number(ent.encodeMax || (chObj && (chObj.encodeMax || chObj.ylim)) || 100) / 32767.0;
+    if (!ent.isMinMax) {
+      var denom = Math.max(1, arr.length - 1);
+      var fIdx = (locSec / 30.0) * denom;
+      var i0 = Math.max(0, Math.min(arr.length - 1, Math.floor(fIdx)));
+      var i1 = Math.min(arr.length - 1, i0 + 1);
+      var frac = Math.max(0, Math.min(1, fIdx - i0));
+      var val = (arr[i0] + (arr[i1] - arr[i0]) * frac) * scale;
+      return { valid: true, t: t, v: val, isMinMax: false };
+    }
+    var nPairs = Math.floor(arr.length / 2);
+    if (nPairs <= 0) return { valid: false, t: t, v: 0 };
+    var fBin = (locSec / 30.0) * nPairs - 0.5;
+    var p0 = Math.max(0, Math.min(nPairs - 1, Math.floor(fBin)));
+    var p1 = Math.max(0, Math.min(nPairs - 1, p0 + 1));
+    var bFrac = Math.max(0, Math.min(1, fBin - p0));
+    var lo = (arr[p0 * 2] + (arr[p1 * 2] - arr[p0 * 2]) * bFrac) * scale;
+    var hi = (arr[p0 * 2 + 1] + (arr[p1 * 2 + 1] - arr[p0 * 2 + 1]) * bFrac) * scale;
+    var sideVal = (isFinite(refVal) && refVal >= 0.5 * (lo + hi)) ? hi : lo;
+    return { valid: true, t: t, v: sideVal, lo: lo, hi: hi, isMinMax: true };
+  }
+
+  /** Compute closest point `(x, y)` and squared Euclidean distance from `(px, py)` to segment `(x0, y0)-(x1, y1)`. */
+  function closestPointOnSegment(px, py, x0, y0, x1, y1) {
+    var dx = x1 - x0;
+    var dy = y1 - y0;
+    var lenSq = dx * dx + dy * dy;
+    var u = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq)) : 0;
+    var qx = x0 + u * dx;
+    var qy = y0 + u * dy;
+    var ex = px - qx;
+    var ey = py - qy;
+    return { u: u, x: qx, y: qy, distSq: ex * ex + ey * ey };
+  }
+
+  /** Scan polyline segments in `pts` within `±searchPx` horizontally for the closest 2D point to `(effPx, effPy)`. */
+  function findClosestSegmentPoint(pts, getVal, effPx, effPy, searchPx, yTop, yBot, timeToX, valToYRaw, best) {
+    if (pts.length < 2) return best;
+    var xMin = effPx - searchPx - 1;
+    var xMax = effPx + searchPx + 1;
+    var xPrev = timeToX(pts[0].t);
+    var vPrev = getVal(pts[0]);
+    var yPrev = valToYRaw(vPrev);
+    for (var i = 1; i < pts.length; i++) {
+      var xCur = timeToX(pts[i].t);
+      var vCur = getVal(pts[i]);
+      var yCur = valToYRaw(vCur);
+      if (Math.max(xPrev, xCur) >= xMin && Math.min(xPrev, xCur) <= xMax) {
+        var seg = closestPointOnSegment(effPx, effPy, xPrev, yPrev, xCur, yCur);
+        if (seg.y >= yTop - 1 && seg.y <= yBot + 1 && (!best || seg.distSq < best.distSq)) {
+          best = {
+            distSq: seg.distSq,
+            t: pts[i - 1].t + seg.u * (pts[i].t - pts[i - 1].t),
+            v: vPrev + seg.u * (vCur - vPrev),
+            x: seg.x,
+            y: seg.y
+          };
+        }
+      }
+      xPrev = xCur;
+      vPrev = vCur;
+      yPrev = yCur;
+    }
+    return best;
+  }
+
+  /** Scan `pts` in `[tWin0, tWin1]` for a prominent local peak or trough right under `(effPx, effPy)` within `activeRadius`. */
+  function findBestExtremum(pts, getVal, kind, tWin0, tWin1, shoulderSec, minProm, effPx, effPy, peakPrefPx, activeRadius, yTop, yBot, timeToX, valToYRaw, bestExt) {
+    var n = pts.length;
+    if (n < 3) return bestExt;
+    var dtSpan = Math.max(1e-6, pts[n - 1].t - pts[0].t);
+    var dtStep = dtSpan / Math.max(1, n - 1);
+    var shoulderN = Math.max(1, Math.round(shoulderSec / Math.max(1e-6, dtStep)));
+    var isPeak = (kind === "peak");
+
+    for (var i = 1; i < n - 1; i++) {
+      var val = getVal(pts[i]);
+      var r = i;
+      while (r + 1 < n - 1 && getVal(pts[r + 1]) === val) r++;
+      var leftNeighbor = getVal(pts[i - 1]);
+      var rightNeighbor = getVal(pts[r + 1]);
+      var isExt = isPeak
+        ? (val > leftNeighbor && val > rightNeighbor)
+        : (val < leftNeighbor && val < rightNeighbor);
+      if (isExt) {
+        var midIdx = (i + r) >> 1;
+        var candT = pts[midIdx].t;
+        if (candT >= tWin0 && candT <= tWin1) {
+          var lStart = Math.max(0, i - shoulderN);
+          var rEnd = Math.min(n - 1, r + shoulderN);
+          var leftExt = leftNeighbor;
+          for (var li = i - 2; li >= lStart; li--) {
+            var lv = getVal(pts[li]);
+            if (isPeak ? (lv < leftExt) : (lv > leftExt)) leftExt = lv;
+          }
+          var rightExt = rightNeighbor;
+          for (var ri = r + 2; ri <= rEnd; ri++) {
+            var rv = getVal(pts[ri]);
+            if (isPeak ? (rv < rightExt) : (rv > rightExt)) rightExt = rv;
+          }
+          var prom = isPeak ? Math.min(val - leftExt, val - rightExt) : Math.min(leftExt - val, rightExt - val);
+          if (prom >= minProm) {
+            var extX = timeToX(candT);
+            var extY = valToYRaw(val);
+            if (extY >= yTop - 0.5 && extY <= yBot + 0.5 &&
+                Math.abs(extX - effPx) <= peakPrefPx) {
+              var distToExt = Math.hypot(extX - effPx, extY - effPy);
+              if (distToExt <= activeRadius && (!bestExt || distToExt < bestExt.score)) {
+                bestExt = { t: candT, v: val, x: extX, y: extY, kind: kind, score: distToExt };
+              }
+            }
+          }
+        }
+      }
+      i = r;
+    }
+    return bestExt;
+  }
+
+  /**
+   * Resolve free 2D Ruler coordinates `(x, y)` and `(t, v)` with tight 2D proximity homing to nearby waveform segments.
+   * Outside the proximity radius (or when bypassed via Alt), returns the exact free `(effPx, effPy)` point.
+   * @param {Object} opts - `{ getEpochEntry, chObj, tb, vs, ws, totalSec, nEp, yl, effPx, effPy, bypassSnap, wasSnapped, searchPx, snapInPx, snapOutPx, peakPrefPx }`.
+   * @returns {{valid: boolean, snapped: boolean, snappedKind: (string|null), t: number, v: number, x: number, y: number, distPx: number}}
+   */
+  function resolveWaveformSnap(opts) {
+    var tb = opts.tb;
+    var chObj = opts.chObj;
+    var vs = opts.vs;
+    var ws = Math.max(1e-6, opts.ws);
+    var tot = (isFinite(opts.totalSec) && opts.totalSec > 0) ? opts.totalSec : 30;
+    var nEpSafe = Math.max(1, opts.nEp || 1);
+    var yl = Math.max(1e-12, opts.yl || 100);
+    var searchPx = (opts.searchPx > 0) ? opts.searchPx : 5.0;
+    var snapInPx = (opts.snapInPx > 0) ? opts.snapInPx : 3.5;
+    var snapOutPx = (opts.snapOutPx > 0) ? opts.snapOutPx : Math.max(snapInPx + 1.0, 5.0);
+    var peakPrefPx = (opts.peakPrefPx > 0) ? opts.peakPrefPx : 2.0;
+
+    var clampX = function (x) {
+      return Math.max(tb.plot.x, Math.min(tb.plot.x + tb.plot.w, x));
+    };
+    var effPx = clampX(opts.effPx);
+    var rawYIn = isFinite(opts.effPy) ? opts.effPy : opts.rawPy;
+    var effPy = Math.max(tb.yTop, Math.min(tb.yBot, isFinite(rawYIn) ? rawYIn : (tb.yTop + tb.chH * 0.5)));
+    var tFree = Math.max(0, Math.min(tot, vs + ((effPx - tb.plot.x) / Math.max(1, tb.plot.w)) * ws));
+    var yMid = tb.yTop + tb.chH * 0.5;
+    var halfH = Math.max(1, tb.chH * 0.5);
+    var vFree = ((yMid - effPy) / halfH) * yl;
+
+    var freeResult = function (distPx) {
+      return { valid: true, snapped: false, snappedKind: null, t: tFree, v: vFree, x: effPx, y: effPy, distPx: distPx };
+    };
+
+    if (opts.bypassSnap || opts.bypassExtrema) {
+      return freeResult(Infinity);
+    }
+
+    var activeRadius = opts.wasSnapped ? snapOutPx : snapInPx;
+    var activeRadiusSq = activeRadius * activeRadius;
+    var timeToX = function (t) {
+      return tb.plot.x + ((t - vs) / ws) * tb.plot.w;
+    };
+    var valToYRaw = function (v) {
+      return yMid - (v / yl) * halfH;
+    };
+    var valToYClamped = function (v) {
+      return Math.max(tb.yTop, Math.min(tb.yBot, valToYRaw(v)));
+    };
+
+    var dtSearch = (searchPx / Math.max(1, tb.plot.w)) * ws;
+    var tWin0 = Math.max(0, Math.max(vs, tFree - dtSearch));
+    var tWin1 = Math.min(tot, Math.min(vs + ws, tFree + dtSearch));
+    var shoulderSec = Math.max(0.22, Math.min(0.45, dtSearch * 1.5));
+    var minProm = (1.5 / halfH) * yl;
+    var tScan0 = Math.max(0, tWin0 - shoulderSec);
+    var tScan1 = Math.min(tot, tWin1 + shoulderSec);
+    var ep0 = Math.max(0, Math.floor(tScan0 / 30.0));
+    var ep1 = Math.min(nEpSafe - 1, Math.floor(Math.max(tScan0, tScan1 - 1e-6) / 30.0));
+
+    var smoothPts = [];
+    var mmPts = [];
+    var prevSmoothEp = -999;
+    for (var ep = ep0; ep <= ep1; ep++) {
+      var ent = opts.getEpochEntry ? opts.getEpochEntry(ep) : null;
+      if (!ent || !ent.i16 || ent.i16.length < 2) continue;
+      var arr = ent.i16;
+      var epStart = ep * 30.0;
+      var loc0 = Math.max(0.0, tScan0 - epStart);
+      var loc1 = Math.min(30.0, tScan1 - epStart);
+      if (loc1 < loc0) continue;
+      var scale = Number(ent.encodeMax || (chObj && (chObj.encodeMax || chObj.ylim)) || yl) / 32767.0;
+
+      if (ent.isMinMax) {
+        var nPairs = Math.floor(arr.length / 2);
+        if (nPairs <= 0) continue;
+        var p0 = Math.max(0, Math.floor((loc0 / 30.0) * nPairs) - 1);
+        var p1 = Math.min(nPairs - 1, Math.ceil((loc1 / 30.0) * nPairs) + 1);
+        for (var pIdx = p0; pIdx <= p1; pIdx++) {
+          mmPts.push({
+            t: epStart + ((pIdx + 0.5) / nPairs) * 30.0,
+            lo: arr[pIdx * 2] * scale,
+            hi: arr[pIdx * 2 + 1] * scale
+          });
+        }
+      } else {
+        var denom = Math.max(1, arr.length - 1);
+        var i0 = Math.max(0, Math.floor((loc0 / 30.0) * denom) - 1);
+        var i1 = Math.min(arr.length - 1, Math.ceil((loc1 / 30.0) * denom) + 1);
+        var isCont = (ep === prevSmoothEp + 1 && i0 === 0 && smoothPts.length > 0);
+        var kStart = isCont ? 1 : i0;
+        for (var k = kStart; k <= i1; k++) {
+          smoothPts.push({
+            t: epStart + (k / denom) * 30.0,
+            v: arr[k] * scale
+          });
+        }
+        prevSmoothEp = ep;
+      }
+    }
+
+    var best = null;
+    if (smoothPts.length >= 2) {
+      best = findClosestSegmentPoint(smoothPts, function (pt) { return pt.v; }, effPx, effPy, searchPx, tb.yTop, tb.yBot, timeToX, valToYRaw, best);
+    }
+    if (mmPts.length >= 2) {
+      best = findClosestSegmentPoint(mmPts, function (pt) { return pt.hi; }, effPx, effPy, searchPx, tb.yTop, tb.yBot, timeToX, valToYRaw, best);
+      best = findClosestSegmentPoint(mmPts, function (pt) { return pt.lo; }, effPx, effPy, searchPx, tb.yTop, tb.yBot, timeToX, valToYRaw, best);
+    }
+
+    if (!best || best.distSq > activeRadiusSq) {
+      return freeResult(best ? Math.sqrt(best.distSq) : Infinity);
+    }
+
+    var bestExt = null;
+    if (best.distSq <= snapInPx * snapInPx) {
+      if (smoothPts.length >= 3) {
+        var getSmoothV = function (pt) { return pt.v; };
+        bestExt = findBestExtremum(smoothPts, getSmoothV, "peak", tWin0, tWin1, shoulderSec, minProm, effPx, effPy, peakPrefPx, snapInPx, tb.yTop, tb.yBot, timeToX, valToYRaw, bestExt);
+        bestExt = findBestExtremum(smoothPts, getSmoothV, "trough", tWin0, tWin1, shoulderSec, minProm, effPx, effPy, peakPrefPx, snapInPx, tb.yTop, tb.yBot, timeToX, valToYRaw, bestExt);
+      }
+      if (mmPts.length >= 3) {
+        bestExt = findBestExtremum(mmPts, function (pt) { return pt.hi; }, "peak", tWin0, tWin1, shoulderSec, minProm, effPx, effPy, peakPrefPx, snapInPx, tb.yTop, tb.yBot, timeToX, valToYRaw, bestExt);
+        bestExt = findBestExtremum(mmPts, function (pt) { return pt.lo; }, "trough", tWin0, tWin1, shoulderSec, minProm, effPx, effPy, peakPrefPx, snapInPx, tb.yTop, tb.yBot, timeToX, valToYRaw, bestExt);
+      }
+    }
+
+    if (bestExt) {
+      return {
+        valid: true,
+        snapped: true,
+        snappedKind: bestExt.kind,
+        t: Math.max(0, Math.min(tot, bestExt.t)),
+        v: bestExt.v,
+        x: clampX(bestExt.x),
+        y: valToYClamped(bestExt.v),
+        distPx: Math.hypot(bestExt.x - effPx, bestExt.y - effPy)
+      };
+    }
+
+    return {
+      valid: true,
+      snapped: true,
+      snappedKind: "trace",
+      t: Math.max(0, Math.min(tot, best.t)),
+      v: best.v,
+      x: clampX(best.x),
+      y: valToYClamped(best.v),
+      distPx: Math.sqrt(best.distSq)
+    };
+  }
+
+  /**
+   * Choose a crisp non-overlapping canvas rectangle `{x, y, w, h}` for the 3x loupe around cursor `(cx, cy)`,
+   * avoiding `avoidRect` (such as the main measurement readout pill) whenever possible.
+   */
+  function computeLoupeRect(cx, cy, loupeW, loupeH, W, H, avoidRect) {
+    var margin = 6;
+    var offX = 20;
+    var offY = 18;
+    var pad = 6;
+    var maxX = Math.max(margin, W - loupeW - margin);
+    var maxY = Math.max(margin, H - loupeH - margin);
+    var clampRect = function (x, y) {
+      return {
+        x: Math.round(Math.max(margin, Math.min(maxX, x))),
+        y: Math.round(Math.max(margin, Math.min(maxY, y)))
+      };
+    };
+
+    var cands = [
+      clampRect(cx + offX, cy - offY - loupeH),
+      clampRect(cx + offX, cy + offY),
+      clampRect(cx - offX - loupeW, cy - offY - loupeH),
+      clampRect(cx - offX - loupeW, cy + offY)
+    ];
+    if (avoidRect) {
+      cands.push(
+        clampRect(cx + offX, avoidRect.y + avoidRect.h + pad),
+        clampRect(cx - offX - loupeW, avoidRect.y + avoidRect.h + pad),
+        clampRect(cx + offX, avoidRect.y - loupeH - pad),
+        clampRect(cx - offX - loupeW, avoidRect.y - loupeH - pad),
+        clampRect(avoidRect.x + avoidRect.w + pad, cy - loupeH * 0.5),
+        clampRect(avoidRect.x - loupeW - pad, cy - loupeH * 0.5),
+        clampRect(avoidRect.x + avoidRect.w + pad, avoidRect.y),
+        clampRect(avoidRect.x - loupeW - pad, avoidRect.y)
+      );
+    }
+
+    var best = cands[0];
+    var bestScore = Infinity;
+    for (var i = 0; i < cands.length; i++) {
+      var c = cands[i];
+      var score = i * 2 + 0.04 * Math.hypot(c.x + loupeW * 0.5 - cx, c.y + loupeH * 0.5 - cy);
+      if (avoidRect) {
+        var ax0 = avoidRect.x - 4;
+        var ay0 = avoidRect.y - 4;
+        var ax1 = avoidRect.x + avoidRect.w + 4;
+        var ay1 = avoidRect.y + avoidRect.h + 4;
+        var ox = Math.max(0, Math.min(c.x + loupeW, ax1) - Math.max(c.x, ax0));
+        var oy = Math.max(0, Math.min(c.y + loupeH, ay1) - Math.max(c.y, ay0));
+        if (ox > 0 && oy > 0) {
+          score += 10000 + ox * oy;
+        }
+      }
+      if (cx >= c.x - 8 && cx <= c.x + loupeW + 8 && cy >= c.y - 8 && cy <= c.y + loupeH + 8) {
+        score += 2000;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return { x: best.x, y: best.y, w: loupeW, h: loupeH };
+  }
+
+  /**
+   * Render a crisp 3x vector loupe magnifier near the cursor in Ruler mode, re-drawing raw Int16 samples
+   * and mirroring any active or completed Ruler selection on the hovered lane.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {Object} opts - `{ wt, W, H, cx, cy, tb, ch, yl, ws, tCur, vCur, totalSec, nEp, show75Guide, entries, dragRuler, rulerSelection, avoidRect, zoom, precisionActive, snapped, snappedKind, bypassSnap, bypassExtrema }`.
+   */
+  function drawRulerLoupe(ctx, opts) {
+    var wt = opts.wt;
+    var W = opts.W;
+    var H = opts.H;
+    var cx = opts.cx;
+    var cy = opts.cy;
+    var tb = opts.tb;
+    var ch = opts.ch;
+    var yl = opts.yl;
+    var ws = opts.ws;
+    var tCur = opts.tCur;
+    var vCur = opts.vCur;
+    if (!wt || !tb || !ch || W <= 0 || H <= 0) return;
+
+    var loupeW = Math.min(198, Math.max(132, W - 12));
+    var stripH = 22;
+    var loupeH = Math.min(114, Math.max(82, H - 12));
+    var vpH = Math.max(48, loupeH - stripH);
+    var radius = 7;
+    var zoom = opts.zoom || 3.0;
+
+    var lRect = computeLoupeRect(cx, cy, loupeW, loupeH, W, H, opts.avoidRect || null);
+    var lx = lRect.x;
+    var ly = lRect.y;
+
+    var pxPerSec = (tb.plot.w / Math.max(1e-6, ws)) * zoom;
+    var pxPerUnit = ((tb.chH * 0.5) / Math.max(1e-12, yl)) * zoom;
+    var lCx = lx + loupeW * 0.5;
+    var lCy = ly + vpH * 0.5;
+    var toLX = function (t) { return lCx + (t - tCur) * pxPerSec; };
+    var toLY = function (v) { return lCy - (v - vCur) * pxPerUnit; };
+    var halfSpanSec = (loupeW * 0.5) / Math.max(1e-6, pxPerSec);
+    var tStart = tCur - halfSpanSec;
+    var tEnd = tCur + halfSpanSec;
+
+    ctx.save();
+
+    // 1. Rounded drop shadow + near-opaque theme background
+    ctx.save();
+    ctx.shadowColor = wt.rulerBadgeShadow;
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+    fillRoundRect(ctx, lx, ly, loupeW, loupeH, radius);
+    ctx.fillStyle = wt.loupeBg;
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Clip everything inside outer rounded box
+    ctx.save();
+    fillRoundRect(ctx, lx, ly, loupeW, loupeH, radius);
+    ctx.clip();
+
+    // 3. Viewport sub-clip
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(lx, ly, loupeW, vpH);
+    ctx.clip();
+
+    // Faint vertical sub-grid + 30 s epoch boundaries
+    var gridStep = pxPerSec >= 70 ? 0.5 : (pxPerSec >= 26 ? 1.0 : 5.0);
+    var g0 = Math.ceil(tStart / gridStep) * gridStep;
+    ctx.strokeStyle = wt.loupeGrid;
+    ctx.lineWidth = 0.75;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    for (var gs = g0; gs <= tEnd + 1e-6; gs += gridStep) {
+      if (gs < 0) continue;
+      if (Math.abs(gs % 30.0) < 0.02 || Math.abs((gs % 30.0) - 30.0) < 0.02) continue;
+      var gx = snapHalf(toLX(gs));
+      if (gx < lx - 1 || gx > lx + loupeW + 1) continue;
+      ctx.moveTo(gx, ly);
+      ctx.lineTo(gx, ly + vpH);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    var epBnd0 = Math.ceil(Math.max(0, tStart) / 30.0) * 30.0;
+    ctx.strokeStyle = wt.epBound;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    for (var eb = epBnd0; eb <= tEnd + 1e-6; eb += 30.0) {
+      var ebx = snapHalf(toLX(eb));
+      if (ebx >= lx - 1 && ebx <= lx + loupeW + 1) {
+        ctx.moveTo(ebx, ly);
+        ctx.lineTo(ebx, ly + vpH);
+      }
+    }
+    ctx.stroke();
+
+    // Zero baseline
+    var yZero = toLY(0);
+    if (yZero >= ly - 1 && yZero <= ly + vpH + 1) {
+      var yZeroSnap = snapHalf(yZero);
+      ctx.strokeStyle = wt.loupeZero;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(lx, yZeroSnap);
+      ctx.lineTo(lx + loupeW, yZeroSnap);
+      ctx.stroke();
+    }
+
+    // 75 uV Guide lines (±37.5 uV) on EEG lanes when enabled
+    if (opts.show75Guide && ch.type === "eeg" && !isEogChannel(ch)) {
+      var yP37 = toLY(37.5);
+      var yM37 = toLY(-37.5);
+      var hasP37 = (yP37 >= ly - 1 && yP37 <= ly + vpH + 1);
+      var hasM37 = (yM37 >= ly - 1 && yM37 <= ly + vpH + 1);
+      if (hasP37 || hasM37) {
+        ctx.strokeStyle = wt.delta;
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        if (hasP37) {
+          var syP = snapHalf(yP37);
+          ctx.moveTo(lx, syP);
+          ctx.lineTo(lx + loupeW, syP);
+        }
+        if (hasM37) {
+          var syM = snapHalf(yM37);
+          ctx.moveTo(lx, syM);
+          ctx.lineTo(lx + loupeW, syM);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Mirror active or completed Ruler selection band, boundaries, and amplitude guides if on this lane
+    var dragRuler = opts.dragRuler || null;
+    var sel = opts.rulerSelection || dragRuler;
+    var ax = 0, ay = 0, bx = 0, by = 0;
+    if (sel) {
+      ax = toLX(sel.t0);
+      ay = toLY(sel.v0);
+      bx = toLX(sel.t1);
+      by = toLY(sel.v1);
+      var minSelX = Math.min(ax, bx);
+      var maxSelX = Math.max(ax, bx);
+      var bandX0 = Math.max(lx, minSelX);
+      var bandX1 = Math.min(lx + loupeW, maxSelX);
+      if (bandX1 > bandX0 + 0.5) {
+        ctx.fillStyle = wt.rulerFill;
+        ctx.fillRect(bandX0, ly, bandX1 - bandX0, vpH);
+      }
+      if (ax >= lx - 2 && ax <= lx + loupeW + 2) {
+        var sax = snapHalf(ax);
+        ctx.strokeStyle = wt.rulerLine;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(sax, ly);
+        ctx.lineTo(sax, ly + vpH);
+        ctx.stroke();
+      }
+      if (Math.abs(bx - ax) >= 1.5 && bx >= lx - 2 && bx <= lx + loupeW + 2) {
+        var sbx = snapHalf(bx);
+        ctx.strokeStyle = wt.rulerLine;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (dragRuler) {
+          ctx.moveTo(sbx, ly);
+          ctx.lineTo(sbx, Math.max(ly, lCy - 3.5));
+          ctx.moveTo(sbx, Math.min(ly + vpH, lCy + 3.5));
+          ctx.lineTo(sbx, ly + vpH);
+        } else {
+          ctx.moveTo(sbx, ly);
+          ctx.lineTo(sbx, ly + vpH);
+        }
+        ctx.stroke();
+      }
+      if (Math.abs(by - ay) >= 2.5) {
+        var hLeft, hRight;
+        if (maxSelX - minSelX >= 24) {
+          hLeft = Math.max(lx, minSelX);
+          hRight = Math.min(lx + loupeW, maxSelX);
+        } else {
+          var hCxL = (ax + bx) * 0.5;
+          hLeft = Math.max(lx, Math.min(lx + loupeW - 36, hCxL - 18));
+          hRight = Math.min(lx + loupeW, hLeft + 36);
+        }
+        if (hRight > hLeft + 1) {
+          ctx.save();
+          ctx.strokeStyle = wt.rulerVLine;
+          ctx.lineWidth = 1.0;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          if (ay >= ly - 2 && ay <= ly + vpH + 2) {
+            var say = snapHalf(ay);
+            ctx.moveTo(hLeft, say);
+            ctx.lineTo(hRight, say);
+          }
+          if (by >= ly - 2 && by <= ly + vpH + 2) {
+            var sby = snapHalf(by);
+            ctx.moveTo(hLeft, sby);
+            ctx.lineTo(hRight, sby);
+          }
+          if (Math.abs(sel.t1 - sel.t0) < 0.01 && ax >= lx - 2 && ax <= lx + loupeW + 2) {
+            var vConX = snapHalf(ax);
+            ctx.moveTo(vConX, Math.max(ly, Math.min(ay, by)));
+            ctx.lineTo(vConX, Math.min(ly + vpH, Math.max(ay, by)));
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+      }
+      if (dragRuler && Math.hypot(ax - bx, ay - by) >= 4) {
+        ctx.save();
+        ctx.strokeStyle = wt.rulerVLine;
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
+
+    // Re-draw vector-sharp waveform samples from cached epoch Int16 arrays
+    var entries = opts.entries || [];
+    var traceCol = wt.traces[ch.type] || ch.color || wt.traces.misc;
+    if (entries.length) {
+      var prevEp = -999;
+      var hasOpenSmooth = false;
+      for (var ei = 0; ei < entries.length; ei++) {
+        var entWrap = entries[ei];
+        var ep = entWrap.ep;
+        var ent = entWrap.data;
+        if (!ent || !ent.i16 || ent.i16.length < 2) continue;
+        var arr = ent.i16;
+        var epStart = ep * 30.0;
+        var loc0 = Math.max(0.0, tStart - epStart);
+        var loc1 = Math.min(30.0, tEnd - epStart);
+        if (loc1 < loc0) continue;
+        var scale = Number(ent.encodeMax || ch.encodeMax || yl) / 32767.0;
+
+        if (ent.isMinMax) {
+          if (hasOpenSmooth) {
+            ctx.stroke();
+            hasOpenSmooth = false;
+          }
+          var nPairs = Math.floor(arr.length / 2);
+          if (nPairs <= 0) continue;
+          var p0 = Math.max(0, Math.floor((loc0 / 30.0) * nPairs) - 1);
+          var p1 = Math.min(nPairs - 1, Math.ceil((loc1 / 30.0) * nPairs) + 1);
+          ctx.strokeStyle = traceCol;
+          ctx.lineWidth = 1.0;
+          ctx.lineJoin = "bevel";
+          ctx.lineCap = "butt";
+          ctx.beginPath();
+          for (var pIdx = p0; pIdx <= p1; pIdx++) {
+            var tp = epStart + ((pIdx + 0.5) / nPairs) * 30.0;
+            var pxM = toLX(tp);
+            var yLo = toLY(arr[pIdx * 2] * scale);
+            var yHi = toLY(arr[pIdx * 2 + 1] * scale);
+            if (pIdx === p0) ctx.moveTo(pxM, yLo);
+            else ctx.lineTo(pxM, yLo);
+            if (yHi !== yLo) ctx.lineTo(pxM, yHi);
+          }
+          ctx.stroke();
+          prevEp = -999;
+        } else {
+          var denom = Math.max(1, arr.length - 1);
+          var i0 = Math.max(0, Math.floor((loc0 / 30.0) * denom) - 1);
+          var i1 = Math.min(arr.length - 1, Math.ceil((loc1 / 30.0) * denom) + 1);
+          if (i1 < i0) continue;
+          var isCont = hasOpenSmooth && ep === prevEp + 1 && i0 === 0;
+          if (!isCont) {
+            if (hasOpenSmooth) ctx.stroke();
+            ctx.strokeStyle = traceCol;
+            ctx.lineWidth = 1.25;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            hasOpenSmooth = true;
+          }
+          var kStart = isCont ? 1 : i0;
+          if (isCont && i1 < 1) {
+            prevEp = ep;
+            continue;
+          }
+          for (var k = kStart; k <= i1; k++) {
+            var tk = epStart + (k / denom) * 30.0;
+            var sx = toLX(tk);
+            var sy = toLY(arr[k] * scale);
+            if (!isCont && k === i0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          }
+          prevEp = ep;
+        }
+      }
+      if (hasOpenSmooth) ctx.stroke();
+    }
+
+    // Anchor dots/snap rings for mirrored Point A (and Point B when hovering a completed measurement)
+    if (sel) {
+      var drawMirroredAnchor = function (px, py, isAncSnapped, ancSnapKind) {
+        if (px < lx - 8 || px > lx + loupeW + 8 || py < ly - 8 || py > ly + vpH + 8) return;
+        if (isAncSnapped || ancSnapKind === "peak" || ancSnapKind === "trough" || ancSnapKind === "trace") {
+          ctx.save();
+          ctx.globalAlpha = (ancSnapKind === "peak" || ancSnapKind === "trough") ? 0.92 : 0.74;
+          ctx.strokeStyle = wt.loupeAnchor;
+          ctx.lineWidth = 1.15;
+          ctx.beginPath();
+          ctx.arc(px, py, 5.0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = wt.loupeAnchor;
+          ctx.strokeStyle = wt.loupeBg;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = wt.loupeAnchor;
+          ctx.strokeStyle = wt.loupeBg;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      };
+      drawMirroredAnchor(ax, ay, Boolean(sel.snapped0), sel.snapKind0);
+      if (!dragRuler && (Math.abs(bx - ax) >= 1.5 || Math.abs(by - ay) >= 1.5)) {
+        drawMirroredAnchor(bx, by, Boolean(sel.snapped1), sel.snapKind1);
+      }
+    }
+
+    var isSnapped = Boolean(opts.snapped || opts.snappedKind === "peak" || opts.snappedKind === "trough" || opts.snappedKind === "trace");
+    var isBypassed = Boolean(opts.bypassSnap || opts.bypassExtrema);
+    var scx = snapHalf(lCx);
+    var scy = snapHalf(lCy);
+    var gap = 3.5;
+    ctx.lineWidth = 0.9;
+    ctx.strokeStyle = wt.loupeCrosshair;
+    ctx.beginPath();
+    ctx.moveTo(lx, scy);
+    ctx.lineTo(scx - gap, scy);
+    ctx.moveTo(scx + gap, scy);
+    ctx.lineTo(lx + loupeW, scy);
+    ctx.moveTo(scx, ly);
+    ctx.lineTo(scx, scy - gap);
+    ctx.moveTo(scx, scy + gap);
+    ctx.lineTo(scx, ly + vpH);
+    ctx.stroke();
+
+    if (isSnapped) {
+      var snapCol = dragRuler ? wt.rulerLine : wt.loupeAnchor;
+      ctx.save();
+      ctx.globalAlpha = 0.88;
+      ctx.strokeStyle = snapCol;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.arc(lCx, lCy, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = snapCol;
+      ctx.strokeStyle = wt.loupeBg;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(lCx, lCy, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = wt.loupeCrosshair;
+      ctx.beginPath();
+      ctx.arc(lCx, lCy, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle precision badge / hint in top-left of viewport
+    if (opts.precisionActive) {
+      ctx.font = "700 8px sans-serif";
+      var pTxt = "Precision";
+      var pW = Math.ceil(ctx.measureText(pTxt).width) + 10;
+      var pH = 13;
+      var pX = lx + 5;
+      var pY = ly + 4;
+      fillRoundRect(ctx, pX, pY, pW, pH, 3);
+      ctx.fillStyle = wt.loupeStripBg;
+      ctx.fill();
+      ctx.strokeStyle = wt.rulerBadgeBorder;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = (wt._mode === "light") ? wt.rulerBadgeFg : wt.rulerBadgeSub;
+      ctx.fillText(pTxt, pX + 5, pY + pH * 0.5 + 0.5);
+    } else {
+      ctx.font = "600 8px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = wt.axis;
+      ctx.fillText("Shift: precision", lx + 5, ly + 4);
+    }
+
+    // Subtle zoom badge (with Alt free-aim indicator when active)
+    ctx.font = "700 8.5px sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = wt.axis;
+    ctx.fillText((isBypassed ? "Free \u00b7 " : "") + zoom + "\u00d7", lx + loupeW - 5, ly + 4);
+
+    ctx.restore(); // end viewport sub-clip
+
+    // 4. Bottom compact readout strip
+    var stripY = ly + vpH;
+    ctx.fillStyle = wt.loupeStripBg;
+    ctx.fillRect(lx, stripY, loupeW, stripH);
+    ctx.strokeStyle = wt.loupeSep;
+    ctx.lineWidth = 1.0;
+    var sepY = snapHalf(stripY);
+    ctx.beginPath();
+    ctx.moveTo(lx, sepY);
+    ctx.lineTo(lx + loupeW, sepY);
+    ctx.stroke();
+
+    var isMicroVolt = (ch.type === "eeg" || ch.type === "eog" || ch.type === "emg" || ch.type === "ecg");
+    var leftTxt, rightTxt;
+    if (dragRuler) {
+      leftTxt = "\u0394t " + Math.abs(dragRuler.t1 - dragRuler.t0).toFixed(2) + " s";
+      rightTxt = "\u0394V " + fmtRulerAmp(Math.abs(dragRuler.v1 - dragRuler.v0), isMicroVolt);
+    } else {
+      var nEpMax = Math.max(0, (opts.nEp || 1) - 1);
+      var epForT = Math.max(0, Math.min(nEpMax, Math.floor(Math.max(0, tCur) / 30.0)));
+      var secInEp = Math.max(0, Math.min(30.0, tCur - epForT * 30.0));
+      leftTxt = fmtSignedRulerAmp(vCur, isMicroVolt);
+      rightTxt = secInEp.toFixed(2) + " s";
+    }
+    var sepTxt = " \u00b7 ";
+    ctx.font = "700 9.5px sans-serif";
+    var lw = ctx.measureText(leftTxt).width;
+    var sw = ctx.measureText(sepTxt).width;
+    var rw = ctx.measureText(rightTxt).width;
+    var totW = lw + sw + rw;
+    var tx = lx + (loupeW - totW) * 0.5;
+    var ty = stripY + stripH * 0.5 + 0.5;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = wt.rulerBadgeFg;
+    ctx.fillText(leftTxt, tx, ty);
+    ctx.fillStyle = wt.rulerBadgeSub;
+    ctx.fillText(sepTxt, tx + lw, ty);
+    ctx.fillStyle = wt.rulerBadgeFg;
+    ctx.fillText(rightTxt, tx + lw + sw, ty);
+
+    ctx.restore(); // end outer rounded clip
+
+    // 5. Crisp 1.0 px outer border
+    fillRoundRect(ctx, lx + 0.5, ly + 0.5, loupeW - 1, loupeH - 1, radius);
+    ctx.strokeStyle = wt.loupeBorder;
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   global.OneraWaveformsRender = {
     createLRU: createLRU,
     normTheme: normTheme,
@@ -514,13 +1404,21 @@
     fmtClk: fmtClk,
     fmtAxisSec: fmtAxisSec,
     fmtScaleTick: fmtScaleTick,
+    EOG_MIN_AMP_UV: EOG_MIN_AMP_UV,
+    isEogChannel: isEogChannel,
+    resolveEffectiveYlim: resolveEffectiveYlim,
     fmtRulerAmp: fmtRulerAmp,
+    fmtSignedRulerAmp: fmtSignedRulerAmp,
     fillRoundRect: fillRoundRect,
     computeTrackLayout: computeTrackLayout,
     computeTargetCanvasHeight: computeTargetCanvasHeight,
     collectEpochBoundaries: collectEpochBoundaries,
     drawTrackBackdrop: drawTrackBackdrop,
     decodeBinaryFrame: decodeBinaryFrame,
-    bakeChannelIntoTile: bakeChannelIntoTile
+    bakeChannelIntoTile: bakeChannelIntoTile,
+    sampleWaveformAtTime: sampleWaveformAtTime,
+    resolveWaveformSnap: resolveWaveformSnap,
+    computeLoupeRect: computeLoupeRect,
+    drawRulerLoupe: drawRulerLoupe
   };
 })(window);

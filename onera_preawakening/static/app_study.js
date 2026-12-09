@@ -37,6 +37,7 @@
     if ($("scan_dirs_btn")) $("scan_dirs_btn").disabled = inDrilldown;
     PA.syncParticipantNavButtons();
     syncDrilldownActionButtons();
+    if (PA.syncArtifactResetButton) PA.syncArtifactResetButton();
   }
 
   /** Snapshot Zone A reference, channel exclusion/interpolation, and filter inputs for API submission. */
@@ -276,6 +277,7 @@
             $("epoch_len_val").textContent = initSt.epoch_len + " s";
             PA.syncSliderTrack($("epoch_len_slider"));
           }
+          if (PA.syncArtifactResetButton) PA.syncArtifactResetButton();
         }).catch(function () {});
       }
     }
@@ -1563,7 +1565,7 @@
     } else {
       var stClass = r.status === "ok" ? "is-ok" : (r.status === "error" ? "is-error" : (r.status === "flagged" ? "is-flagged" : "is-pending"));
       var stLabel = r.status === "ok"
-        ? "Clean OK"
+        ? "Clean"
         : (r.status === "error"
           ? ("Error: " + (r.error_msg || "Failed"))
           : (r.status === "flagged"
@@ -1590,7 +1592,7 @@
     var sc = res.summary_counts || {};
     $("study_matrix_summary_pills").innerHTML =
       "<span class='meta-pill'><strong>Total:</strong> " + (sc.total || 0) + "</span>" +
-      "<span class='meta-pill is-sage'><strong>Clean OK:</strong> " + (sc.ok || 0) + "</span>" +
+      "<span class='meta-pill is-sage'><strong>Clean:</strong> " + (sc.ok || 0) + "</span>" +
       "<span class='meta-pill " + ((sc.flagged || 0) > 0 ? "is-coral" : "") + "'><strong>Flagged QC:</strong> " + (sc.flagged || 0) + "</span>" +
       "<span class='meta-pill " + ((sc.error || 0) > 0 ? "is-coral" : "") + "'><strong>Errors:</strong> " + (sc.error || 0) + "</span>" +
       "<span class='meta-pill is-sky'><strong>Overrides:</strong> " + (sc.with_overrides || 0) + "</span>";
@@ -2068,6 +2070,7 @@
 
       state.drilldownRecKey = res.recording_key;
       state.drilldownRecLabel = res.recording_label || res.recording_key;
+      state.drilldownGlobalArtifacts = res.global_artifact_config || null;
       state.activeSegmentIdx = res.target_segment_idx || 0;
       switchAppMode("single", true);
       PA.setPipelineCollapsed(false);
@@ -2124,6 +2127,7 @@
       state.drilldownRecLabel = "";
       state.drilldownOpenArtifacts = false;
       state.drilldownBaseline = null;
+      state.drilldownGlobalArtifacts = null;
       state.drilldownPrepReady = false;
       state.drilldownWasReset = false;
       state.needsSingleRefreshFromGlobal = true;
@@ -2184,6 +2188,7 @@
     state.drilldownRecLabel = "";
     state.drilldownOpenArtifacts = false;
     state.drilldownBaseline = null;
+    state.drilldownGlobalArtifacts = null;
     state.drilldownPrepReady = false;
     state.drilldownWasReset = false;
     state.needsSingleRefreshFromGlobal = true;
@@ -2260,6 +2265,7 @@
       body: JSON.stringify({ recording_key: state.drilldownRecKey })
     }).then(function (res) {
       state.drilldownOpenArtifacts = true;
+      state.drilldownGlobalArtifacts = res.global_artifact_config || state.drilldownGlobalArtifacts || null;
       state.activeSegmentIdx = res.target_segment_idx || 0;
       PA.setPipelineCollapsed(false);
       if (res.overview) PA.renderOverview(res.overview);

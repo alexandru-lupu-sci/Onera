@@ -209,6 +209,27 @@
       return withSec ? (pad2(h) + ":" + pad2(m) + ":" + pad2(sc)) : (pad2(h) + ":" + pad2(m));
     }
 
+    /** Convert a CSS hex or rgb(a) color string into an rgba() string with `alpha` in [0, 1]. */
+    function colorWithAlpha(cssColor, alpha) {
+      var s = String(cssColor || "").trim();
+      var m = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+      if (m) {
+        var hex = m[1];
+        if (hex.length === 3) {
+          hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+        }
+        var r = parseInt(hex.slice(0, 2), 16);
+        var g = parseInt(hex.slice(2, 4), 16);
+        var b = parseInt(hex.slice(4, 6), 16);
+        return "rgba(" + r + ", " + g + ", " + b + ", " + alpha + ")";
+      }
+      var rgbM = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+      if (rgbM) {
+        return "rgba(" + rgbM[1] + ", " + rgbM[2] + ", " + rgbM[3] + ", " + alpha + ")";
+      }
+      return "rgba(0, 0, 0, " + alpha + ")";
+    }
+
     /** Return the cached color palette object for the active `themeMode`. */
     function getHypTheme() {
       var mode = themeMode;
@@ -259,6 +280,9 @@
           dots: { art: "#dc3c48", sel: "#1e293b", edit: "#2b78c5", flag: "#dc3c48", imp: "#2b78c5", wake: "#64748b", uns: "#9aa0aa", norm: "#36516d" }
         };
       }
+      cachedTheme.edgeFade0 = colorWithAlpha(cachedTheme.bg, 0.92);
+      cachedTheme.edgeFadeMid = colorWithAlpha(cachedTheme.bg, 0.42);
+      cachedTheme.edgeFade1 = colorWithAlpha(cachedTheme.bg, 0);
       return cachedTheme;
     }
 
@@ -735,6 +759,34 @@
           ctx.strokeStyle = th.artStroke;
           ctx.lineWidth = 0.9;
           ctx.stroke();
+        }
+      }
+
+      // Zoomed continuation edge fades along inner left/right plot edges when unseen epochs extend off-screen
+      var fbFade = getFullBounds();
+      var isZoomed = xSpan < fbFade.fullSpan - 1e-3;
+      var hasLeftMore = isZoomed && st.x0 > 1.0 + 1e-3;
+      var hasRightMore = isZoomed && st.x1 < (payload.nEp + 1.0) - 1e-3;
+      if (hasLeftMore || hasRightMore) {
+        var fadeW = Math.min(34, plotW * 0.14);
+        if (fadeW > 1) {
+          if (hasLeftMore) {
+            var lgL = ctx.createLinearGradient(padL, 0, padL + fadeW, 0);
+            lgL.addColorStop(0, th.edgeFade0);
+            lgL.addColorStop(0.45, th.edgeFadeMid);
+            lgL.addColorStop(1, th.edgeFade1);
+            ctx.fillStyle = lgL;
+            ctx.fillRect(padL, padT, fadeW, plotH);
+          }
+          if (hasRightMore) {
+            var rxEdge = padL + plotW;
+            var lgR = ctx.createLinearGradient(rxEdge, 0, rxEdge - fadeW, 0);
+            lgR.addColorStop(0, th.edgeFade0);
+            lgR.addColorStop(0.45, th.edgeFadeMid);
+            lgR.addColorStop(1, th.edgeFade1);
+            ctx.fillStyle = lgR;
+            ctx.fillRect(rxEdge - fadeW, padT, fadeW, plotH);
+          }
         }
       }
 

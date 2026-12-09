@@ -1496,6 +1496,9 @@ def prepare_display_waveforms(
         elif ctype not in ("eeg", "eog"):
             p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 0.0
             ylims.append(max(1e-9, p99 * 1.3) if p99 > 0.0 else 1.0)
+        elif ctype == "eog":
+            p92 = float(np.percentile(fin_abs, 92)) if fin_abs.size > 0 else 100.0
+            ylims.append(max(100.0, min(150.0, p92 * 1.25)))
         else:
             p92 = float(np.percentile(fin_abs, 92)) if fin_abs.size > 0 else 50.0
             ylims.append(max(50.0, min(85.0, p92 * 1.25)))

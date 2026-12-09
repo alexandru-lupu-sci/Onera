@@ -1206,6 +1206,14 @@ class PreAwakeningManager:
             state["has_batch"] = bool(self.batch_sheets) or (not self.master_export_df.empty)
             state["batch_groups"] = list(self.batch_groups)
             state["drilldown_recording_key"] = self.drilldown_recording_key
+            if self.drilldown_recording_key and self.study_global_snapshot is not None:
+                g_art_snap = normalize_artifact_config(self.study_global_snapshot.get("artifact_config"))
+                state["drilldown_global_artifact_config"] = {
+                    **g_art_snap,
+                    "epoch_len": float(self.study_global_snapshot.get("epoch_len", 4.0)),
+                }
+            else:
+                state["drilldown_global_artifact_config"] = None
             state["has_study_results"] = bool(self.study_results)
             state["study_qc_config"] = dict(self.study_qc_config)
             state["auto_scan_saved"] = bool(self._auto_scan_saved and not self.scanned)
@@ -3811,6 +3819,10 @@ class PreAwakeningManager:
                 "has_overrides": bool(audit),
                 "overrides_applied": audit,
                 "drilldown_baseline": copy.deepcopy(self.drilldown_entry_settings),
+                "global_artifact_config": {
+                    **normalize_artifact_config(g_cfg.get("artifact_config")),
+                    "epoch_len": float(g_cfg.get("epoch_len", 4.0)),
+                },
             })
 
     def commit_study_drilldown(

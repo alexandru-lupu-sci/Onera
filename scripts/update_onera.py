@@ -60,6 +60,7 @@ BACKUP_APP_DIRS = frozenset(
         "macos",
         "onera_common",
         "onera_hub",
+        "onera_markereditor",
         "onera_preawakening",
         "onera_scorer",
         "scripts",
@@ -120,6 +121,7 @@ RUNNING_APP_MARKERS = (
     "Onera_Hub.py",
     "Onera_SleepScorer.py",
     "Onera_PreAwakening.py",
+    "Onera_MarkerEditor.py",
 )
 EXECUTABLE_SUFFIXES = (".command", ".sh")
 
@@ -210,7 +212,7 @@ def _detect_running_onera_windows(exclude_pids: set[int]) -> list[str]:
     ps_cmd = (
         "Get-CimInstance Win32_Process | "
         "Where-Object { $_.CommandLine -and ($_.CommandLine -match "
-        "'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py') } | "
+        "'Onera_Hub\\.py|Onera_SleepScorer\\.py|Onera_PreAwakening\\.py|Onera_MarkerEditor\\.py') } | "
         "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
     )
     try:
@@ -696,7 +698,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
     except PermissionError as exc:
         raise UpdaterError(
             f"Could not overwrite a locked file ({exc.filename or exc}).\n"
-            "Please close Onera (including any open SleepScorer or PreAwakening windows) "
+            "Please close Onera (including any open SleepScorer, PreAwakening, or MarkerEditor windows) "
             "and try updating again."
         ) from exc
     except OSError as exc:
@@ -704,7 +706,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
         if getattr(exc, "winerror", None) in (5, 32, 33):
             raise UpdaterError(
                 f"A file is currently in use ({exc.filename or exc}).\n"
-                "Please close Onera (including any open SleepScorer or PreAwakening windows) "
+                "Please close Onera (including any open SleepScorer, PreAwakening, or MarkerEditor windows) "
                 "and try updating again."
             ) from exc
         raise UpdaterError(f"Failed while updating files: {exc}") from exc

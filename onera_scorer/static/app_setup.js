@@ -407,6 +407,13 @@
     return changed;
   }
 
+  /** Select the Resume mode radio (`true` = Automated YASA overlay, `false` = Manual direct edit). */
+  function setResumeModeRadio(useYasa) {
+    var yasa = Boolean(useYasa);
+    if ($("resume_mode_yasa")) $("resume_mode_yasa").checked = yasa;
+    if ($("resume_mode_manual")) $("resume_mode_manual").checked = !yasa;
+  }
+
   /**
    * Sync Resume mode radios, metadata summary, and Restore YASA Channels button for the chosen saved scoring.
    * @param {boolean} applyChannels Whether to overwrite current channel selectors with the sidecar's YASA config.
@@ -429,12 +436,12 @@
     if (!item) {
       if (metaEl) metaEl.textContent = state.savedScorings.length ? "Using external file below." : "";
       if (restoreBtn) restoreBtn.classList.add("hidden");
+      setResumeModeRadio(true);
       return;
     }
 
-    var isAutoMode = item.scoring_mode === "auto";
-    if ($("resume_mode_yasa")) $("resume_mode_yasa").checked = isAutoMode;
-    if ($("resume_mode_manual")) $("resume_mode_manual").checked = !isAutoMode;
+    var isAutoMode = item.scoring_mode !== "manual";
+    setResumeModeRadio(isAutoMode);
 
     var parts = [];
     if (item.location) parts.push(item.location);
@@ -484,7 +491,7 @@
       state.selectedSavedId = "";
       if ($("resume_saved_meta")) $("resume_saved_meta").textContent = "";
       if ($("resume_restore_cfg_btn")) $("resume_restore_cfg_btn").classList.add("hidden");
-      if ($("resume_mode_manual")) $("resume_mode_manual").checked = true;
+      setResumeModeRadio(true);
       return;
     }
 
@@ -536,16 +543,15 @@
         try {
           var parsed = JSON.parse(String(reader.result || "{}"));
           if (parsed && typeof parsed === "object") {
-            var isAuto = parsed.scoring_mode === "auto";
-            if ($("resume_mode_yasa")) $("resume_mode_yasa").checked = isAuto;
-            if ($("resume_mode_manual")) $("resume_mode_manual").checked = !isAuto;
+            var isAuto = parsed.scoring_mode !== "manual";
+            setResumeModeRadio(isAuto);
             if (parsed.yasa_config) applyYasaConfigFromSidecar(parsed.yasa_config);
           }
         } catch (e) {}
       };
       reader.readAsText(file);
     } else {
-      if ($("resume_mode_manual")) $("resume_mode_manual").checked = true;
+      setResumeModeRadio(true);
     }
   }
 

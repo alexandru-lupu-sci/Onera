@@ -12,12 +12,21 @@
   var snapHalf = R.snapHalf;
   var fmtClk = R.fmtClk;
   var fmtScaleTick = R.fmtScaleTick;
+  var isEogChannel = R.isEogChannel;
+  var resolveEffectiveYlim = R.resolveEffectiveYlim;
   var fmtRulerAmp = R.fmtRulerAmp;
   var fillRoundRect = R.fillRoundRect;
   var computeTrackLayout = R.computeTrackLayout;
+  var resolveWaveformSnap = R.resolveWaveformSnap;
 
   var EPOCH_LRU_MAX = 1800;
-  var TILE_LRU_MAX = 64;
+  var TILE_LRU_MAX = 96;
+  var RULER_PRECISION_SCALE = 0.4;
+  var RULER_SEARCH_PX = 5.0;
+  var RULER_SNAP_IN_PX = 3.5;
+  var RULER_SNAP_OUT_PX = 5.0;
+  var RULER_PEAK_PREF_PX = 2.0;
+  var RULER_RESYNC_MS = 140;
 
 
   /**
@@ -101,9 +110,10 @@
       panPlotW: 600,
       panLastEp: 0,
       removeIdx: -1,
-      show75Guide: false,
+      show75Guide: true,
       rulerMode: false,
-      ruler: null
+      ruler: null,
+      rulerHover: null
     };
 
     var snapAnimId = null, drawRafId = null, wheelSnapTimer = null, trackBoxes = [];
@@ -113,7 +123,13 @@
     var jumpAnim = null, jumpSnapCv = null, jumpWaitReveal = null;
     var activeBakeQueue = null;
     var ampPreviewActive = false, ampRebakeTimer = null;
+    var prebakeDirty = false;
+    var tileWarmCv = null, tileWarmCtx = null;
+    var winRefineState = null;
     var cachedWrapW = 0, cachedWrapH = 0, cachedIsFS = false, cachedDpr = 1, lastStyleHeight = "";
+    var rulerShiftDown = false, rulerAltDown = false, rulerShiftAnchor = null, rulerResync = null;
+    var hoverWasSnapped = false, dragWasSnapped = false;
+    var lastPointerClient = null;
 
     /** Measure wrapper CSS dimensions, fullscreen state, and clamped DPR (max 4x). */
     function refreshCanvasMetrics() {
@@ -136,12 +152,54 @@
       }
     }
 
+    /** Abort any active post-zoom incremental tile refinement rAF loop. */
+    function cancelWinRefine() {
+      if (!winRefineState) return;
+      if (winRefineState.rafId !== null) {
+        cancelAnimationFrame(winRefineState.rafId);
+      }
+      if (winRefineState.queue) {
+        winRefineState.queue.abort();
+      }
+      winRefineState = null;
+    }
+
+    /** Flush a newly baked tile's deferred GPU PaintOpBuffer during idle time via a 256x256 scratch canvas. */
+    function warmTileCanvas(tCanvas) {
+      if (!tCanvas || tCanvas.width < 1 || tCanvas.height < 1) return;
+      if (!tileWarmCv) {
+        tileWarmCv = document.createElement("canvas");
+        tileWarmCv.width = 256;
+        tileWarmCv.height = 256;
+        tileWarmCtx = tileWarmCv.getContext("2d");
+      }
+      if (!tileWarmCtx) return;
+      tileWarmCtx.drawImage(tCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+    }
+
+    /** Find a cached tile matching `st.ampScale` at `preferWin` or another window scale, excluding `excludeWin`. */
+    function findBestCachedTile(epIdx, colIdx, preferWin, excludeWin) {
+      var prefix = epIdx + "|" + colIdx + "|" + st.ampScale + "|";
+      if (preferWin && preferWin !== excludeWin) {
+        var prefTile = tileCache.get(prefix + preferWin);
+        if (prefTile) return prefTile;
+      }
+      var wins = [30, 60, 90];
+      for (var i = 0; i < wins.length; i++) {
+        var w = wins[i];
+        if (w === preferWin || w === excludeWin) continue;
+        var altTile = tileCache.get(prefix + w);
+        if (altTile) return altTile;
+      }
+      return null;
+    }
 
     /** Apply a new EEG/EOG half-scale (`nv` uV, `0` = Auto), stretch-preview immediately, and rebake crisply after 75 ms. */
     function triggerAmpScaleChange(nv) {
       st.ampScale = nv;
       saveSessionView();
       cancelPrebake();
+      cancelWinRefine();
       syncHeaderUI();
       ampPreviewActive = true;
       scheduleDraw();
@@ -155,6 +213,7 @@
 
     /** Abort incremental idle tile baking and cancel any pending idle/timeout prebake callback. */
     function cancelPrebake() {
+      prebakeDirty = false;
       if (idleBakeQueue) {
         idleBakeQueue.abort();
         idleBakeQueue = null;
@@ -171,12 +230,13 @@
     }
 
     /** Return the 0-based epoch indices intersecting the aligned window centered on `epIdx`. */
-    function windowSpanEpochs(epIdx) {
+    function windowSpanEpochs(epIdx, winSecOpt) {
       if (!sessionMeta) return [];
       var nEp = sessionMeta.nEp || 1;
       var ep = Math.max(0, Math.min(nEp - 1, epIdx));
-      var vs = alignedViewSec(ep, st.winSec);
-      var ve = vs + st.winSec;
+      var ws = (winSecOpt !== undefined && winSecOpt > 0) ? winSecOpt : st.winSec;
+      var vs = alignedViewSec(ep, ws);
+      var ve = vs + ws;
       var k0 = Math.max(0, Math.floor(vs / 30.0));
       // Nudge ve inward by 1e-4 s so exact 30 s right edges do not include the adjacent unshown epoch.
       var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
@@ -223,15 +283,15 @@
       return false;
     }
 
-    /** Schedule idle-time pre-baking of neighboring and target epoch tiles ahead of navigation. */
+    /** Schedule idle-time pre-baking of neighboring, alternate-window, and target epoch tiles ahead of navigation. */
     function schedulePrebakeNeighbors() {
-      if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || prebakeHandle !== null) {
+      if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || winRefineState || prebakeHandle !== null) {
         return;
       }
       var runSlice = function (deadline) {
         prebakeHandle = null;
         prebakeIsIdle = false;
-        if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId) return;
+        if (!sessionMeta || !lastLayout || !st.chs.length || st.dragMode || snapAnimId || winRefineState) return;
         if (deadline && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 1.5) {
           schedulePrebakeNeighbors();
           return;
@@ -241,18 +301,26 @@
         var baseEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
 
         if (!idleBakeQueue) {
+          prebakeDirty = false;
           var specs = [];
-          var seenSpecEp = new Set();
-          var pushWinForEp = function (targetEp) {
-            var spanEps = windowSpanEpochs(targetEp);
+          var seenSpec = new Set();
+          var pushWinForEp = function (targetEp, winSecOpt, sortByCenter) {
+            var wKey = (winSecOpt !== undefined && winSecOpt > 0) ? winSecOpt : st.winSec;
+            var spanEps = windowSpanEpochs(targetEp, wKey);
+            if (sortByCenter && spanEps.length > 1) {
+              spanEps = spanEps.slice().sort(function (a, b) {
+                return Math.abs(a - targetEp) - Math.abs(b - targetEp);
+              });
+            }
             for (var si = 0; si < spanEps.length; si++) {
               var ep = spanEps[si];
-              if (seenSpecEp.has(ep)) continue;
-              seenSpecEp.add(ep);
+              var sk = ep + "|" + wKey;
+              if (seenSpec.has(sk)) continue;
+              seenSpec.add(sk);
               if (!isEpochCachedAllCh(ep, st.chs)) continue;
               for (var colB = 0; colB < lastLayout.cols; colB++) {
-                var tileKey = ep + "|" + colB + "|" + st.ampScale + "|" + st.winSec;
-                if (!tileCache.has(tileKey)) specs.push({ ep: ep, col: colB });
+                var tileKey = ep + "|" + colB + "|" + st.ampScale + "|" + wKey;
+                if (!tileCache.has(tileKey)) specs.push({ ep: ep, col: colB, winKey: wKey });
               }
             }
           };
@@ -260,11 +328,16 @@
           // Priority 1: immediate +/-1 neighbors (pan-direction first)
           pushWinForEp(baseEp + (lastPanDir < 0 ? -1 : 1));
           pushWinForEp(baseEp + (lastPanDir < 0 ? 1 : -1));
-          // Priority 2: top 4 upcoming jump targets (flagged/unresolved epochs)
+          // Priority 2: alternate window scales (30s/60s/90s) for the active epoch
+          var altWins = st.winSec === 30 ? [60, 90] : (st.winSec === 60 ? [90, 30] : [60, 30]);
+          for (var aw = 0; aw < altWins.length; aw++) {
+            pushWinForEp(baseEp, altWins[aw], true);
+          }
+          // Priority 3: top 4 upcoming jump targets (flagged/unresolved epochs)
           for (var ti = 0; ti < Math.min(4, prefetchTargets.length); ti++) {
             pushWinForEp(prefetchTargets[ti]);
           }
-          // Priority 3: further adjacent neighbors
+          // Priority 4: further adjacent neighbors
           var reach = st.winSec >= 90 ? 4 : (st.winSec >= 60 ? 3 : 2);
           for (var d = 2; d <= reach; d++) {
             pushWinForEp(baseEp + (lastPanDir < 0 ? -d : d));
@@ -272,7 +345,7 @@
           }
 
           if (specs.length > 0) {
-            idleBakeQueue = createIncrementalTileQueue(specs, lastLayout, st.winSec);
+            idleBakeQueue = createIncrementalTileQueue(specs, lastLayout, st.winSec, { warmOnCommit: true, stopAfterTile: true });
           }
         }
 
@@ -286,6 +359,10 @@
             return;
           }
           idleBakeQueue = null;
+          if (prebakeDirty) {
+            prebakeDirty = false;
+            schedulePrebakeNeighbors();
+          }
         }
       };
       if (typeof window.requestIdleCallback === "function") {
@@ -310,6 +387,7 @@
         activeBakeQueue = null;
       }
       cancelPrebake();
+      cancelWinRefine();
       if (wheelSnapTimer !== null) {
         clearTimeout(wheelSnapTimer);
         wheelSnapTimer = null;
@@ -398,8 +476,8 @@
       for (var i = 0; i < st.chs.length; i++) {
         var c = st.chs[i];
         if (!c) continue;
-        if (c.type === "eeg") eegVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
-        else if (c.type === "eog") eogVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
+        if (isEogChannel(c)) eogVals.push(resolveEffectiveYlim(c, 0, getChannelAutoYlim(c, activeEp, k0, k1)));
+        else if (c.type === "eeg") eegVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
       }
       var vals = eegVals.length ? eegVals : eogVals;
       if (!vals.length) return null;
@@ -414,46 +492,37 @@
       return "Auto (\u00b1" + Math.max(1, Math.round(yl)) + " \u00b5V)";
     }
 
-    /** Read sorted positive fixed amplitude presets (`uV`) from `#onera_amp_scale` or defaults. */
-    function getFixedAmpPresets() {
+    /** Read non-negative amplitude options (`0` = Auto, plus fixed `uV`) from `#onera_amp_scale` in dropdown order. */
+    function getAmpScaleOptions() {
       var vals = [];
       if (ampSel && ampSel.options && ampSel.options.length) {
         for (var i = 0; i < ampSel.options.length; i++) {
           var n = parseInt(ampSel.options[i].value, 10);
-          if (!isNaN(n) && n > 0 && vals.indexOf(n) < 0) vals.push(n);
+          if (!isNaN(n) && n >= 0 && vals.indexOf(n) < 0) vals.push(n);
         }
       }
-      if (!vals.length) return [35, 50, 75, 100, 150, 200];
-      vals.sort(function (a, b) { return a - b; });
+      if (!vals.length) return [0, 35, 50, 75, 100, 150, 200];
       return vals;
     }
 
-    /** Pick the next/previous fixed amplitude preset (`uV`) when stepping from `curScale` (or Auto `autoRefYlim`). */
-    function resolveAmpStepTarget(curScale, delta, presets, autoRefYlim) {
+    /** Pick the next/previous amplitude scale option in dropdown order (including `0` = Auto). */
+    function resolveAmpStepTarget(curScale, delta, options) {
       var dir = delta < 0 ? -1 : 1;
-      // 10% deadband when leaving Auto mode so a nearly matching preset is skipped rather than a no-op step.
-      var tol = 0.10;
-      if (curScale > 0) {
-        var curIdx = presets.indexOf(curScale);
-        if (curIdx >= 0) {
-          return presets[Math.max(0, Math.min(presets.length - 1, curIdx + dir))];
-        }
+      var cur = (isFinite(curScale) && curScale > 0) ? Number(curScale) : 0;
+      var curIdx = options.indexOf(cur);
+      if (curIdx >= 0) {
+        return options[Math.max(0, Math.min(options.length - 1, curIdx + dir))];
       }
-      var anchor = (curScale > 0)
-        ? curScale
-        : ((autoRefYlim !== null && isFinite(autoRefYlim) && autoRefYlim > 0) ? autoRefYlim : 100);
       if (dir > 0) {
-        var thresholdUp = anchor * (1 + tol);
-        for (var i = 0; i < presets.length; i++) {
-          if (presets[i] > thresholdUp) return presets[i];
+        for (var i = 0; i < options.length; i++) {
+          if (options[i] > cur) return options[i];
         }
-        return presets[presets.length - 1];
+        return options[options.length - 1];
       }
-      var thresholdDown = anchor * (1 - tol);
-      for (var j = presets.length - 1; j >= 0; j--) {
-        if (presets[j] < thresholdDown) return presets[j];
+      for (var j = options.length - 1; j >= 0; j--) {
+        if (options[j] < cur) return options[j];
       }
-      return presets[0];
+      return options[0];
     }
 
     /** Sync title text and toolbar button/select states cleanly, writing DOM properties only when changed. */
@@ -590,8 +659,9 @@
               return;
             }
           }
-          if (isAnyEpochVisible(decodedEps)) scheduleDraw();
-          if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
+          if (isAnyEpochVisible(decodedEps) && !winAnim) scheduleDraw();
+          prebakeDirty = true;
+          if (!st.dragMode && !snapAnimId && !winRefineState) schedulePrebakeNeighbors();
         })
         .catch(function () {
           // Non-fatal network/abort error; next view tick retries cleanly
@@ -603,7 +673,7 @@
         .finally(function () {
           for (var k = 0; k < keys.length; k++) inFlightEpochs.delete(keys[k]);
           if (isPrefetch) activePrefetchCount = Math.max(0, activePrefetchCount - 1);
-          if (myGen === sessionGen) requestWindowEpochs(st.viewStartSec, lastPanDir);
+          if (myGen === sessionGen && !winAnim) requestWindowEpochs(st.viewStartSec, lastPanDir);
         });
     }
 
@@ -697,6 +767,9 @@
         for (var a1 = 0; a1 < adj1.length && batch.length < 16; a1++) pushEp(adj1[a1]);
         var adj2 = windowSpanEpochs(st.hlEp - primaryDir);
         for (var a2 = 0; a2 < adj2.length && batch.length < 16; a2++) pushEp(adj2[a2]);
+        // 1b. Full 90s window span around active epoch (covers edge spans like Ep #3 at Ep #1)
+        var span90 = windowSpanEpochs(st.hlEp, 90);
+        for (var s9 = 0; s9 < span90.length && batch.length < 16; s9++) pushEp(span90[s9]);
         // 2. Short directional lookahead for rapid arrow stepping
         for (var la = 2; la <= 5 && batch.length < 16; la++) {
           pushEp(st.hlEp + primaryDir * la);
@@ -724,7 +797,7 @@
     }
 
     /** Fetch any missing epochs visible at `vs`, or trigger `scheduleBackgroundPrefetch` when complete. */
-    function requestWindowEpochs(vs, panDir) {
+    function requestWindowEpochs(vs, panDir, skipPrefetch) {
       if (!sessionMeta || !st.chs.length) return;
       var nEp = sessionMeta.nEp;
       var k0 = Math.max(0, Math.floor(vs / 30.0));
@@ -737,7 +810,7 @@
         }
         return;
       }
-      if (hasPendingVisibleEpochs(k0, k1, st.chs)) return;
+      if (skipPrefetch || hasPendingVisibleEpochs(k0, k1, st.chs)) return;
       scheduleBackgroundPrefetch(k0, k1, panDir);
     }
 
@@ -755,6 +828,7 @@
         chOrder
       ].join("|");
       if (key !== lastTileConfigKey) {
+        cancelWinRefine();
         if (idleBakeQueue) {
           idleBakeQueue.abort();
           idleBakeQueue = null;
@@ -840,9 +914,11 @@
     }
 
     /** Create an interruptible incremental tile-baking queue that spreads per-channel bakes across frame budgets (`budgetMs`). */
-    function createIncrementalTileQueue(specs, layout, winKey) {
+    function createIncrementalTileQueue(specs, layout, winKey, queueOpts) {
       var pending = specs.slice();
       var cur = null;
+      var warmOnCommit = Boolean(queueOpts && queueOpts.warmOnCommit);
+      var stopAfterTile = Boolean(queueOpts && queueOpts.stopAfterTile);
 
       function step(budgetMs) {
         var tStart = performance.now();
@@ -850,16 +926,18 @@
           while (!cur) {
             if (!pending.length) return true;
             var spec = pending.shift();
-            var tileKey = spec.ep + "|" + spec.col + "|" + st.ampScale + "|" + winKey;
+            var specWin = spec.winKey || winKey;
+            var tileKey = spec.ep + "|" + spec.col + "|" + st.ampScale + "|" + specWin;
             if (tileCache.has(tileKey)) continue;
             var entries = gatherTileEntries(spec.ep, spec.col, layout);
             if (!entries) continue;
-            var targetW_dev = Math.max(1, Math.round((30.0 / winKey) * layout.plotW_dev));
+            var targetW_dev = Math.max(1, Math.round((30.0 / specWin) * layout.plotW_dev));
             var acq = acquireTileCanvas(targetW_dev, layout.H_dev, layout.dpr);
             if (!acq) continue;
             cur = {
               ep: spec.ep,
               col: spec.col,
+              winKey: specWin,
               tileKey: tileKey,
               targetW_dev: targetW_dev,
               tileW: targetW_dev / layout.dpr,
@@ -871,11 +949,13 @@
             };
           }
           while (cur && cur.nextChIdx < cur.entries.length) {
-            R.bakeChannelIntoTile(cur.tctx, cur.entries[cur.nextChIdx], layout, winKey, cur.tileW, cur.targetW_dev, cur.wt, st.ampScale);
+            R.bakeChannelIntoTile(cur.tctx, cur.entries[cur.nextChIdx], layout, cur.winKey, cur.tileW, cur.targetW_dev, cur.wt, st.ampScale);
             cur.nextChIdx++;
             if (cur.nextChIdx >= cur.entries.length) {
-              commitBakedTile(cur.tileKey, cur.ep, cur.col, winKey, cur.tCanvas, cur.targetW_dev, layout.H_dev);
+              commitBakedTile(cur.tileKey, cur.ep, cur.col, cur.winKey, cur.tCanvas, cur.targetW_dev, layout.H_dev);
+              if (warmOnCommit) warmTileCanvas(cur.tCanvas);
               cur = null;
+              if (stopAfterTile) return pending.length === 0;
             }
             if (performance.now() - tStart >= budgetMs) {
               return !cur && pending.length === 0;
@@ -939,8 +1019,7 @@
 
     /** Draw border, remove button, reorder grip, Y-axis scale ticks, and rotated/compact channel label for track `j`. */
     function drawTrackChrome(j, tb, chObj, nCh, wt) {
-      var isAmp = (chObj.type === "eeg" || chObj.type === "eog");
-      var yl2 = (isAmp && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
+      var yl2 = resolveEffectiveYlim(chObj, st.ampScale);
       var yMid2 = tb.yTop + tb.chH / 2;
       var bx0 = snapHalf(tb.plot.x), by0 = snapHalf(tb.yTop);
       var bwTrack = Math.max(1, Math.round(tb.plot.w)), bhTrack = Math.max(1, Math.round(tb.chH));
@@ -1004,10 +1083,9 @@
       ctx.restore();
     }
 
-    /** Return effective half-range amplitude for `chObj`, applying `st.ampScale` to EEG/EOG channels. */
+    /** Return effective half-range amplitude for `chObj`, applying `st.ampScale` to EEG and ±100 uV-floored EOG channels. */
     function getEffectiveYlim(chObj) {
-      var isAmpScaled = (chObj.type === "eeg" || chObj.type === "eog");
-      return (isAmpScaled && st.ampScale > 0) ? st.ampScale : (chObj.ylim || 100);
+      return resolveEffectiveYlim(chObj, st.ampScale);
     }
 
     /** Scan cached Int16 samples (or min/max pairs) in `[tMin, tMax]` (s) to compute `{valid, min, max, ptp}` in physical units. */
@@ -1058,21 +1136,190 @@
     }
 
 
-    /** Draw caliper band, time/voltage guides, and header-dodging `dt / Hz / PTP / dV` pill on the active track. */
+    /** Clamp canvas-relative X coordinate inside `tb.plot`. */
+    function clampPlotX(tb, px) {
+      return Math.max(tb.plot.x, Math.min(tb.plot.x + tb.plot.w, px));
+    }
+
+    /** Clamp canvas-relative Y coordinate inside `[tb.yTop, tb.yBot]`. */
+    function clampPlotY(tb, py) {
+      return Math.max(tb.yTop, Math.min(tb.yBot, py));
+    }
+
+    /** Cancel any active Shift-release hover re-sync animation. */
+    function cancelRulerResync() {
+      if (rulerResync && rulerResync.rafId !== null) {
+        cancelAnimationFrame(rulerResync.rafId);
+      }
+      rulerResync = null;
+    }
+
+    /** Reset Shift precision anchor and any in-progress hover re-sync offset. */
+    function resetRulerPrecision() {
+      rulerShiftAnchor = null;
+      cancelRulerResync();
+    }
+
+    /** Return the active Shift-release re-sync horizontal offset in CSS px (0 when inactive). */
+    function getRulerResyncOffsetX() {
+      return rulerResync ? rulerResync.offsetX : 0;
+    }
+
+    /** Return the active Shift-release re-sync vertical offset in CSS px (0 when inactive). */
+    function getRulerResyncOffsetY() {
+      return rulerResync ? rulerResync.offsetY : 0;
+    }
+
+    /** Smoothly ease `st.rulerHover` back to the live pointer `(rawPx, rawPy)` after releasing Shift or finishing a drag. */
+    function startRulerResync(initialOffsetX, initialOffsetY) {
+      cancelRulerResync();
+      var dx0 = isFinite(initialOffsetX) ? initialOffsetX : 0;
+      var dy0 = isFinite(initialOffsetY) ? initialOffsetY : 0;
+      if (Math.abs(dx0) < 0.5 && Math.abs(dy0) < 0.5) return;
+      var stateObj = { startOffsetX: dx0, startOffsetY: dy0, offsetX: dx0, offsetY: dy0, startTs: null, rafId: null };
+      rulerResync = stateObj;
+      function stepResync(now) {
+        if (rulerResync !== stateObj) return;
+        if (!st.rulerMode || st.dragMode || !st.rulerHover) {
+          rulerResync = null;
+          return;
+        }
+        if (stateObj.startTs === null) stateObj.startTs = now;
+        var pFrac = Math.min(1, (now - stateObj.startTs) / RULER_RESYNC_MS);
+        var easeOut = 1 - Math.pow(1 - pFrac, 3);
+        stateObj.offsetX = stateObj.startOffsetX * (1 - easeOut);
+        stateObj.offsetY = stateObj.startOffsetY * (1 - easeOut);
+        var tbR = trackBoxes[st.rulerHover.chIdx];
+        if (tbR) {
+          st.rulerHover.effPx = clampPlotX(tbR, st.rulerHover.rawPx + stateObj.offsetX);
+          st.rulerHover.effPy = clampPlotY(tbR, st.rulerHover.rawPy + stateObj.offsetY);
+        }
+        scheduleDraw();
+        if (pFrac >= 1) {
+          rulerResync = null;
+          return;
+        }
+        stateObj.rafId = requestAnimationFrame(stepResync);
+      }
+      stateObj.rafId = requestAnimationFrame(stepResync);
+    }
+
+    /** Resolve free 2D or proximity-snapped waveform point `{valid, snapped, snappedKind, t, v, x, y}` for channel `chIdx`. */
+    function resolveLaneWavePoint(chIdx, effPx, effPy, vs, ws, bypassSnap, wasSnapped) {
+      if (!sessionMeta || chIdx < 0 || chIdx >= trackBoxes.length || chIdx >= st.chs.length) return null;
+      var tb = trackBoxes[chIdx];
+      var chObj = st.chs[chIdx];
+      if (!tb || !chObj) return null;
+      return resolveWaveformSnap({
+        getEpochEntry: function (ep) { return epochCache.get(epochCacheKey(chObj.name, ep)); },
+        chObj: chObj,
+        tb: tb,
+        vs: vs,
+        ws: ws,
+        totalSec: sessionMeta.totalSec || 30,
+        nEp: sessionMeta.nEp || 1,
+        yl: getEffectiveYlim(chObj),
+        effPx: effPx,
+        effPy: effPy,
+        bypassSnap: Boolean(bypassSnap),
+        wasSnapped: Boolean(wasSnapped),
+        searchPx: RULER_SEARCH_PX,
+        snapInPx: RULER_SNAP_IN_PX,
+        snapOutPx: RULER_SNAP_OUT_PX,
+        peakPrefPx: RULER_PEAK_PREF_PX
+      });
+    }
+
+    /** Draw the main-canvas crosshair and free-vs-snapped target cue at `(x, y)` inside `tb.plot`. */
+    function drawMainCrosshairDot(x, y, tb, wt, dotOpts) {
+      if (!tb || !wt) return;
+      var showCrosshair = Boolean(dotOpts && dotOpts.showCrosshair);
+      var activeDrag = Boolean(dotOpts && dotOpts.activeDrag);
+      var snappedKind = dotOpts ? dotOpts.snappedKind : null;
+      var isSnapped = Boolean((dotOpts && dotOpts.snapped) || snappedKind === "peak" || snappedKind === "trough" || snappedKind === "trace");
+      var drawFullVert = Boolean(dotOpts && dotOpts.drawFullVert);
+      var isEndpoint = Boolean(dotOpts && dotOpts.isEndpoint);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(tb.plot.x, tb.yTop, tb.plot.w, tb.chH);
+      ctx.clip();
+
+      if (showCrosshair) {
+        var sx = snapHalf(x);
+        var sy = snapHalf(y);
+        var gap = isSnapped ? 4.5 : 3.5;
+        ctx.strokeStyle = wt.loupeCrosshair;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(Math.max(tb.plot.x, x - 10), sy);
+        ctx.lineTo(Math.max(tb.plot.x, x - gap), sy);
+        ctx.moveTo(Math.min(tb.plot.x + tb.plot.w, x + gap), sy);
+        ctx.lineTo(Math.min(tb.plot.x + tb.plot.w, x + 10), sy);
+        if (drawFullVert) {
+          ctx.moveTo(sx, tb.yTop);
+          ctx.lineTo(sx, Math.max(tb.yTop, y - gap));
+          ctx.moveTo(sx, Math.min(tb.yBot, y + gap));
+          ctx.lineTo(sx, tb.yBot);
+        } else {
+          ctx.moveTo(sx, Math.max(tb.yTop, y - 10));
+          ctx.lineTo(sx, Math.max(tb.yTop, y - gap));
+          ctx.moveTo(sx, Math.min(tb.yBot, y + gap));
+          ctx.lineTo(sx, Math.min(tb.yBot, y + 10));
+        }
+        ctx.stroke();
+      }
+
+      if (isSnapped) {
+        var snapCol = activeDrag ? wt.rulerLine : wt.loupeAnchor;
+        ctx.save();
+        ctx.globalAlpha = (snappedKind === "peak" || snappedKind === "trough") ? 0.92 : 0.74;
+        ctx.strokeStyle = snapCol;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, 5.4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = snapCol;
+        ctx.strokeStyle = wt.bg;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (isEndpoint) {
+        ctx.fillStyle = activeDrag ? wt.rulerLine : wt.loupeAnchor;
+        ctx.strokeStyle = wt.bg;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (showCrosshair) {
+        ctx.fillStyle = wt.loupeCrosshair;
+        ctx.beginPath();
+        ctx.arc(x, y, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    /** Draw caliper band, time/voltage guides, and header-dodging `dt / Hz / PTP / dV` pill on the active track, returning the pill rect `{x, y, w, h}` or `null`. */
     function drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol) {
       var r = st.ruler;
-      if (!r || winAnim || colAnim || jumpAnim || !trackBoxes.length) return;
+      if (!r || winAnim || colAnim || jumpAnim || !trackBoxes.length) return null;
       var chIdx = -1;
       for (var ci = 0; ci < st.chs.length; ci++) {
         if (st.chs[ci].name === r.chName) { chIdx = ci; break; }
       }
-      if (chIdx < 0 || chIdx >= trackBoxes.length) return;
+      if (chIdx < 0 || chIdx >= trackBoxes.length) return null;
       var tb = trackBoxes[chIdx];
       var chObj = st.chs[chIdx];
       var ve = vs + ws;
       var tMin = Math.min(r.t0, r.t1);
       var tMax = Math.max(r.t0, r.t1);
-      if (tMax < vs || tMin > ve) return;
+      if (tMax < vs || tMin > ve) return null;
 
       var visT0 = Math.max(vs, tMin);
       var visT1 = Math.min(ve, tMax);
@@ -1081,13 +1328,14 @@
       var spanW = Math.max(0, x1 - x0);
 
       var dt = Math.max(0, tMax - tMin);
-      // Require >= 6 px vertical drag before treating the caliper as a 2D amplitude measurement (avoids ΔV noise).
-      var hasVert = r.dragPxY >= 6;
       var yl = getEffectiveYlim(chObj);
       var yMid = tb.yTop + tb.chH * 0.5;
       var halfH = tb.chH * 0.5;
-      var y0 = Math.max(tb.yTop + 1, Math.min(tb.yBot - 1, yMid - (r.v0 / Math.max(1e-12, yl)) * halfH));
-      var y1 = Math.max(tb.yTop + 1, Math.min(tb.yBot - 1, yMid - (r.v1 / Math.max(1e-12, yl)) * halfH));
+      var xA = tb.plot.x + ((r.t0 - vs) / ws) * tb.plot.w;
+      var xB = tb.plot.x + ((r.t1 - vs) / ws) * tb.plot.w;
+      var yA = Math.max(tb.yTop, Math.min(tb.yBot, yMid - (r.v0 / Math.max(1e-12, yl)) * halfH));
+      var yB = Math.max(tb.yTop, Math.min(tb.yBot, yMid - (r.v1 / Math.max(1e-12, yl)) * halfH));
+      var hasVert = Math.abs(yB - yA) >= 2.5;
 
       ctx.save();
 
@@ -1120,17 +1368,37 @@
         ctx.strokeStyle = wt.rulerVLine;
         ctx.lineWidth = 1.1;
         ctx.setLineDash([3, 3]);
-        var sy0 = snapHalf(y0), sy1 = snapHalf(y1);
+        var syA = snapHalf(yA), syB = snapHalf(yB);
         ctx.beginPath();
-        ctx.moveTo(hLeft, sy0); ctx.lineTo(hRight, sy0);
-        ctx.moveTo(hLeft, sy1); ctx.lineTo(hRight, sy1);
+        ctx.moveTo(hLeft, syA); ctx.lineTo(hRight, syA);
+        ctx.moveTo(hLeft, syB); ctx.lineTo(hRight, syB);
         ctx.stroke();
         ctx.setLineDash([]);
         if (dt < 0.01) {
           var vx = snapHalf(hCx);
-          ctx.beginPath(); ctx.moveTo(vx, sy0); ctx.lineTo(vx, sy1); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(vx, syA); ctx.lineTo(vx, syB); ctx.stroke();
         }
         ctx.restore();
+      }
+
+      if (r.t0 >= vs - 1e-4 && r.t0 <= ve + 1e-4) {
+        drawMainCrosshairDot(xA, yA, tb, wt, {
+          showCrosshair: false,
+          activeDrag: false,
+          isEndpoint: true,
+          snapped: Boolean(r.snapped0),
+          snappedKind: r.snapKind0
+        });
+      }
+      if (r.t1 >= vs - 1e-4 && r.t1 <= ve + 1e-4 && (r.active || Math.abs(xB - xA) >= 1.5 || Math.abs(yB - yA) >= 1.5)) {
+        drawMainCrosshairDot(xB, yB, tb, wt, {
+          showCrosshair: Boolean(r.active),
+          activeDrag: Boolean(r.active),
+          isEndpoint: true,
+          snapped: Boolean(r.snapped1),
+          snappedKind: r.snapKind1,
+          drawFullVert: false
+        });
       }
 
       var isMicroVolt = (chObj.type === "eeg" || chObj.type === "eog" || chObj.type === "emg" || chObj.type === "ecg");
@@ -1147,9 +1415,7 @@
           segs.push("PTP " + fmtRulerAmp(ptpRes.ptp, isMicroVolt));
         }
       }
-      if (hasVert) {
-        segs.push("\u0394V " + fmtRulerAmp(Math.abs(r.v1 - r.v0), isMicroVolt));
-      }
+      segs.push("\u0394V " + fmtRulerAmp(Math.abs(r.v1 - r.v0), isMicroVolt));
 
       ctx.font = "700 10px sans-serif";
       var sepTxt = " \u00b7 ";
@@ -1222,6 +1488,105 @@
       }
 
       ctx.restore();
+      return { x: bx, y: by, w: badgeW, h: badgeH };
+    }
+
+    /** Draw the hover crosshair (free 2D or proximity-snapped) when Ruler mode is active. */
+    function drawRulerHoverOverlay(wt, hoverPt) {
+      if (winAnim || colAnim || jumpAnim || isGlideAnim || !st.rulerMode || st.dragMode || !st.rulerHover || !trackBoxes.length || !hoverPt) return;
+      var tb = trackBoxes[st.rulerHover.chIdx];
+      if (!tb) return;
+      drawMainCrosshairDot(hoverPt.x, hoverPt.y, tb, wt, {
+        showCrosshair: true,
+        activeDrag: false,
+        snapped: Boolean(hoverPt.snapped),
+        snappedKind: hoverPt.snappedKind,
+        drawFullVert: true
+      });
+    }
+
+    /** Draw the floating 3x vector magnifier loupe when Ruler mode is active (hovering or dragging). */
+    function drawRulerLoupeOverlay(wt, vs, ws, W, H, hoverPt, avoidRect) {
+      if (winAnim || colAnim || jumpAnim || isGlideAnim || !trackBoxes.length || !sessionMeta) return;
+      var isDragRuler = Boolean(st.dragMode === "ruler" && st.ruler);
+      var isHoverRuler = Boolean(st.rulerMode && !st.dragMode && st.rulerHover && hoverPt);
+      if (!isDragRuler && !isHoverRuler) return;
+
+      var chIdx, cx, cy, tCur, vCur, dragRuler = null, precisionActive = false, snapped = false, snappedKind = null;
+      if (isDragRuler) {
+        var r = st.ruler;
+        chIdx = r.chIdx;
+        if (chIdx < 0 || chIdx >= trackBoxes.length || chIdx >= st.chs.length) return;
+        var tbD = trackBoxes[chIdx];
+        var chD = st.chs[chIdx];
+        if (!tbD || !chD) return;
+        var ylD = getEffectiveYlim(chD);
+        var yMidD = tbD.yTop + tbD.chH * 0.5;
+        cx = clampPlotX(tbD, tbD.plot.x + ((r.t1 - vs) / Math.max(1e-6, ws)) * tbD.plot.w);
+        cy = clampPlotY(tbD, yMidD - (r.v1 / Math.max(1e-12, ylD)) * (tbD.chH * 0.5));
+        tCur = r.t1;
+        vCur = r.v1;
+        dragRuler = r;
+        precisionActive = true;
+        snapped = Boolean(r.snapped1);
+        snappedKind = r.snapKind1 || null;
+      } else {
+        var rh = st.rulerHover;
+        chIdx = rh.chIdx;
+        if (chIdx < 0 || chIdx >= trackBoxes.length || chIdx >= st.chs.length) return;
+        cx = hoverPt.x;
+        cy = hoverPt.y;
+        tCur = hoverPt.t;
+        vCur = hoverPt.v;
+        snapped = Boolean(hoverPt.snapped);
+        snappedKind = hoverPt.snappedKind;
+        precisionActive = Boolean(rulerShiftDown && rulerShiftAnchor && rulerShiftAnchor.chIdx === chIdx);
+      }
+
+      var tb = trackBoxes[chIdx];
+      var chObj = st.chs[chIdx];
+      if (!tb || !chObj) return;
+      var yl = getEffectiveYlim(chObj);
+      var zoom = 3.0;
+      var loupeW = Math.min(198, Math.max(132, W - 12));
+      var pxPerSec = (tb.plot.w / Math.max(1e-6, ws)) * zoom;
+      var halfSpanSec = (loupeW * 0.5) / Math.max(1e-6, pxPerSec);
+      var nEp = sessionMeta.nEp || 1;
+      var ep0 = Math.max(0, Math.floor((tCur - halfSpanSec) / 30.0));
+      var ep1 = Math.min(nEp - 1, Math.floor(Math.max(0, tCur + halfSpanSec) / 30.0));
+      var entries = [];
+      for (var ep = ep0; ep <= ep1; ep++) {
+        var ent = epochCache.get(epochCacheKey(chObj.name, ep));
+        if (ent) entries.push({ ep: ep, data: ent });
+      }
+
+      var rulerSelection = (st.ruler && chObj && st.ruler.chName === chObj.name) ? st.ruler : null;
+
+      R.drawRulerLoupe(ctx, {
+        wt: wt,
+        W: W,
+        H: H,
+        cx: cx,
+        cy: cy,
+        tb: tb,
+        ch: chObj,
+        yl: yl,
+        ws: ws,
+        tCur: tCur,
+        vCur: vCur,
+        totalSec: sessionMeta.totalSec || 30,
+        nEp: nEp,
+        show75Guide: st.show75Guide,
+        entries: entries,
+        dragRuler: dragRuler,
+        rulerSelection: rulerSelection,
+        avoidRect: avoidRect || null,
+        zoom: zoom,
+        precisionActive: precisionActive,
+        snapped: snapped,
+        snappedKind: snappedKind,
+        bypassSnap: rulerAltDown
+      });
     }
 
     /** Render the complete waveform canvas: backdrops, blitted/interpolated epoch tiles, chrome, headers, events, reorder UI, and ruler. */
@@ -1298,8 +1663,8 @@
       ensureTileConfig(layout);
       lastLayout = layout;
 
-      // Ensure visible + prefetch epochs are requested (skip during winAnim/ampPreview/glide/jump frames)
-      if (!winAnim && !ampPreviewActive && !isGlideAnim && !jumpAnim) {
+      // Ensure visible + prefetch epochs are requested (skip during winAnim/ampPreview/glide/jump/refine frames)
+      if (!winAnim && !ampPreviewActive && !isGlideAnim && !jumpAnim && !winRefineState) {
         requestWindowEpochs(vs, lastPanDir);
       }
 
@@ -1311,8 +1676,7 @@
         var colIdx = cols === 2 ? (i % 2) : 0, rowIdx = cols === 2 ? Math.floor(i / 2) : i;
         var xBase = colOrigins[colIdx], xPlot = xBase + padL;
         var c = curChs[i], yTop = padT + rowIdx * (chH + gapY), yBot = yTop + chH;
-        var isAmpScaled = (c.type === "eeg" || c.type === "eog");
-        var yl = (isAmpScaled && st.ampScale > 0) ? st.ampScale : (c.ylim || 100);
+        var yl = resolveEffectiveYlim(c, st.ampScale);
         var rmRect = { x: xBase + 1, y: yTop + 1, w: 12, h: 12 };
         var gripRect = { x: xBase + 1, y: yTop + 14, w: 12, h: Math.max(12, chH - 15) };
         var plotRect = { x: xPlot, y: yTop, w: plotW, h: chH };
@@ -1328,7 +1692,7 @@
           hlStart: hlStart, hlEnd: hlEnd,
           xPlot: xPlot, yTop: yTop, chH: chH, plotW: plotW,
           epLineBnds: epLineBnds,
-          show75Guide: st.show75Guide, chType: c.type, yl: yl
+          show75Guide: st.show75Guide, chType: c.type, isEog: isEogChannel(c), yl: yl
         });
         ctx.restore();
       }
@@ -1360,18 +1724,16 @@
           if (!winAnim.tileFadeStart) winAnim.tileFadeStart = {};
           for (var ekW = k0; ekW <= k1; ekW++) {
             var toTileW = tileCache.get(ekW + "|" + colB + "|" + st.ampScale + "|" + winAnim.toWin);
-            var srcTileW =
-              tileCache.get(ekW + "|" + colB + "|" + st.ampScale + "|" + winAnim.srcWin) ||
-              (latestTileBySlot.get(ekW + "|" + colB + "|" + winAnim.srcWin) || {}).cv;
+            var srcTileW = findBestCachedTile(ekW, colB, winAnim.srcWin, winAnim.toWin);
             var dxW = baseTileXDevW + (ekW - k0) * drawTileW_dev;
             if (toTileW && srcTileW) {
               var tfKey = ekW + "|" + colB;
               // Record pFrac when each target tile finishes background baking so late tiles fade in smoothly rather than popping.
               if (winAnim.tileFadeStart[tfKey] === undefined) {
-                winAnim.tileFadeStart[tfKey] = Math.max(0.18, winAnim.pFrac || 0);
+                winAnim.tileFadeStart[tfKey] = Math.max(0.08, winAnim.pFrac || 0);
               }
               var fStartW = winAnim.tileFadeStart[tfKey];
-              var fSpanW = Math.max(0.16, 0.96 - fStartW);
+              var fSpanW = Math.max(0.16, 0.88 - fStartW);
               var fadeW = easeInOutCubic(Math.max(0, Math.min(1, ((winAnim.pFrac || 0) - fStartW) / fSpanW)));
               if (fadeW < 0.99) {
                 ctx.globalAlpha = 1.0 - fadeW;
@@ -1424,6 +1786,16 @@
                 ctx.globalAlpha = 1.0;
                 continue;
               }
+              if (winRefineState) {
+                var fbTile = findBestCachedTile(ek, colB, winRefineState.fallbackWin, st.winSec);
+                if (fbTile) {
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.drawImage(fbTile, dstX, 0, tileW_dev, th);
+                  continue;
+                } else if (winRefineState.pendingSet && winRefineState.pendingSet.has(ek + "|" + colB)) {
+                  continue;
+                }
+              }
               // During the 75 ms amplitude debounce, clip to each track band and GPU-stretch the previous tile vertically.
               if (ampPreviewActive) {
                 var slotPrev = latestTileBySlot.get(ek + "|" + colB + "|" + st.winSec);
@@ -1434,20 +1806,19 @@
                     var chP = curChs[pi];
                     var syDev = tbP.yTop * dpr;
                     var shDev = tbP.chH * dpr;
-                    var isAmpCh = (chP.type === "eeg" || chP.type === "eog");
-                    if (!isAmpCh) {
+                    var oldYl = resolveEffectiveYlim(chP, slotPrev.ampScale);
+                    var newYl = resolveEffectiveYlim(chP, st.ampScale);
+                    if (Math.abs(oldYl - newYl) < 1e-6) {
                       ctx.imageSmoothingEnabled = false;
                       ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, syDev, tileW_dev, shDev);
                     } else {
-                      var oldYl = (slotPrev.ampScale > 0) ? slotPrev.ampScale : (chP.ylim || 100);
-                      var newYl = (st.ampScale > 0) ? st.ampScale : (chP.ylim || 100);
                       var scaleY = oldYl / Math.max(1e-6, newYl);
                       var yMidDev = syDev + shDev * 0.5;
                       var dstHDev = shDev * scaleY;
                       var dstYDev = yMidDev - dstHDev * 0.5;
                       ctx.save();
                       ctx.beginPath();
-                      ctx.rect(clipX0, Math.round(syDev), clipW, Math.max(1, Math.round(shDev)));
+                      ctx.rect(clipX0, Math.round((tbP.yTop + 0.5) * dpr), clipW, Math.max(1, Math.round((tbP.chH - 1) * dpr)));
                       ctx.clip();
                       ctx.imageSmoothingEnabled = true;
                       ctx.drawImage(slotPrev.cv, 0, syDev, tileW_dev, shDev, dstX, dstYDev, tileW_dev, dstHDev);
@@ -1594,8 +1965,15 @@
           }
         }
       }
-      drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol);
-      if (!st.dragMode && !snapAnimId) schedulePrebakeNeighbors();
+      var rulerBadgeBox = drawRulerOverlay(wt, vs, ws, W, H, epLabelBoxesByCol);
+      var hoverPt = null;
+      if (!winAnim && !colAnim && !jumpAnim && !isGlideAnim && st.rulerMode && !st.dragMode && st.rulerHover && trackBoxes.length) {
+        hoverPt = resolveLaneWavePoint(st.rulerHover.chIdx, st.rulerHover.effPx, st.rulerHover.effPy, vs, ws, rulerAltDown, hoverWasSnapped);
+        hoverWasSnapped = Boolean(hoverPt && hoverPt.snapped);
+      }
+      drawRulerHoverOverlay(wt, hoverPt);
+      drawRulerLoupeOverlay(wt, vs, ws, W, H, hoverPt, rulerBadgeBox);
+      if (!st.dragMode && !snapAnimId && !winRefineState) schedulePrebakeNeighbors();
       return true;
     }
 
@@ -1622,6 +2000,28 @@
       return { zone: null, idx: -1 };
     }
 
+    /** Hit-test CSS coordinates `(px, py)` strictly inside waveform plot areas (bridging only the 2-3 px inter-row gap). */
+    function hitTestRulerPlot(px, py) {
+      for (var i = 0; i < trackBoxes.length; i++) {
+        var tb = trackBoxes[i];
+        if (px >= tb.plot.x && px <= tb.plot.x + tb.plot.w && py >= tb.plot.y && py <= tb.plot.y + tb.plot.h) {
+          return { idx: i, tb: tb };
+        }
+      }
+      for (var a = 0; a < trackBoxes.length; a++) {
+        var tbA = trackBoxes[a];
+        if (px < tbA.plot.x || px > tbA.plot.x + tbA.plot.w) continue;
+        for (var b = 0; b < trackBoxes.length; b++) {
+          var tbB = trackBoxes[b];
+          if (tbB.colIdx === tbA.colIdx && tbB.rowIdx === tbA.rowIdx + 1 && py > tbA.yBot && py < tbB.yTop) {
+            var midGap = 0.5 * (tbA.yBot + tbB.yTop);
+            return (py <= midGap) ? { idx: a, tb: tbA } : { idx: b, tb: tbB };
+          }
+        }
+      }
+      return null;
+    }
+
     /** Resolve target channel insertion slot during drag-to-reorder in 1- or 2-column layouts. */
     function computeDropSlot(px, py) {
       var nCh = st.chs.length;
@@ -1642,16 +2042,71 @@
       return best;
     }
 
-    /** Update cursor shape and hovered remove/grip indices on idle pointer movement. */
-    function updateHover(px, py, altKey) {
+    /** Update cursor shape and hovered remove/grip/ruler-loupe indices on idle pointer movement. */
+    function updateHover(px, py, altKey, shiftKey) {
+      if (altKey !== undefined) rulerAltDown = Boolean(altKey);
+      if (shiftKey !== undefined) rulerShiftDown = Boolean(shiftKey);
       var h = hitTestPoint(px, py);
       var nr = (h.zone === "remove") ? h.idx : -1, ng = (h.zone === "grip") ? h.idx : -1;
+      var rhPlot = (st.rulerMode && !st.dragMode && h.zone !== "remove" && h.zone !== "grip") ? hitTestRulerPlot(px, py) : null;
+
       if (cv) {
-        var isRulerCur = (h.zone === "plot") && (st.rulerMode || Boolean(altKey));
-        cv.style.cursor = (h.zone === "remove") ? "pointer" : ((h.zone === "grip") ? "grab" : (isRulerCur ? "crosshair" : ((h.zone === "plot") ? "ew-resize" : "default")));
+        if (st.rulerMode && !st.dragMode && rhPlot) {
+          cv.style.cursor = "none";
+        } else if (h.zone === "remove") {
+          cv.style.cursor = "pointer";
+        } else if (h.zone === "grip") {
+          cv.style.cursor = "grab";
+        } else if (h.zone === "plot") {
+          cv.style.cursor = rulerAltDown ? "crosshair" : "ew-resize";
+        } else {
+          cv.style.cursor = "default";
+        }
       }
-      if (nr !== st.hoverRemove || ng !== st.hoverGrip) {
+
+      var nextRulerHover = null;
+      if (rhPlot) {
+        var laneChanged = !st.rulerHover || st.rulerHover.chIdx !== rhPlot.idx;
+        if (laneChanged) {
+          resetRulerPrecision();
+          hoverWasSnapped = false;
+        }
+        var effPx, effPy;
+        if (rulerShiftDown) {
+          if (!rulerShiftAnchor || rulerShiftAnchor.chIdx !== rhPlot.idx) {
+            var baseEffX = (!laneChanged && st.rulerHover)
+              ? clampPlotX(rhPlot.tb, px + getRulerResyncOffsetX())
+              : clampPlotX(rhPlot.tb, px);
+            var baseEffY = (!laneChanged && st.rulerHover)
+              ? clampPlotY(rhPlot.tb, py + getRulerResyncOffsetY())
+              : clampPlotY(rhPlot.tb, py);
+            cancelRulerResync();
+            rulerShiftAnchor = { chIdx: rhPlot.idx, rawX: px, rawY: py, effX: baseEffX, effY: baseEffY };
+          }
+          effPx = clampPlotX(rhPlot.tb, rulerShiftAnchor.effX + (px - rulerShiftAnchor.rawX) * RULER_PRECISION_SCALE);
+          effPy = clampPlotY(rhPlot.tb, rulerShiftAnchor.effY + (py - rulerShiftAnchor.rawY) * RULER_PRECISION_SCALE);
+        } else {
+          rulerShiftAnchor = null;
+          effPx = clampPlotX(rhPlot.tb, px + getRulerResyncOffsetX());
+          effPy = clampPlotY(rhPlot.tb, py + getRulerResyncOffsetY());
+        }
+        nextRulerHover = { chIdx: rhPlot.idx, rawPx: px, rawPy: py, effPx: effPx, effPy: effPy };
+      } else {
+        resetRulerPrecision();
+        hoverWasSnapped = false;
+      }
+
+      var hoverChanged = false;
+      if (Boolean(nextRulerHover) !== Boolean(st.rulerHover)) {
+        hoverChanged = true;
+      } else if (nextRulerHover && st.rulerHover) {
+        hoverChanged = (nextRulerHover.chIdx !== st.rulerHover.chIdx ||
+          Math.abs(nextRulerHover.effPx - st.rulerHover.effPx) >= 0.1 ||
+          Math.abs(nextRulerHover.effPy - st.rulerHover.effPy) >= 0.1);
+      }
+      if (nr !== st.hoverRemove || ng !== st.hoverGrip || hoverChanged) {
         st.hoverRemove = nr; st.hoverGrip = ng;
+        st.rulerHover = nextRulerHover;
         scheduleDraw();
       }
     }
@@ -1721,6 +2176,124 @@
       }
     }
 
+    /** Update active Ruler drag (locked to Point A's lane, damped 0.4x in 2D, with tight proximity trace snap). */
+    function updateActiveRulerDrag(clientX, clientY, altKey) {
+      if (st.dragMode !== "ruler" || !st.ruler || !sessionMeta || !cv) return;
+      if (altKey !== undefined) {
+        rulerAltDown = Boolean(altKey);
+        if (rulerAltDown) dragWasSnapped = false;
+      }
+      lastPointerClient = { x: clientX, y: clientY };
+      var p = getRelXY({ clientX: clientX, clientY: clientY });
+      var tbR = trackBoxes[st.ruler.chIdx];
+      var chR = st.chs[st.ruler.chIdx];
+      if (!tbR || !chR) return;
+
+      var insidePlot = Boolean(hitTestRulerPlot(p.x, p.y));
+      cv.style.cursor = insidePlot ? "none" : "default";
+
+      var effPxB = clampPlotX(tbR, st.ruler.startEffX + (p.x - st.ruler.startRawX) * RULER_PRECISION_SCALE);
+      var effPyB = clampPlotY(tbR, st.ruler.startEffY + (p.y - st.ruler.startRawY) * RULER_PRECISION_SCALE);
+      var ptB = resolveLaneWavePoint(st.ruler.chIdx, effPxB, effPyB, st.viewStartSec, st.winSec, rulerAltDown, dragWasSnapped);
+      if (!ptB) return;
+
+      dragWasSnapped = Boolean(ptB.snapped);
+      st.ruler.t1 = ptB.t;
+      st.ruler.v1 = ptB.v;
+      st.ruler.snapped1 = Boolean(ptB.snapped);
+      st.ruler.snapKind1 = ptB.snappedKind;
+      st.ruler.curRawX = p.x;
+      st.ruler.curRawY = p.y;
+      st.ruler.curEffX = effPxB;
+      st.ruler.curEffY = effPyB;
+      st.ruler.curPxX = ptB.x;
+      st.ruler.curPxY = ptB.y;
+      st.ruler.rawDragPx = Math.max(st.ruler.rawDragPx || 0, Math.abs(p.x - st.ruler.startRawX), Math.abs(p.y - st.ruler.startRawY));
+      st.ruler.dragPxX = Math.max(st.ruler.dragPxX, Math.abs(ptB.x - st.ruler.startPxX));
+      st.ruler.dragPxY = Math.max(st.ruler.dragPxY, Math.abs(ptB.y - st.ruler.startPxY));
+      scheduleDraw();
+    }
+
+    /** Finalize or cancel an active Ruler drag from window-level mouseup/pointerup/pointercancel/blur. */
+    function finishRulerDrag(e, isCancel) {
+      if (st.dragMode !== "ruler" || !sessionMeta) return;
+      st.dragMode = null;
+      dragWasSnapped = false;
+      var endPxX = st.ruler ? st.ruler.curPxX : null;
+      var endPxY = st.ruler ? st.ruler.curPxY : null;
+      var endChIdx = st.ruler ? st.ruler.chIdx : -1;
+      if (st.ruler) {
+        if (isCancel) {
+          st.ruler = null;
+        } else {
+          st.ruler.active = false;
+          if ((st.ruler.rawDragPx || 0) < 4 && Math.abs(st.ruler.t1 - st.ruler.t0) < 1e-4 && Math.abs(st.ruler.curPxY - st.ruler.startPxY) < 1) {
+            st.ruler = null;
+          }
+        }
+      }
+      if (!isCancel && e && isFinite(e.clientX) && isFinite(e.clientY) && cv) {
+        var r = cv.getBoundingClientRect();
+        var inCanvas = (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom);
+        if (inCanvas) {
+          var p = { x: e.clientX - r.left, y: e.clientY - r.top };
+          lastPointerClient = { x: e.clientX, y: e.clientY };
+          var rhPlot = st.rulerMode ? hitTestRulerPlot(p.x, p.y) : null;
+          if (rhPlot) {
+            if (endPxX !== null && endPxY !== null && rhPlot.idx === endChIdx && !e.shiftKey) {
+              startRulerResync(endPxX - p.x, endPxY - p.y);
+            }
+          } else {
+            resetRulerPrecision();
+            hoverWasSnapped = false;
+          }
+          updateHover(p.x, p.y, e.altKey, e.shiftKey);
+        } else {
+          lastPointerClient = null;
+          st.rulerHover = null;
+          resetRulerPrecision();
+          hoverWasSnapped = false;
+          st.hoverRemove = -1;
+          st.hoverGrip = -1;
+          cv.style.cursor = "default";
+        }
+      } else {
+        lastPointerClient = null;
+        st.rulerHover = null;
+        resetRulerPrecision();
+        hoverWasSnapped = false;
+        st.hoverRemove = -1;
+        st.hoverGrip = -1;
+        if (cv) cv.style.cursor = "default";
+      }
+      scheduleDraw();
+    }
+
+    /** Cancel an active Ruler drag or dismiss any persisted caliper measurement, restoring hover/cursor cleanly. */
+    function cancelOrClearRuler() {
+      var hadAny = Boolean(st.ruler || st.dragMode === "ruler");
+      if (!hadAny) return false;
+      if (st.dragMode === "ruler") st.dragMode = null;
+      st.ruler = null;
+      dragWasSnapped = false;
+      resetRulerPrecision();
+      if (st.rulerMode && lastPointerClient && cv) {
+        var r = cv.getBoundingClientRect();
+        var inCanvas = (lastPointerClient.x >= r.left && lastPointerClient.x <= r.right && lastPointerClient.y >= r.top && lastPointerClient.y <= r.bottom);
+        if (inCanvas) {
+          var p = { x: lastPointerClient.x - r.left, y: lastPointerClient.y - r.top };
+          updateHover(p.x, p.y, rulerAltDown, rulerShiftDown);
+          scheduleDraw();
+          return true;
+        }
+      }
+      st.rulerHover = null;
+      hoverWasSnapped = false;
+      if (cv) cv.style.cursor = "default";
+      scheduleDraw();
+      return true;
+    }
+
     if (cv) {
       // Pan only on horizontal wheel or Shift+wheel (letting plain vertical wheel scroll the page) and snap after 180 ms idle.
       cv.addEventListener("wheel", function (e) {
@@ -1754,53 +2327,95 @@
       cv.addEventListener("pointerdown", function (e) {
         if (!sessionMeta || e.button !== 0) return;
         var wasSnapping = stopSnapAnim();
+        lastPointerClient = { x: e.clientX, y: e.clientY };
+        rulerAltDown = Boolean(e.altKey);
+        rulerShiftDown = Boolean(e.shiftKey);
         var p = getRelXY(e), h = hitTestPoint(p.x, p.y);
-        if (!h.zone) {
+        var rPlot = (st.rulerMode && h.zone !== "remove" && h.zone !== "grip") ? hitTestRulerPlot(p.x, p.y) : null;
+        if (!h.zone && !rPlot) {
+          st.rulerHover = null;
+          resetRulerPrecision();
           if (st.ruler) { st.ruler = null; scheduleDraw(); }
           else if (wasSnapping) scheduleDraw();
           return;
         }
         e.preventDefault();
         cancelPrebake();
-        try { cv.setPointerCapture(e.pointerId); } catch (err) {}
-        if (h.zone === "remove") { st.ruler = null; st.dragMode = "remove"; st.removeIdx = h.idx; return; }
+        if (h.zone === "remove") {
+          st.rulerHover = null; resetRulerPrecision();
+          try { cv.setPointerCapture(e.pointerId); } catch (errRm) {}
+          st.ruler = null; st.dragMode = "remove"; st.removeIdx = h.idx; return;
+        }
         if (h.zone === "grip") {
+          st.rulerHover = null; resetRulerPrecision();
+          try { cv.setPointerCapture(e.pointerId); } catch (errGp) {}
           st.ruler = null;
           st.dragMode = "reorder"; st.dragChIdx = h.idx; st.dropSlot = h.idx;
           cv.style.cursor = "grabbing"; scheduleDraw(); return;
         }
-        if (h.zone === "plot") {
-          if (st.rulerMode || e.altKey) {
-            var tbR = trackBoxes[h.idx];
-            var chR = st.chs[h.idx];
-            if (tbR && chR) {
-              var totSec = sessionMeta.totalSec || 30;
-              var pxClamped = Math.max(tbR.plot.x, Math.min(tbR.plot.x + tbR.plot.w, p.x));
-              var pyClamped = Math.max(tbR.yTop, Math.min(tbR.yBot, p.y));
-              var tInit = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
-              var ylInit = getEffectiveYlim(chR);
-              var yMidInit = tbR.yTop + tbR.chH * 0.5;
-              // Positive-up Cartesian sign: pixels above track center map to positive amplitude values.
-              var vInit = ((yMidInit - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylInit;
+        if (rPlot || (h.zone === "plot" && e.altKey)) {
+          var targetIdx = rPlot ? rPlot.idx : h.idx;
+          var tbR = trackBoxes[targetIdx];
+          var chR = st.chs[targetIdx];
+          if (tbR && chR) {
+            var effPxA, effPyA;
+            if (st.rulerMode && st.rulerHover && st.rulerHover.chIdx === targetIdx) {
+              if (rulerShiftAnchor && rulerShiftAnchor.chIdx === targetIdx && e.shiftKey) {
+                effPxA = clampPlotX(tbR, rulerShiftAnchor.effX + (p.x - rulerShiftAnchor.rawX) * RULER_PRECISION_SCALE);
+                effPyA = clampPlotY(tbR, rulerShiftAnchor.effY + (p.y - rulerShiftAnchor.rawY) * RULER_PRECISION_SCALE);
+              } else {
+                effPxA = clampPlotX(tbR, p.x + getRulerResyncOffsetX());
+                effPyA = clampPlotY(tbR, p.y + getRulerResyncOffsetY());
+              }
+            } else {
+              effPxA = clampPlotX(tbR, p.x);
+              effPyA = clampPlotY(tbR, p.y);
+            }
+            var initWasSnapped = hoverWasSnapped;
+            resetRulerPrecision();
+            st.rulerHover = null;
+            hoverWasSnapped = false;
+            var ptA = resolveLaneWavePoint(targetIdx, effPxA, effPyA, st.viewStartSec, st.winSec, Boolean(e.altKey), initWasSnapped);
+            if (ptA) {
               st.dragMode = "ruler";
+              dragWasSnapped = Boolean(ptA.snapped);
               st.ruler = {
-                chIdx: h.idx,
+                chIdx: targetIdx,
                 chName: chR.name,
-                t0: tInit,
-                t1: tInit,
-                v0: vInit,
-                v1: vInit,
-                startPxX: pxClamped,
-                startPxY: pyClamped,
+                t0: ptA.t,
+                t1: ptA.t,
+                v0: ptA.v,
+                v1: ptA.v,
+                snapped0: Boolean(ptA.snapped),
+                snapped1: Boolean(ptA.snapped),
+                snapKind0: ptA.snappedKind,
+                snapKind1: ptA.snappedKind,
+                startRawX: p.x,
+                startRawY: p.y,
+                curRawX: p.x,
+                curRawY: p.y,
+                startEffX: ptA.x,
+                startEffY: ptA.y,
+                curEffX: ptA.x,
+                curEffY: ptA.y,
+                startPxX: ptA.x,
+                startPxY: ptA.y,
+                curPxX: ptA.x,
+                curPxY: ptA.y,
                 dragPxX: 0,
                 dragPxY: 0,
+                rawDragPx: 0,
                 active: true
               };
-              cv.style.cursor = "crosshair";
+              cv.style.cursor = "none";
               scheduleDraw();
               return;
             }
           }
+        }
+        if (h.zone === "plot") {
+          st.rulerHover = null; resetRulerPrecision();
+          try { cv.setPointerCapture(e.pointerId); } catch (errPan) {}
           if (st.ruler) { st.ruler = null; scheduleDraw(); }
           st.dragMode = "pan"; st.panStartClientX = e.clientX; st.panStartViewSec = st.viewStartSec;
           st.panPlotW = Math.max(40, h.plotW || 600); st.panLastEp = st.hlEp;
@@ -1811,26 +2426,10 @@
 
       cv.addEventListener("pointermove", function (e) {
         if (!sessionMeta) return;
+        lastPointerClient = { x: e.clientX, y: e.clientY };
         var p = getRelXY(e);
-        if (!st.dragMode) { updateHover(p.x, p.y, e.altKey); return; }
-        if (st.dragMode === "ruler" && st.ruler) {
-          var tbR = trackBoxes[st.ruler.chIdx];
-          var chR = st.chs[st.ruler.chIdx];
-          if (tbR && chR) {
-            var totSec = sessionMeta.totalSec || 30;
-            var pxClamped = Math.max(tbR.plot.x, Math.min(tbR.plot.x + tbR.plot.w, p.x));
-            var pyClamped = Math.max(tbR.yTop, Math.min(tbR.yBot, p.y));
-            st.ruler.t1 = Math.max(0, Math.min(totSec, st.viewStartSec + ((pxClamped - tbR.plot.x) / Math.max(1, tbR.plot.w)) * st.winSec));
-            var ylCur = getEffectiveYlim(chR);
-            var yMidCur = tbR.yTop + tbR.chH * 0.5;
-            // Positive-up Cartesian sign: pixels above track center map to positive amplitude values.
-            st.ruler.v1 = ((yMidCur - pyClamped) / Math.max(1, tbR.chH * 0.5)) * ylCur;
-            st.ruler.dragPxX = Math.max(st.ruler.dragPxX, Math.abs(pxClamped - st.ruler.startPxX));
-            st.ruler.dragPxY = Math.max(st.ruler.dragPxY, Math.abs(pyClamped - st.ruler.startPxY));
-            scheduleDraw();
-          }
-          return;
-        }
+        if (!st.dragMode) { updateHover(p.x, p.y, e.altKey, e.shiftKey); return; }
+        if (st.dragMode === "ruler") return;
         if (st.dragMode === "reorder") {
           var slot = computeDropSlot(p.x, p.y);
           if (slot !== st.dropSlot) { st.dropSlot = slot; scheduleDraw(); }
@@ -1853,25 +2452,16 @@
         }
       });
 
-      /** Finalize active ruler, remove, channel reorder, or pan drags on pointer release/cancel. */
+      /** Finalize active remove, channel reorder, or pan drags on canvas pointer release/cancel. */
       var onPointerUpOrCancel = function (e) {
         if (!st.dragMode || !sessionMeta) return;
+        if (st.dragMode === "ruler") {
+          finishRulerDrag(e, e.type === "pointercancel");
+          return;
+        }
         try { if (cv.hasPointerCapture && cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId); } catch (err) {}
         var mode = st.dragMode; st.dragMode = null;
         var p = getRelXY(e);
-
-        if (mode === "ruler") {
-          if (st.ruler) {
-            st.ruler.active = false;
-            // Treat sub-3 px clicks as dismissing any prior caliper instead of leaving a zero-width box.
-            if (st.ruler.dragPxX < 3 && st.ruler.dragPxY < 3) {
-              st.ruler = null;
-            }
-          }
-          updateHover(p.x, p.y, e.altKey);
-          scheduleDraw();
-          return;
-        }
 
         if (mode === "remove") {
           var h = hitTestPoint(p.x, p.y);
@@ -1881,7 +2471,7 @@
             scheduleDraw();
             if (opts && opts.onChannelsChanged) opts.onChannelsChanged(st.chs.map(function (x) { return x.name; }));
           }
-          st.removeIdx = -1; updateHover(p.x, p.y, e.altKey); return;
+          st.removeIdx = -1; updateHover(p.x, p.y, e.altKey, e.shiftKey); return;
         }
 
         if (mode === "reorder") {
@@ -1899,12 +2489,12 @@
               if (opts && opts.onChannelsChanged) opts.onChannelsChanged(st.chs.map(function (x) { return x.name; }));
             } else { scheduleDraw(); }
           } else { scheduleDraw(); }
-          updateHover(p.x, p.y, e.altKey); return;
+          updateHover(p.x, p.y, e.altKey, e.shiftKey); return;
         }
 
         if (mode === "pan") {
           var curVs = st.viewStartSec, moved = Math.abs(curVs - st.panStartViewSec);
-          updateHover(p.x, p.y, e.altKey);
+          updateHover(p.x, p.y, e.altKey, e.shiftKey);
           if (moved <= 0.02) { scheduleDraw(); return; }
           snapOrCommitPan(curVs);
         }
@@ -1912,9 +2502,127 @@
 
       cv.addEventListener("pointerup", onPointerUpOrCancel);
       cv.addEventListener("pointercancel", onPointerUpOrCancel);
-      cv.addEventListener("pointerleave", function () {
-        if (!st.dragMode && (st.hoverRemove !== -1 || st.hoverGrip !== -1)) {
-          st.hoverRemove = -1; st.hoverGrip = -1; scheduleDraw();
+
+      var onCanvasLeave = function () {
+        lastPointerClient = null;
+        if (st.dragMode === "ruler") {
+          cv.style.cursor = "default";
+          return;
+        }
+        var hadHover = Boolean(st.rulerHover);
+        st.rulerHover = null;
+        hoverWasSnapped = false;
+        resetRulerPrecision();
+        if (!st.dragMode) {
+          cv.style.cursor = "default";
+          if (st.hoverRemove !== -1 || st.hoverGrip !== -1 || hadHover) {
+            st.hoverRemove = -1; st.hoverGrip = -1; scheduleDraw();
+          }
+        }
+      };
+      cv.addEventListener("pointerleave", onCanvasLeave);
+      cv.addEventListener("mouseleave", onCanvasLeave);
+
+      window.addEventListener("pointermove", function (e) {
+        if (st.dragMode === "ruler" && st.ruler) {
+          updateActiveRulerDrag(e.clientX, e.clientY, e.altKey);
+        }
+      });
+      window.addEventListener("pointerup", function (e) {
+        if (st.dragMode === "ruler") finishRulerDrag(e, false);
+      });
+      window.addEventListener("mouseup", function (e) {
+        if (st.dragMode === "ruler") finishRulerDrag(e, false);
+      });
+      window.addEventListener("pointercancel", function (e) {
+        if (st.dragMode === "ruler") finishRulerDrag(e, true);
+      });
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "Shift") {
+          if (!rulerShiftDown) {
+            rulerShiftDown = true;
+            if (st.rulerMode && !st.dragMode && st.rulerHover) {
+              cancelRulerResync();
+              rulerShiftAnchor = {
+                chIdx: st.rulerHover.chIdx,
+                rawX: st.rulerHover.rawPx,
+                rawY: st.rulerHover.rawPy,
+                effX: st.rulerHover.effPx,
+                effY: st.rulerHover.effPy
+              };
+              scheduleDraw();
+            }
+          }
+          return;
+        }
+        if (e.key === "Alt") {
+          if (!rulerAltDown) {
+            rulerAltDown = true;
+            hoverWasSnapped = false;
+            dragWasSnapped = false;
+            if (st.dragMode === "ruler" && st.ruler) {
+              updateActiveRulerDrag(
+                lastPointerClient ? lastPointerClient.x : (cv.getBoundingClientRect().left + st.ruler.curRawX),
+                lastPointerClient ? lastPointerClient.y : (cv.getBoundingClientRect().top + st.ruler.curRawY),
+                true
+              );
+            } else if (st.rulerMode && !st.dragMode && st.rulerHover) {
+              scheduleDraw();
+            }
+          }
+          return;
+        }
+        if (e.key === "Escape" && !e.defaultPrevented && (st.dragMode === "ruler" || st.ruler)) {
+          e.preventDefault();
+          cancelOrClearRuler();
+        }
+      });
+      window.addEventListener("keyup", function (e) {
+        if (e.key === "Shift") {
+          if (rulerShiftDown) {
+            rulerShiftDown = false;
+            if (st.rulerMode && !st.dragMode && st.rulerHover && rulerShiftAnchor) {
+              var resyncDx = st.rulerHover.effPx - st.rulerHover.rawPx;
+              var resyncDy = st.rulerHover.effPy - st.rulerHover.rawPy;
+              rulerShiftAnchor = null;
+              startRulerResync(resyncDx, resyncDy);
+              scheduleDraw();
+            } else {
+              rulerShiftAnchor = null;
+            }
+          }
+          return;
+        }
+        if (e.key === "Alt") {
+          if (rulerAltDown) {
+            rulerAltDown = false;
+            if (st.dragMode === "ruler" && st.ruler) {
+              updateActiveRulerDrag(
+                lastPointerClient ? lastPointerClient.x : (cv.getBoundingClientRect().left + st.ruler.curRawX),
+                lastPointerClient ? lastPointerClient.y : (cv.getBoundingClientRect().top + st.ruler.curRawY),
+                false
+              );
+            } else if (st.rulerMode && !st.dragMode && st.rulerHover) {
+              scheduleDraw();
+            }
+          }
+        }
+      });
+      window.addEventListener("blur", function () {
+        rulerShiftDown = false;
+        rulerAltDown = false;
+        lastPointerClient = null;
+        hoverWasSnapped = false;
+        dragWasSnapped = false;
+        resetRulerPrecision();
+        if (st.dragMode === "ruler") {
+          finishRulerDrag(null, true);
+          return;
+        }
+        if (st.rulerHover) {
+          st.rulerHover = null;
+          cv.style.cursor = "default";
+          scheduleDraw();
         }
       });
       // Dismiss any persistent caliper measurement when clicking outside the waveform canvas or ruler toggle.
@@ -1929,7 +2637,12 @@
     /** Switch between 1- and 2-column track layouts with an eased track morph animation. */
     function switchCols(newCols) {
       if (!sessionMeta || st.cols === newCols) return;
+      if (st.dragMode === "ruler") st.dragMode = null;
       st.ruler = null;
+      st.rulerHover = null;
+      hoverWasSnapped = false;
+      dragWasSnapped = false;
+      resetRulerPrecision();
       var curChs = st.chs, nCh = curChs ? curChs.length : 0;
       if (nCh <= 1 || !cv || !ctx || !trackBoxes.length || !lastLayout) {
         st.cols = newCols;
@@ -2023,15 +2736,14 @@
 
         for (var ti = 0; ti < nCh; ti++) {
           var tbD = toBoxes[ti], chD = curChs[ti];
-          var isAmpD = (chD.type === "eeg" || chD.type === "eog");
-          var ylD = (isAmpD && st.ampScale > 0) ? st.ampScale : (chD.ylim || 100);
+          var ylD = resolveEffectiveYlim(chD, st.ampScale);
           tctx.save();
           R.drawTrackBackdrop(tctx, {
             wt: wt, vs: vsNow, ws: wsNow,
             hlStart: hlS, hlEnd: hlE,
             xPlot: tbD.xPlot, yTop: tbD.yTop, chH: tbD.chH, plotW: tbD.plotW,
             epLineBnds: bndList,
-            show75Guide: st.show75Guide, chType: chD.type, yl: ylD
+            show75Guide: st.show75Guide, chType: chD.type, isEog: isEogChannel(chD), yl: ylD
           });
           tctx.restore();
         }
@@ -2165,25 +2877,96 @@
     if (rulerBtn) {
       rulerBtn.onclick = function () {
         st.rulerMode = !st.rulerMode;
-        if (!st.rulerMode) st.ruler = null;
+        if (!st.rulerMode) {
+          if (st.dragMode === "ruler") st.dragMode = null;
+          st.ruler = null;
+          st.rulerHover = null;
+          hoverWasSnapped = false;
+          dragWasSnapped = false;
+          resetRulerPrecision();
+          if (cv) cv.style.cursor = "default";
+        }
         syncHeaderUI();
         scheduleDraw();
       };
     }
 
-    /** Switch window duration (`30`/`60`/`90` s), pre-baking target tiles and animating a smooth horizontal zoom. */
+    /** Incrementally bake any uncached post-zoom tiles across rAF frames while blitting GPU-scaled fallbacks. */
+    function startWinRefineOrDraw(fallbackWin) {
+      if (!sessionMeta || !lastLayout) {
+        drawCanvas();
+        return;
+      }
+      var colsNow = (st.chs.length > 1 && st.cols === 2) ? 2 : 1;
+      var missingSpecs = buildMissingTileSpecs(st.viewStartSec, st.winSec, colsNow, st.winSec, st.hlEp);
+      var readySpecs = [];
+      for (var i = 0; i < missingSpecs.length; i++) {
+        if (isEpochCachedAllCh(missingSpecs[i].ep, st.chs)) readySpecs.push(missingSpecs[i]);
+      }
+      if (!readySpecs.length) {
+        drawCanvas();
+        return;
+      }
+      readySpecs.sort(function (a, b) {
+        var aHasFb = findBestCachedTile(a.ep, a.col, fallbackWin, st.winSec) ? 1 : 0;
+        var bHasFb = findBestCachedTile(b.ep, b.col, fallbackWin, st.winSec) ? 1 : 0;
+        if (aHasFb !== bHasFb) return aHasFb - bHasFb;
+        return Math.abs(a.ep - st.hlEp) - Math.abs(b.ep - st.hlEp);
+      });
+      var pendingSet = new Set();
+      for (var pi = 0; pi < readySpecs.length; pi++) {
+        pendingSet.add(readySpecs[pi].ep + "|" + readySpecs[pi].col);
+      }
+      var q = createIncrementalTileQueue(readySpecs, lastLayout, st.winSec, { stopAfterTile: true });
+      winRefineState = { queue: q, fallbackWin: fallbackWin, pendingSet: pendingSet, rafId: null };
+      drawCanvas();
+      function stepRefine() {
+        if (!winRefineState || winRefineState.queue !== q) return;
+        winRefineState.rafId = null;
+        if (!sessionMeta || !lastLayout) {
+          q.abort();
+          winRefineState = null;
+          return;
+        }
+        ensureTileConfig(lastLayout);
+        if (!winRefineState || winRefineState.queue !== q) return;
+        var done = q.step(3.0);
+        if (done || q.isDone()) {
+          winRefineState = null;
+          drawCanvas();
+          return;
+        }
+        drawCanvas();
+        if (winRefineState && winRefineState.queue === q) {
+          winRefineState.rafId = requestAnimationFrame(stepRefine);
+        }
+      }
+      winRefineState.rafId = requestAnimationFrame(stepRefine);
+    }
+
+    /** Switch window duration (`30`/`60`/`90` s) with a smooth geometric zoom and deferred tile refinement. */
     function switchWin(nw) {
       if (!sessionMeta || st.winSec === nw) return;
+      if (st.dragMode === "ruler") st.dragMode = null;
       st.ruler = null;
+      st.rulerHover = null;
+      hoverWasSnapped = false;
+      dragWasSnapped = false;
+      resetRulerPrecision();
+      var prevTargetWin = st.winSec;
+      var prevTargetVs = st.viewStartSec;
+      var oldWin = winAnim ? winAnim.curWin : prevTargetWin;
+      var oldVs = winAnim ? winAnim.curVs : prevTargetVs;
+      var srcWinKey = (winAnim && winAnim.srcWin && winAnim.srcWin !== nw) ? winAnim.srcWin : prevTargetWin;
+      var ep = st.hlEp;
       stopSnapAnim();
       cancelAmpRebake();
-      var oldWin = st.winSec, oldVs = st.viewStartSec, ep = st.hlEp;
-      var oldAlign = alignedViewSec(ep, oldWin);
+      var oldAlign = alignedViewSec(ep, prevTargetWin);
       var targetVs;
-      if (Math.abs(oldVs - oldAlign) < 0.05) {
+      if (Math.abs(prevTargetVs - oldAlign) < 0.05) {
         targetVs = alignedViewSec(ep, nw);
       } else {
-        var mid = oldVs + 0.5 * oldWin;
+        var mid = prevTargetVs + 0.5 * prevTargetWin;
         st.winSec = nw;
         targetVs = clampViewSec(mid - 0.5 * nw);
       }
@@ -2191,10 +2974,7 @@
       st.viewStartSec = targetVs;
       saveSessionView();
       syncHeaderUI();
-      requestWindowEpochs(targetVs, 0);
-
-      var colsNow = (st.chs.length > 1 && st.cols === 2) ? 2 : 1;
-      var bakeQueue = buildMissingTileSpecs(targetVs, nw, colsNow, nw, ep);
+      requestWindowEpochs(targetVs, 0, true);
 
       var animW = lastLayout ? lastLayout.W : (cv ? cv.clientWidth : 0);
       var animH = lastLayout ? lastLayout.H : (cv ? cv.clientHeight : 0);
@@ -2207,33 +2987,33 @@
         dpr: animDpr,
         isFS: animIsFS,
         toWin: nw,
-        srcWin: oldWin,
+        srcWin: srcWinKey,
         curWin: oldWin,
         curVs: oldVs,
         pFrac: 0,
         tileFadeStart: {}
       };
-      // Bake replacement zoom tiles incrementally within a 2.2 ms/frame budget during the 210 ms transition.
-      activeBakeQueue = (bakeQueue.length && lastLayout) ? createIncrementalTileQueue(bakeQueue, lastLayout, nw) : null;
-      var t0 = null, dur = 210;
+      var prevTs = performance.now(), elapsed = 0, dur = 220;
       function animWinZoom(now) {
         if (!sessionMeta || !winAnim) { winAnim = null; snapAnimId = null; return; }
-        if (t0 === null) t0 = now;
-        var pFrac = Math.min(1, (now - t0) / dur);
+        var rawDt = now - prevTs;
+        prevTs = now;
+        var dt = (rawDt > 0 && rawDt < 1000) ? Math.min(32, rawDt) : 16;
+        elapsed += dt;
+        var pFrac = Math.min(1, elapsed / dur);
         if (pFrac >= 1) {
-          if (activeBakeQueue) { activeBakeQueue.abort(); activeBakeQueue = null; }
+          var finishedSrcWin = winAnim.srcWin;
           winAnim = null;
           snapAnimId = null;
-          drawCanvas();
+          startWinRefineOrDraw(finishedSrcWin);
           return;
         }
-        var ease = easeInOutCubic(pFrac);
+        var ease = 1 - Math.pow(1 - pFrac, 3);
+        var curWin = oldWin * Math.pow(nw / Math.max(1e-6, oldWin), ease);
+        var winFrac = Math.abs(nw - oldWin) > 1e-6 ? ((curWin - oldWin) / (nw - oldWin)) : ease;
         winAnim.pFrac = pFrac;
-        winAnim.curWin = oldWin + (nw - oldWin) * ease;
-        winAnim.curVs = oldVs + (targetVs - oldVs) * ease;
-        if (activeBakeQueue && !activeBakeQueue.isDone()) {
-          activeBakeQueue.step(2.2);
-        }
+        winAnim.curWin = curWin;
+        winAnim.curVs = oldVs + (targetVs - oldVs) * winFrac;
         drawCanvas();
         snapAnimId = requestAnimationFrame(animWinZoom);
       }
@@ -2281,6 +3061,8 @@
         if (colSnapCv) { colSnapCv.width = 0; colSnapCv.height = 0; }
         if (colTargetCv) { colTargetCv.width = 0; colTargetCv.height = 0; }
         if (jumpSnapCv) { jumpSnapCv.width = 0; jumpSnapCv.height = 0; }
+        if (tileWarmCv) { tileWarmCv.width = 0; tileWarmCv.height = 0; tileWarmCv = null; tileWarmCtx = null; }
+        prebakeDirty = false;
         sessionGen++;
         epochCache.clear();
         tileCache.clear();
@@ -2338,7 +3120,11 @@
         }
         st.hlEp = Math.max(0, Math.min(sessionMeta.nEp - 1, activeEp || 0));
         st.viewStartSec = alignedViewSec(st.hlEp, st.winSec);
-        st.dragMode = null; st.hoverRemove = -1; st.hoverGrip = -1; st.ruler = null;
+        st.dragMode = null; st.hoverRemove = -1; st.hoverGrip = -1; st.ruler = null; st.rulerHover = null;
+        hoverWasSnapped = false;
+        dragWasSnapped = false;
+        resetRulerPrecision();
+        if (cv) cv.style.cursor = "default";
         saveSessionView();
         refreshCanvasMetrics();
         drawCanvas();
@@ -2487,11 +3273,13 @@
         return st.chs.map(function (c) { return c.name; });
       },
 
-      /** Step the EEG/EOG amplitude scale up (`delta > 0`) or down (`delta < 0`) across fixed presets. */
+      /** Step the EEG/EOG amplitude scale down (`delta > 0`) or up (`delta < 0`) across `#onera_amp_scale` options (including Auto). */
       stepAmpScale: function (delta) {
         if (!sessionMeta || !delta) return;
-        var presets = getFixedAmpPresets();
-        var nv = resolveAmpStepTarget(Number(st.ampScale || 0), delta, presets, getActiveAutoEegYlim());
+        var options = getAmpScaleOptions();
+        var rawScale = Number(st.ampScale);
+        var cur = (isFinite(rawScale) && rawScale > 0) ? rawScale : 0;
+        var nv = resolveAmpStepTarget(cur, delta, options);
         if (nv !== st.ampScale) {
           triggerAmpScaleChange(nv);
         }
@@ -2509,17 +3297,14 @@
         scheduleDraw();
       },
 
-      /** Return true when a caliper measurement is currently drawn on the waveform canvas. */
+      /** Return true when a caliper measurement or active ruler drag is present on the waveform canvas. */
       hasRuler: function () {
-        return Boolean(st.ruler);
+        return Boolean(st.ruler || st.dragMode === "ruler");
       },
 
-      /** Clear the active caliper measurement overlay and schedule a redraw. */
+      /** Clear the active caliper measurement or cancel an in-progress ruler drag and schedule a redraw. */
       clearRuler: function () {
-        if (st.ruler) {
-          st.ruler = null;
-          scheduleDraw();
-        }
+        cancelOrClearRuler();
       }
     };
   }

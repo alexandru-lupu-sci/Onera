@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      var t = "light";
+      try {
+        var q = new URLSearchParams(window.location.search || "").get("theme");
+        if (q === "light" || q === "night" || q === "dark") {
+          t = q;
+          try { localStorage.setItem("onera-theme-v2", q); } catch (e) {}
+        } else {
+          var s = localStorage.getItem("onera-theme-v2");
+          if (s === "light" || s === "night" || s === "dark") t = s;
+        }
+      } catch (e) {}
+      var r = document.documentElement;
+      r.dataset.theme = t;
+      r.classList.toggle("dark", t === "dark");
+      r.classList.toggle("night", t === "night");
+    })();
+  </script>
+  <style>
+    :where(html, body) { background-color: #f6f7f9; color: #1e242c; }
+    :where(html[data-theme="night"], html[data-theme="night"] body) { background-color: #0e141f; color: #e8edf5; }
+    :where(html[data-theme="dark"], html[data-theme="dark"] body) { background-color: #000000; color: #d4d8de; }
+  </style>
+  <title>Onera MarkerEditor</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/shared/base.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 1. Centered Hero Header -->
+    <header id="app_header" class="onera-card app-header">
+      <div class="header-top-grid">
+        <div class="header-left-slot">
+          <span id="app_version_pill" class="version-badge">v1.0.0</span>
+          <button type="button" id="update_available_pill" class="update-pill hidden" title="A newer release of Onera is available">
+            <span class="update-pill-dot" aria-hidden="true"></span>
+            <span id="update_pill_label">Update available</span>
+          </button>
+        </div>
+        <div class="header-brand">
+          <h1 class="app-title">Onera MarkerEditor</h1>
+          <div class="app-subtitle">View, edit, rename and convert EEG/PSG marker files.</div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="toggle_about_btn" class="btn">About</button>
+          <button type="button" id="theme_toggle_btn" class="btn" title="Theme: Light · Click for Night"></button>
+        </div>
+      </div>
+
+      <div id="about_panel" class="about-panel hidden">
+        <div class="about-grid">
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">Original files stay untouched</span></div>
+            <p>Input folder is read-only. Your modifications are always saved as copies into a separate folder.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">Fast on large folders</span></div>
+            <p>Reads headers and markers from <code>.vhdr</code>, <code>.vmrk</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, <code>.gdf</code>, <code>.Markers</code>, <code>_events.tsv</code>, and <code>_annotations.csv</code>.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">Edit Markers</span></div>
+            <p>Inspect markers on a timeline and rename or remove labels in one file, selected files, or the whole folder.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">Format conversion</span></div>
+            <p>Keep the input format or convert to another supported format.</p>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 2. Top Setup Bar (Non-Destructive Paths) -->
+    <section class="onera-card setup-card" aria-label="Folder Setup">
+      <div class="setup-grid">
+        <div class="field">
+          <label class="field-label" for="input_dir_input">Input Folder containing Markers(read-only)</label>
+          <div class="input-action-row">
+            <input id="input_dir_input" type="text" class="text-input" value="" placeholder="/path/to/eeg_or_marker_folder" />
+            <button type="button" id="browse_input_dir_btn" class="btn onera-browse-btn" data-browse-target="input_dir_input" data-browse-title="Select Input Folder">Browse</button>
+            <button type="button" id="scan_btn" class="btn btn-sky">Scan Folder</button>
+            <button type="button" id="scan_stop_btn" class="btn btn-coral hidden">Stop Scan</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="output_dir_input">Output Folder (separate copy)</label>
+          <div class="onera-path-row">
+            <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/output_folder" />
+            <button type="button" id="browse_output_dir_btn" class="btn onera-browse-btn" data-browse-target="output_dir_input" data-browse-title="Select Output Folder">Browse</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="dir_collision_banner" class="dir-collision-banner hidden" role="alert">
+        <span class="dir-collision-text">
+          <strong>Read-only source protection:</strong> Output folder matches Input Folder. Export is disabled until you choose a separate folder.
+        </span>
+        <button type="button" id="use_edited_subfolder_btn" class="btn btn-sm dir-collision-btn">Use &ldquo;onera_edited&rdquo; subfolder</button>
+      </div>
+
+      <div id="scan_progress_panel" class="progress-panel hidden">
+        <div class="progress-head">
+          <span id="scan_progress_msg">Scanning folder...</span>
+          <div class="progress-meta">
+            <span id="scan_progress_counts"></span>
+            <span id="scan_progress_pct">0%</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="scan_progress_fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="scan_callout" class="onera-callout hidden"></div>
+    </section>
+
+    <!-- 3. Compact Two-Pane Minimalistic Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Pane: File List & Scope Selector -->
+      <aside class="onera-card files-pane" aria-label="Files and Scope">
+        <div class="pane-head">
+          <h2>Files &amp; Scope</h2>
+          <span id="files_count_badge" class="count-pill">0 files</span>
+        </div>
+
+        <div class="scope-segmented" role="group" aria-label="Edit and Export Scope">
+          <button type="button" id="scope_single_btn" class="scope-btn" data-scope="single">Active File</button>
+          <button type="button" id="scope_selected_btn" class="scope-btn" data-scope="selected">Selected (0)</button>
+          <button type="button" id="scope_all_btn" class="scope-btn is-active" data-scope="all">All (0)</button>
+        </div>
+
+        <div class="files-toolbar">
+          <input id="file_filter_input" type="text" class="text-input text-input-sm" placeholder="Filter files..." aria-label="Filter files" />
+          <div class="onera-ctrl-grp">
+            <button type="button" id="select_all_files_btn" class="onera-ctrl-btn" title="Select all visible files">All</button>
+            <button type="button" id="select_none_files_btn" class="onera-ctrl-btn" title="Clear visible file selection">None</button>
+            <button type="button" id="select_invert_files_btn" class="onera-ctrl-btn" title="Invert visible file selection">Invert</button>
+          </div>
+        </div>
+
+        <div id="file_list" class="file-list" role="listbox" aria-label="Discovered files">
+          <div class="empty-state">Enter an Input Folder and click <strong>Scan Folder</strong>.</div>
+        </div>
+      </aside>
+
+      <!-- Right Pane: Timeline + Unified Marker Inventory -->
+      <div class="right-pane">
+        <!-- X-Axis Marker Timeline -->
+        <section class="onera-card timeline-card" aria-label="Marker Timeline">
+          <div class="timeline-head">
+            <div class="timeline-title-group">
+              <h2 id="active_file_title">No file selected</h2>
+              <div id="active_file_meta" class="meta-chips"></div>
+            </div>
+            <div class="timeline-controls">
+              <label id="sleep_stages_toggle_wrap" class="stage-toggle" title="Show sleep stage epochs along the X-axis">
+                <input type="checkbox" id="toggle_sleep_stages" />
+                <span id="sleep_stages_label">Show Sleep Stages</span>
+              </label>
+              <span id="timeline_zoom_badge" class="count-pill" title="Current horizontal zoom">1.0&times;</span>
+              <button type="button" id="timeline_reset_btn" class="onera-ctrl-btn is-standalone" disabled>Reset Zoom</button>
+            </div>
+          </div>
+
+          <div id="timeline_wrap" class="timeline-wrap">
+            <canvas id="timeline_canvas"></canvas>
+            <div id="timeline_empty" class="timeline-empty">Scan a folder and select a file to inspect its marker timeline.</div>
+            <div id="timeline_tip" class="timeline-tip hidden" role="tooltip"></div>
+          </div>
+
+          <div id="timeline_footer" class="timeline-footer hidden">
+            <div id="timeline_overview_track" class="timeline-overview-track" title="Click or drag to pan the visible time window">
+              <div id="timeline_overview_thumb" class="timeline-overview-thumb"></div>
+            </div>
+            <span id="timeline_window_readout" class="timeline-window-readout">00:00 &ndash; 00:00</span>
+            <div id="sleep_stage_legend" class="stage-legend hidden" aria-label="Sleep stage colors">
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#3b82f6"></span>W</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#2dd4bf"></span>N1</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#10b981"></span>N2</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#6366f1"></span>N3</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#f59e0b"></span>REM</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#ef4444"></span>ART</span>
+            </div>
+          </div>
+
+          <div id="instance_action_bar" class="instance-action-bar hidden" role="region" aria-label="Selected marker instance">
+            <div class="inst-bar-info">
+              <span id="inst_bar_swatch" class="tip-swatch"></span>
+              <span id="inst_bar_label" class="inst-bar-label"></span>
+              <span id="inst_bar_time" class="inst-bar-time"></span>
+            </div>
+            <div class="inst-bar-controls">
+              <input id="inst_rename_input" type="text" class="text-input text-input-sm inst-bar-input" placeholder="Rename instance..." aria-label="Rename selected marker instance" />
+              <button type="button" id="inst_validate_btn" class="btn btn-sm validate-btn" disabled>Validate</button>
+              <button type="button" id="inst_remove_btn" class="btn btn-sm remove-toggle-btn">Remove</button>
+              <button type="button" id="inst_revert_btn" class="btn btn-sm hidden">Revert</button>
+              <button type="button" id="inst_clear_btn" class="btn btn-sm" title="Clear instance selection (Esc)">Done</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Unified Marker Inventory & Batch Rename / Remove -->
+        <section class="onera-card inventory-card" aria-label="Marker Inventory and Batch Edits">
+          <div class="inventory-head">
+            <div class="inventory-title-group">
+              <h2>Marker Inventory</h2>
+              <span id="inventory_scope_badge" class="count-pill">All (0)</span>
+            </div>
+            <div class="inventory-controls">
+              <input id="label_filter_input" type="text" class="text-input text-input-sm" placeholder="Filter labels..." aria-label="Filter marker labels" />
+              <button type="button" id="undo_btn" class="btn btn-sm" disabled title="Undo last edit (Ctrl+Z)">Undo</button>
+              <button type="button" id="reset_edits_btn" class="btn btn-sm" disabled>Reset All Changes</button>
+            </div>
+          </div>
+
+          <div class="inventory-table-wrap">
+            <table id="inventory_table" class="inventory-table">
+              <thead>
+                <tr>
+                  <th class="col-swatch" aria-label="Color"></th>
+                  <th class="col-label">Marker Label</th>
+                  <th class="col-count">Count</th>
+                  <th class="col-rename">Rename To</th>
+                  <th class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="inventory_tbody"></tbody>
+            </table>
+            <div id="inventory_empty" class="empty-state">No markers in the current scope yet.</div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 4. Minimal Export Footer Bar -->
+    <footer class="onera-card export-bar" aria-label="Export Controls">
+      <div class="export-row">
+        <div class="export-format-group">
+          <label class="field-label" for="export_format_select">Export Format</label>
+          <select id="export_format_select" class="select-input export-format-select">
+            <option value="same_as_input" selected>Same as Input</option>
+            <optgroup label="Marker Formats">
+              <option value="vmrk">BrainVision Marker (.vmrk)</option>
+              <option value="markers">BrainVision Analyzer (.Markers)</option>
+              <option value="bids_tsv">BIDS Events (*_events.tsv)</option>
+              <option value="mne_csv">MNE Annotations (*_annotations.csv)</option>
+            </optgroup>
+            <optgroup label="Recording Formats">
+              <option value="brainvision">BrainVision (.vhdr + .vmrk + .eeg)</option>
+              <option value="edf">EDF (.edf)</option>
+              <option value="fif">FIF (.fif)</option>
+            </optgroup>
+          </select>
+        </div>
+
+        <div id="export_name_group" class="export-name-group">
+          <label class="field-label" id="export_name_label" for="export_name_input">Output Filename</label>
+          <div class="export-name-input-wrap">
+            <input id="export_name_input" type="text" class="text-input text-input-sm export-name-input" placeholder="" aria-label="Output filename or suffix" />
+            <span id="export_ext_badge" class="export-ext-badge hidden"></span>
+          </div>
+        </div>
+
+        <label id="bv_sidecar_wrap" class="check-label bv-sidecar-toggle hidden" title="Export only edited .vmrk files without duplicating large .eeg files">
+          <input type="checkbox" id="bv_sidecar_only" checked />
+          <span>Marker sidecars only (fast, don&rsquo;t copy raw .eeg)</span>
+        </label>
+
+        <div class="export-actions-group">
+          <span id="pending_summary" class="pending-summary">0 files</span>
+          <button type="button" id="export_btn" class="btn btn-sage" disabled>Export Copy to Output Folder</button>
+          <button type="button" id="export_stop_btn" class="btn btn-coral hidden">Stop</button>
+        </div>
+      </div>
+
+      <div id="export_progress_panel" class="progress-panel hidden">
+        <div class="progress-head">
+          <span id="export_progress_msg">Exporting...</span>
+          <div class="progress-meta">
+            <span id="export_progress_eta"></span>
+            <span id="export_progress_pct">0%</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="export_progress_fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="export_callout" class="onera-callout hidden"></div>
+    </footer>
+  </div>
+
+  <script src="/shared/ui_common.js"></script>
+  <script src="/static/timeline.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

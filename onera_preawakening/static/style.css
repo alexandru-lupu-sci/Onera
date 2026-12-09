@@ -1979,6 +1979,75 @@ html {
   box-shadow: none;
 }
 
+.plot-tooltip.art-bar-tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 180;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.98);
+  color: var(--onera-fg);
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.plot-tooltip.art-bar-tooltip .tip-divider {
+  border-top-color: rgba(30, 36, 44, 0.12);
+}
+
+.plot-tooltip.art-bar-tooltip .tip-muted {
+  color: var(--onera-muted);
+  opacity: 1;
+}
+
+.plot-tooltip.art-bar-tooltip code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #eef2f6;
+  color: #1e242c;
+}
+
+[data-theme="night"] .plot-tooltip.art-bar-tooltip,
+.night .plot-tooltip.art-bar-tooltip {
+  background: rgba(20, 27, 40, 0.98);
+  color: var(--onera-fg);
+  border-color: #334663;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+}
+
+[data-theme="night"] .plot-tooltip.art-bar-tooltip .tip-divider,
+.night .plot-tooltip.art-bar-tooltip .tip-divider {
+  border-top-color: rgba(148, 168, 196, 0.22);
+}
+
+[data-theme="night"] .plot-tooltip.art-bar-tooltip code,
+.night .plot-tooltip.art-bar-tooltip code {
+  background: #1f2b3f;
+  color: #e8edf5;
+}
+
+[data-theme="dark"] .plot-tooltip.art-bar-tooltip,
+.dark .plot-tooltip.art-bar-tooltip {
+  background: rgba(11, 13, 17, 0.98);
+  color: var(--onera-fg);
+  border-color: #2c313c;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="dark"] .plot-tooltip.art-bar-tooltip .tip-divider,
+.dark .plot-tooltip.art-bar-tooltip .tip-divider {
+  border-top-color: rgba(212, 216, 222, 0.16);
+}
+
+[data-theme="dark"] .plot-tooltip.art-bar-tooltip code,
+.dark .plot-tooltip.art-bar-tooltip code {
+  background: #181b22;
+  color: #d4d8de;
+}
+
 .group-divider {
   border: none;
   border-top: 1px solid var(--onera-border);
