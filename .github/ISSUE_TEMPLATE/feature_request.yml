@@ -10,6 +10,7 @@ body:
       options:
         - Onera SleepScorer
         - Onera Pre-Awakening
+        - Onera MarkerEditor
         - Onera Hub
         - New Tool / General
     validations:

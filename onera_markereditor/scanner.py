@@ -11,25 +11,10 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any
 
-# Must precede `import mne` to avoid Numba JIT startup overhead.
-os.environ.setdefault("MNE_USE_NUMBA", "false")
-
-import mne  # noqa: E402
-
-mne.set_log_level("ERROR")
-
-from onera_common.eeg_shared import (  # noqa: E402
-    SUPPORTED_EEG_EXTS,
-    detect_vhdr_metadata,
-    get_recording_stem,
-    natural_sort_key,
-    parse_stage_and_ma,
-    read_brainvision_markers,
-    read_raw_eeg,
-)
-from onera_common.path_safety import normalize_comparable_path  # noqa: E402
+from onera_common.path_safety import normalize_comparable_path
 
 SUPPORTED_INPUT_FORMATS = (
     "vhdr",
@@ -63,6 +48,13 @@ _SYMBOLIC_STAGE_TOKENS = frozenset({
     "UNS", "UNSCORED", "?",
 })
 
+_UNAMBIGUOUS_STAGE_TOKENS = frozenset({"WAKE", "N1", "N2", "N3", "REM"})
+_PAIR_SUFFIX_RE = re.compile(
+    r"(?:(?:_|-)(?:events|annotations|hypnogram|annot|stages|scored|scoring|markers))$",
+    re.IGNORECASE,
+)
+_BIDS_MODALITY_RE = re.compile(r"_(?:eeg|ieeg|meg|psg)$", re.IGNORECASE)
+
 _SCORING_STATUS_TOKENS = frozenset({
     "auto",
     "manual",
@@ -79,6 +71,106 @@ _SCORING_STATUS_TOKENS = frozenset({
 
 _RE_MARKER_HZ = re.compile(r"Sampling\s*rate\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*Hz", re.IGNORECASE)
 _RE_MARKER_MS = re.compile(r"SamplingInterval\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*ms", re.IGNORECASE)
+_RE_CODEPAGE = re.compile(r"(?im)^[ \t]*Codepage[ \t]*=[ \t]*([^\r\n]+)")
+_RE_MK_PREFIX = re.compile(r"^Mk\d+=", re.IGNORECASE)
+
+SUPPORTED_EEG_EXTS = (".vhdr", ".edf", ".bdf", ".fif", ".set", ".gdf")
+_BV_BINARY_SAMPLE_BYTES: dict[str, int] = {
+    "INT_16": 2,
+    "INT_32": 4,
+    "IEEE_FLOAT_32": 4,
+}
+_BV_VALID_ORIENTATIONS = frozenset({"MULTIPLEXED", "VECTORIZED"})
+_STAGE_ALIASES = {
+    "W": "W",
+    "WAKE": "W",
+    "0": "W",
+    "N1": "N1",
+    "S1": "N1",
+    "1": "N1",
+    "N2": "N2",
+    "S2": "N2",
+    "2": "N2",
+    "N3": "N3",
+    "S3": "N3",
+    "3": "N3",
+    "S4": "S4",
+    "4": "S4",
+    "REM": "REM",
+    "R": "REM",
+    "5": "REM",
+    "ART": "ART",
+    "MT": "ART",
+    "MOVEMENT": "ART",
+    "MOVEMENT TIME": "ART",
+    "8": "ART",
+    "?": "UNS",
+    "UNS": "UNS",
+    "UNSCORED": "UNS",
+    "-1": "UNS",
+    "NAN": "UNS",
+}
+
+_mne_import_lock = threading.Lock()
+_mne_mod: Any = None
+_read_raw_eeg_fn: Callable[..., Any] | None = None
+
+
+def _get_mne() -> Any:
+    """Lazily import ``mne`` on first non-fast-path EEG read or annotation fallback."""
+    global _mne_mod
+    if _mne_mod is not None:
+        return _mne_mod
+    with _mne_import_lock:
+        if _mne_mod is None:
+            os.environ.setdefault("MNE_USE_NUMBA", "false")
+            import mne  # noqa: WPS433
+
+            mne.set_log_level("ERROR")
+            _mne_mod = mne
+    return _mne_mod
+
+
+def _get_read_raw_eeg() -> Callable[..., Any]:
+    """Lazily import ``onera_common.eeg_shared.read_raw_eeg`` when needed."""
+    global _read_raw_eeg_fn
+    if _read_raw_eeg_fn is not None:
+        return _read_raw_eeg_fn
+    with _mne_import_lock:
+        if _read_raw_eeg_fn is None:
+            os.environ.setdefault("MNE_USE_NUMBA", "false")
+            from onera_common.eeg_shared import read_raw_eeg  # noqa: WPS433
+
+            _read_raw_eeg_fn = read_raw_eeg
+    return _read_raw_eeg_fn
+
+
+def get_recording_stem(filepath: str | Path) -> str:
+    """Return filename stem, stripping compound ``.fif.gz`` extension when present."""
+    name = Path(filepath).name
+    if name.lower().endswith(".fif.gz"):
+        return name[:-7]
+    return Path(filepath).stem
+
+
+def natural_sort_key(text: object) -> tuple:
+    """Sort strings naturally with numeric segments ordered numerically."""
+    return tuple(
+        (0, int(tok), "") if tok.isdigit() else (1, 0, tok.lower())
+        for tok in re.split(r"(\d+)", str(text))
+        if tok
+    )
+
+
+def parse_stage_and_ma(token: object) -> tuple[str | None, bool]:
+    """Parse a stage label with optional ``Sleep stage`` prefix and ``+MA`` suffix."""
+    s = str(token or "").strip()
+    s = re.sub(r"^Sleep\s*stage\s*[:\s]+", "", s, flags=re.IGNORECASE).strip()
+    has_ma = bool(re.search(r"\s*\+\s*MA\s*$", s, re.IGNORECASE))
+    if has_ma:
+        s = re.sub(r"\s*\+\s*MA\s*$", "", s, flags=re.IGNORECASE).strip()
+    canon = _STAGE_ALIASES.get(s.upper())
+    return canon, has_ma
 
 
 class ScanCancelledError(Exception):
@@ -109,16 +201,16 @@ def format_start_time(dt: datetime.datetime | None) -> tuple[str | None, str | N
 
 
 def _parse_bv_segment_date(raw_date: str) -> datetime.datetime | None:
-    """Parse BrainVision ``New Segment`` date string ``YYYYMMDDHHMMSS[uuuuuu]`` into a ``datetime``."""
+    """Parse BrainVision ``New Segment`` date string ``YYYYMMDDHHMMSS[uuuuuu]`` into a UTC ``datetime``."""
     cleaned = re.sub(r"\D", "", str(raw_date or "").strip())
-    if len(cleaned) < 14:
+    if len(cleaned) < 14 or set(cleaned) == {"0"}:
         return None
     try:
         base = datetime.datetime.strptime(cleaned[:14], "%Y%m%d%H%M%S")
-        if len(cleaned) >= 20:
-            us = int(cleaned[14:20])
+        if len(cleaned) > 14:
+            us = int(cleaned[14:20].ljust(6, "0"))
             base = base.replace(microsecond=us)
-        return base
+        return base.replace(tzinfo=datetime.timezone.utc)
     except Exception:
         return None
 
@@ -164,61 +256,179 @@ def is_sleep_stage_marker(
         if canon is not None:
             return True
 
+    has_ma = bool(re.search(r"\s*\+\s*MA\s*$", d_str, re.IGNORECASE))
     base = re.sub(r"\s*\+\s*MA\s*$", "", d_str, flags=re.IGNORECASE).strip().upper()
     if base in _SYMBOLIC_STAGE_TOKENS:
-        if duration_sec is None or duration_sec >= 15.0:
+        if (
+            base in _UNAMBIGUOUS_STAGE_TOKENS
+            or has_ma
+            or duration_sec is None
+            or duration_sec >= 15.0
+        ):
             return parse_stage_and_ma(d_str)[0] is not None
     return False
 
 
-def _resolve_vhdr_companions(vhdr_path: Path) -> tuple[Path | None, Path | None, dict[str, Any]]:
+def _decode_bv_bytes(raw: bytes) -> str:
+    """Decode BrainVision header/marker bytes honoring ``Codepage=`` with UTF-8/Latin-1 fallback."""
+    ascii_head = raw.decode("ascii", "ignore")
+    m_cp = _RE_CODEPAGE.search(ascii_head)
+    codepage = m_cp.group(1).strip() if m_cp else "utf-8"
+    if codepage.upper() == "ANSI":
+        codepage = "cp1252"
+    for enc in (codepage, "utf-8", "latin-1"):
+        try:
+            return raw.decode(enc).lstrip("\ufeff")
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="ignore").lstrip("\ufeff")
+
+
+def parse_vhdr_header(vhdr_path: Path) -> dict[str, Any]:
+    """Parse BrainVision ``.vhdr`` metadata in a single pure-Python pass."""
+    meta: dict[str, Any] = {
+        "sfreq": None,
+        "sampling_interval_us": None,
+        "marker_file": None,
+        "marker_file_raw": None,
+        "data_file": None,
+        "data_file_raw": None,
+        "data_format": None,
+        "data_orientation": None,
+        "binary_format": None,
+        "sample_bytes": None,
+        "n_channels": None,
+        "data_points": None,
+        "fast_path_ok": False,
+    }
+    try:
+        text = _decode_bv_bytes(vhdr_path.read_bytes())
+    except Exception:
+        return meta
+
+    section = ""
+    for raw_line in text.splitlines():
+        ls = raw_line.strip()
+        if not ls or ls.startswith(";"):
+            continue
+        if ls.startswith("[") and ls.endswith("]"):
+            section = ls[1:-1].strip().lower()
+            if section == "comment":
+                break
+            continue
+        if "=" not in ls:
+            continue
+        key, val = ls.split("=", 1)
+        k_low = key.strip().lower()
+        v_str = val.strip()
+
+        if section == "common infos":
+            if k_low == "datafile" and v_str:
+                meta["data_file_raw"] = v_str
+                meta["data_file"] = re.split(r"[/\\]", v_str)[-1].strip()
+            elif k_low == "markerfile" and v_str:
+                meta["marker_file_raw"] = v_str
+                meta["marker_file"] = re.split(r"[/\\]", v_str)[-1].strip()
+            elif k_low == "dataformat" and v_str:
+                meta["data_format"] = v_str.upper()
+            elif k_low == "dataorientation" and v_str:
+                meta["data_orientation"] = v_str.upper()
+            elif k_low == "numberofchannels" and v_str:
+                try:
+                    nch = int(v_str)
+                    if nch > 0:
+                        meta["n_channels"] = nch
+                except Exception:
+                    pass
+            elif k_low == "samplinginterval" and v_str:
+                try:
+                    us = float(v_str)
+                    if math.isfinite(us) and us > 0:
+                        meta["sampling_interval_us"] = us
+                        meta["sfreq"] = _clean_sfreq(1_000_000.0 / us)
+                except Exception:
+                    pass
+            elif k_low == "datapoints" and v_str:
+                try:
+                    dp = int(float(v_str))
+                    if dp > 0:
+                        meta["data_points"] = dp
+                except Exception:
+                    pass
+        elif section == "binary infos":
+            if k_low == "binaryformat" and v_str:
+                bf = v_str.upper()
+                meta["binary_format"] = bf
+                meta["sample_bytes"] = _BV_BINARY_SAMPLE_BYTES.get(bf)
+
+    meta["fast_path_ok"] = bool(
+        meta["data_format"] == "BINARY"
+        and meta["data_orientation"] in _BV_VALID_ORIENTATIONS
+        and meta["sample_bytes"] is not None
+        and meta["n_channels"] is not None
+        and int(meta["n_channels"]) > 0
+        and meta["sfreq"] is not None
+    )
+    return meta
+
+
+def _resolve_vhdr_companions(
+    vhdr_path: Path,
+    dir_files_lower: dict[str, str] | None = None,
+) -> tuple[Path | None, Path | None, dict[str, Any]]:
     """Resolve companion ``.vmrk`` and binary data file (``.eeg``) for a ``.vhdr`` file."""
-    meta = detect_vhdr_metadata(vhdr_path)
+    meta = parse_vhdr_header(vhdr_path)
     parent = vhdr_path.parent
-    vmrk_path: Path | None = None
-    vmrk_cands: list[Path] = []
-    if meta.get("marker_file"):
-        mf = str(meta["marker_file"])
-        vmrk_cands.append(parent / mf)
-        vmrk_cands.append(parent / Path(re.split(r"[/\\]", mf)[-1]))
-    vmrk_cands.append(vhdr_path.with_suffix(".vmrk"))
-    for vc in vmrk_cands:
-        if vc.is_file():
-            vmrk_path = vc
-            break
-    if vmrk_path is None and parent.is_dir():
-        stem_low = vhdr_path.stem.lower()
+
+    def _find_candidate(raw_ref: str | None, base_ref: str | None, fallback_names: tuple[str, ...]) -> Path | None:
+        if dir_files_lower is not None:
+            for ref in (raw_ref, base_ref):
+                if not ref:
+                    continue
+                if "/" not in ref and "\\" not in ref:
+                    hit = dir_files_lower.get(ref.lower())
+                    if hit is not None:
+                        return parent / hit
+                else:
+                    cand = parent / ref
+                    if cand.is_file():
+                        return cand
+            for fname in fallback_names:
+                hit = dir_files_lower.get(fname.lower())
+                if hit is not None:
+                    return parent / hit
+            return None
+
+        cands: list[Path] = []
+        if raw_ref:
+            cands.append(parent / raw_ref)
+        if base_ref and base_ref != raw_ref:
+            cands.append(parent / base_ref)
+        for fname in fallback_names:
+            cands.append(parent / fname)
+        for cand in cands:
+            if cand.is_file():
+                return cand
+        return None
+
+    stem = vhdr_path.stem
+    vmrk_path = _find_candidate(
+        meta.get("marker_file_raw"),
+        meta.get("marker_file"),
+        (f"{stem}.vmrk",),
+    )
+    if vmrk_path is None and dir_files_lower is None and parent.is_dir():
+        stem_low = stem.lower()
         for f in sorted(parent.iterdir()):
             if f.is_file() and f.suffix.lower() == ".vmrk" and f.stem.lower() == stem_low:
                 vmrk_path = f
                 break
 
-    eeg_path: Path | None = None
-    eeg_cands: list[Path] = []
-    if meta.get("data_file"):
-        df_name = str(meta["data_file"])
-        eeg_cands.append(parent / df_name)
-    for ext in (".eeg", ".dat", ".seg"):
-        eeg_cands.append(vhdr_path.with_suffix(ext))
-    for ec in eeg_cands:
-        if ec.is_file():
-            eeg_path = ec
-            break
-
-    # Also read DataPoints= if available for missing-.eeg duration fallback.
-    data_points: int | None = None
-    try:
-        with open(vhdr_path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                ls = line.strip()
-                if ls.lower().startswith("datapoints="):
-                    val = int(float(ls.split("=", 1)[1].strip()))
-                    if val > 0:
-                        data_points = val
-                    break
-    except Exception:
-        pass
-    meta["data_points"] = data_points
+    eeg_path = _find_candidate(
+        meta.get("data_file_raw"),
+        meta.get("data_file"),
+        (f"{stem}.eeg", f"{stem}.dat", f"{stem}.seg"),
+    )
     return vmrk_path, eeg_path, meta
 
 
@@ -278,6 +488,7 @@ def _rel_posix(path: Path, root: Path) -> str:
 def discover_files(
     root_dir: str | Path,
     cancel_event: threading.Event | None = None,
+    discover_cb: Callable[[int, str], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Walk *root_dir* and return sorted descriptors for EEG recordings and standalone marker files.
 
@@ -290,26 +501,58 @@ def discover_files(
 
     eeg_candidates: list[Path] = []
     other_candidates: list[Path] = []
+    dir_files_index: dict[str, dict[str, str]] = {}
+    discovered_count = 0
+    last_cb_time = time.monotonic()
+    last_cb_count = 0
+
+    def _emit_discover(count: int, label: str, *, force: bool = False) -> None:
+        nonlocal last_cb_time, last_cb_count
+        if discover_cb is None:
+            return
+        now = time.monotonic()
+        if force or (count - last_cb_count >= 25) or (now - last_cb_time >= 0.08):
+            last_cb_time = now
+            last_cb_count = count
+            discover_cb(count, label)
 
     for dirpath, dirnames, filenames in os.walk(root):
         if cancel_event is not None and cancel_event.is_set():
             raise ScanCancelledError("Scan cancelled.")
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        for fn in sorted(filenames):
-            if fn.startswith("."):
-                continue
+        dir_key = os.path.normcase(os.path.abspath(dirpath))
+        visible_filenames = [fn for fn in sorted(filenames) if not fn.startswith(".")]
+        lower_map: dict[str, str] = {}
+        for fn in visible_filenames:
+            lower_map.setdefault(fn.lower(), fn)
+        dir_files_index[dir_key] = lower_map
+        for fn in visible_filenames:
             fp = Path(dirpath) / fn
             low = fn.lower()
             sfx = ".fif" if low.endswith(".fif.gz") else fp.suffix.lower()
             if sfx in SUPPORTED_EEG_EXTS:
                 eeg_candidates.append(fp)
+                discovered_count += 1
+                _emit_discover(discovered_count, fn)
             elif sfx in (".vmrk", ".markers", ".tsv", ".csv"):
                 other_candidates.append(fp)
+                if not (sfx == ".vmrk" and f"{fp.stem.lower()}.vhdr" in lower_map):
+                    discovered_count += 1
+                    _emit_discover(discovered_count, fn)
 
     descriptors: list[dict[str, Any]] = []
     paired_vmrk_norms: set[str] = set()
+    dir_norm_cache: dict[str, str] = {}
 
-    for rp in eeg_candidates:
+    def _norm_file_path(file_path: Path) -> str:
+        parent_abs = os.path.normcase(os.path.abspath(str(file_path.parent)))
+        norm_parent = dir_norm_cache.get(parent_abs)
+        if norm_parent is None:
+            norm_parent = normalize_comparable_path(file_path.parent)
+            dir_norm_cache[parent_abs] = norm_parent
+        return os.path.join(norm_parent, os.path.normcase(file_path.name))
+
+    for idx, rp in enumerate(eeg_candidates):
         if cancel_event is not None and cancel_event.is_set():
             raise ScanCancelledError("Scan cancelled.")
         low = rp.name.lower()
@@ -318,9 +561,14 @@ def discover_files(
         paired_eeg: Path | None = None
         vhdr_meta: dict[str, Any] = {}
         if fmt == "vhdr":
-            paired_vmrk, paired_eeg, vhdr_meta = _resolve_vhdr_companions(rp)
+            dir_key = os.path.normcase(os.path.abspath(str(rp.parent)))
+            paired_vmrk, paired_eeg, vhdr_meta = _resolve_vhdr_companions(
+                rp,
+                dir_files_lower=dir_files_index.get(dir_key),
+            )
             if paired_vmrk is not None:
-                paired_vmrk_norms.add(normalize_comparable_path(paired_vmrk))
+                paired_vmrk_norms.add(_norm_file_path(paired_vmrk))
+            _emit_discover(discovered_count, rp.name)
 
         rel = _rel_posix(rp, root)
         descriptors.append({
@@ -339,7 +587,7 @@ def discover_files(
             raise ScanCancelledError("Scan cancelled.")
         sfx = mp.suffix.lower()
         if sfx == ".vmrk":
-            if normalize_comparable_path(mp) in paired_vmrk_norms:
+            if _norm_file_path(mp) in paired_vmrk_norms:
                 continue
             fmt = "vmrk"
         elif sfx == ".markers":
@@ -363,6 +611,7 @@ def discover_files(
         })
 
     descriptors.sort(key=lambda d: (natural_sort_key(d["rel_path"]), d["rel_path"]))
+    _emit_discover(len(descriptors), descriptors[0]["path"].name if descriptors else "", force=True)
     return descriptors
 
 
@@ -446,38 +695,95 @@ def _read_bv_markers_list(
     marker_path: Path,
     sfreq_override: float | int | None = None,
 ) -> tuple[list[dict[str, Any]], float | int | None, str, datetime.datetime | None]:
-    """Read a ``.vmrk`` or ``.Markers`` file into normalized marker records."""
-    hdr_sfreq, data_file = _parse_bv_header_info(marker_path)
-    eff_sfreq = _clean_sfreq(sfreq_override) or hdr_sfreq
-    df = read_brainvision_markers(marker_path)
+    """Read a ``.vmrk`` or ``.Markers`` file in a single pure-Python pass."""
+    text = _decode_bv_bytes(marker_path.read_bytes())
 
+    hdr_sfreq: float | int | None = None
+    data_file = ""
+    section: str | None = None
+    raw_rows: list[tuple[float, str, str, float, str, str]] = []
+
+    for line_no, raw_line in enumerate(text.splitlines()):
+        ls = raw_line.strip()
+        if not ls:
+            continue
+
+        if line_no < 40:
+            if hdr_sfreq is None:
+                m_hz = _RE_MARKER_HZ.search(ls)
+                if m_hz:
+                    hdr_sfreq = _clean_sfreq(float(m_hz.group(1)))
+            if hdr_sfreq is None:
+                m_ms = _RE_MARKER_MS.search(ls)
+                if m_ms and float(m_ms.group(1)) > 0:
+                    hdr_sfreq = _clean_sfreq(1000.0 / float(m_ms.group(1)))
+            if hdr_sfreq is None and ls.lower().startswith("samplinginterval="):
+                try:
+                    us = float(ls.split("=", 1)[1].strip())
+                    if us > 0:
+                        hdr_sfreq = _clean_sfreq(1_000_000.0 / us)
+                except Exception:
+                    pass
+            if not data_file and ls.lower().startswith("datafile="):
+                df_val = ls.split("=", 1)[1].strip()
+                if df_val:
+                    data_file = re.split(r"[/\\]", df_val)[-1].strip()
+
+        if ls.startswith(";"):
+            continue
+        if ls.startswith("[") and ls.endswith("]"):
+            section = ls[1:-1].strip().lower()
+            if section == "comment":
+                break
+            continue
+
+        if _RE_MK_PREFIX.match(ls):
+            payload = ls.split("=", 1)[1]
+        elif section in (None, "marker infos"):
+            if ls.startswith(("Sampling rate", "Brain Vision", "DataFile", "MarkerFile", "Codepage", "Type")):
+                continue
+            payload = ls
+        else:
+            continue
+
+        parts = [p.strip() for p in payload.split(",")]
+        if len(parts) < 5:
+            continue
+        try:
+            pos_val = float(parts[2])
+        except Exception:
+            continue
+        if not math.isfinite(pos_val):
+            continue
+        try:
+            len_val = float(parts[3]) if parts[3] else 1.0
+            if not math.isfinite(len_val):
+                len_val = 1.0
+        except Exception:
+            len_val = 1.0
+        date_field = parts[5] if len(parts) >= 6 else ""
+        raw_rows.append((pos_val, parts[0], parts[1], len_val, parts[4], date_field))
+
+    eff_sfreq = _clean_sfreq(sfreq_override) or hdr_sfreq
     markers: list[dict[str, Any]] = []
     seg_dt: datetime.datetime | None = None
-    if df.empty:
+    if not raw_rows:
         return markers, eff_sfreq, data_file, seg_dt
 
-    date_col = df["Date"].tolist() if "Date" in df.columns else [""] * len(df)
-    for idx, (vt, vd, vp, vl, vc, vdt) in enumerate(
-        zip(
-            df["Type"].tolist(),
-            df["Description"].tolist(),
-            df["Position"].tolist(),
-            df["Length"].tolist(),
-            df["Channel"].tolist(),
-            date_col,
-        )
-    ):
+    raw_rows.sort(key=lambda r: r[0])
+    sf = float(eff_sfreq) if (eff_sfreq is not None and float(eff_sfreq) > 0) else None
+
+    for idx, (pos_val, vt, vd, len_val, vc, vdt) in enumerate(raw_rows):
         mtype = _unescape_bv(vt)
         desc = _unescape_bv(vd)
-        pos = max(1, int(round(float(vp))))
-        length = max(1, int(round(float(vl)))) if str(vl).strip() else 1
+        pos = max(1, int(round(pos_val)))
+        length = max(1, int(round(len_val)))
         chan = _unescape_bv(vc) or "All"
         date_s = str(vdt or "").strip()
         if seg_dt is None and "new segment" in mtype.lower() and date_s:
             seg_dt = _parse_bv_segment_date(date_s)
 
-        if eff_sfreq is not None and float(eff_sfreq) > 0:
-            sf = float(eff_sfreq)
+        if sf is not None:
             onset_sec: float | None = max(0.0, (pos - 1.0) / sf)
             dur_sec: float | None = 0.0 if length <= 1 else float(length) / sf
         else:
@@ -548,8 +854,11 @@ def _markers_from_mne_annotations(
     return markers
 
 
-def _read_bids_tsv_markers(filepath: Path) -> tuple[list[dict[str, Any]], list[str]]:
+def _read_bids_tsv_markers(
+    filepath: Path, sfreq: float | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Read a BIDS ``*_events.tsv`` file preserving extra columns."""
+    eff_sf = float(sfreq) if (sfreq is not None and float(sfreq) > 0) else None
     text = filepath.read_bytes().decode("utf-8", errors="ignore").lstrip("\ufeff")
     reader = csv.DictReader(io.StringIO(text), delimiter="\t")
     fieldnames = [str(f) for f in (reader.fieldnames or [])]
@@ -590,6 +899,9 @@ def _read_bids_tsv_markers(filepath: Path) -> tuple[list[dict[str, Any]], list[s
                 pos_samples = max(1, int(round(float(str(row.get(samp_c, "")).strip()))))
             except Exception:
                 pos_samples = None
+        len_samples: int | None = None
+        if eff_sf is not None:
+            len_samples = 1 if (dur_sec is None or dur_sec <= 0.0) else max(1, int(round(dur_sec * eff_sf)))
         chan = str(row.get(ch_c, "")).strip() if ch_c else "All"
         if not chan or chan.lower() == "n/a":
             chan = "All"
@@ -605,7 +917,7 @@ def _read_bids_tsv_markers(filepath: Path) -> tuple[list[dict[str, Any]], list[s
                 onset_sec=onset_sec,
                 duration_sec=dur_sec,
                 position_samples=pos_samples,
-                length_samples=None,
+                length_samples=len_samples,
                 channel=chan,
                 status=status_val,
                 extra=extra,
@@ -638,13 +950,6 @@ def _read_mne_csv_markers(filepath: Path) -> tuple[list[dict[str, Any]], datetim
                 parsed_onsets.append(("none", 0.0))
 
     ts_vals = [v for k, v in parsed_onsets if k == "ts"]
-    min_ts = min(ts_vals) if ts_vals else None
-    is_unix_epoch_orig = (
-        min_ts is not None
-        and min_ts.year == 1970
-        and min_ts.month == 1
-        and min_ts.day <= 2
-    )
     has_tz = any(getattr(v, "tzinfo", None) is not None for v in ts_vals)
     if has_tz:
         ts_vals = [
@@ -662,6 +967,14 @@ def _read_mne_csv_markers(filepath: Path) -> tuple[list[dict[str, Any]], datetim
             )
             for okind, oval in parsed_onsets
         ]
+
+    min_ts = min(ts_vals) if ts_vals else None
+    is_unix_epoch_orig = (
+        min_ts is not None
+        and min_ts.year == 1970
+        and min_ts.month == 1
+        and min_ts.day <= 2
+    )
 
     t0: datetime.datetime | None = None
     inferred_start_dt: datetime.datetime | None = None
@@ -744,27 +1057,64 @@ def read_file_entry(desc: dict[str, Any], root_dir: str | Path) -> dict[str, Any
     vmrk_data_file = ""
     extra_columns: list[str] = []
     err_msg: str | None = None
+    n_channels: int | None = None
+    file_size_bytes: int | None = None
+    eeg_size_bytes: int | None = None
+
+    try:
+        file_size_bytes = int(os.path.getsize(path))
+    except OSError:
+        file_size_bytes = None
 
     try:
         if kind == "eeg":
             if fmt == "vhdr":
-                raw_hdr = None
-                try:
-                    raw_hdr = mne.io.read_raw_brainvision(path, preload=False, verbose="ERROR")
-                    sfreq = _clean_sfreq(float(raw_hdr.info["sfreq"]))
-                    if sfreq and getattr(raw_hdr, "n_times", 0) > 0:
-                        duration_sec = round(float(raw_hdr.n_times) / float(sfreq), 6)
-                    start_dt = _effective_meas_date(raw_hdr)
-                except Exception:
+                if not vhdr_meta:
+                    vhdr_meta = parse_vhdr_header(path)
+                if vhdr_meta.get("fast_path_ok"):
                     sfreq = _clean_sfreq(vhdr_meta.get("sfreq"))
-                    dp = vhdr_meta.get("data_points")
-                    if sfreq and dp:
-                        duration_sec = round(float(dp) / float(sfreq), 6)
-                finally:
-                    if raw_hdr is not None and hasattr(raw_hdr, "close"):
+                    n_channels = int(vhdr_meta["n_channels"])
+                    sample_bytes = int(vhdr_meta["sample_bytes"])
+                    if paired_eeg is not None:
                         try:
-                            raw_hdr.close()
-                        except Exception:
+                            eeg_size_bytes = int(os.path.getsize(paired_eeg))
+                            n_samples = eeg_size_bytes // (sample_bytes * n_channels)
+                            if sfreq and n_samples > 0:
+                                duration_sec = round(float(n_samples) / float(sfreq), 6)
+                        except OSError:
+                            pass
+                    if duration_sec is None:
+                        dp = vhdr_meta.get("data_points")
+                        if sfreq and dp:
+                            duration_sec = round(float(dp) / float(sfreq), 6)
+                else:
+                    # Fallback to MNE only for unusual / ASCII / unrecognized .vhdr layouts.
+                    raw_hdr = None
+                    try:
+                        mne = _get_mne()
+                        raw_hdr = mne.io.read_raw_brainvision(path, preload=False, verbose="ERROR")
+                        sfreq = _clean_sfreq(float(raw_hdr.info["sfreq"]))
+                        n_channels = int(raw_hdr.info["nchan"])
+                        if sfreq and getattr(raw_hdr, "n_times", 0) > 0:
+                            duration_sec = round(float(raw_hdr.n_times) / float(sfreq), 6)
+                        start_dt = _effective_meas_date(raw_hdr)
+                    except Exception:
+                        sfreq = _clean_sfreq(vhdr_meta.get("sfreq"))
+                        if vhdr_meta.get("n_channels") is not None:
+                            n_channels = int(vhdr_meta["n_channels"])
+                        dp = vhdr_meta.get("data_points")
+                        if sfreq and dp:
+                            duration_sec = round(float(dp) / float(sfreq), 6)
+                    finally:
+                        if raw_hdr is not None and hasattr(raw_hdr, "close"):
+                            try:
+                                raw_hdr.close()
+                            except Exception:
+                                pass
+                    if paired_eeg is not None and eeg_size_bytes is None:
+                        try:
+                            eeg_size_bytes = int(os.path.getsize(paired_eeg))
+                        except OSError:
                             pass
 
                 if paired_vmrk is not None and paired_vmrk.is_file():
@@ -779,8 +1129,10 @@ def read_file_entry(desc: dict[str, Any], root_dir: str | Path) -> dict[str, Any
             elif fmt == "set":
                 raw_hdr = None
                 try:
+                    mne = _get_mne()
                     raw_hdr = mne.io.read_raw_eeglab(path, preload=False, verbose="ERROR")
                     sfreq = _clean_sfreq(float(raw_hdr.info["sfreq"]))
+                    n_channels = int(raw_hdr.info["nchan"])
                     if sfreq and getattr(raw_hdr, "n_times", 0) > 0:
                         duration_sec = round(float(raw_hdr.n_times) / float(sfreq), 6)
                     start_dt = _effective_meas_date(raw_hdr)
@@ -798,8 +1150,10 @@ def read_file_entry(desc: dict[str, Any], root_dir: str | Path) -> dict[str, Any
             else:
                 raw_hdr = None
                 try:
-                    raw_hdr = read_raw_eeg(path, preload=False)
+                    read_raw_eeg_fn = _get_read_raw_eeg()
+                    raw_hdr = read_raw_eeg_fn(path, preload=False)
                     sfreq = _clean_sfreq(float(raw_hdr.info["sfreq"]))
+                    n_channels = int(raw_hdr.info["nchan"])
                     if sfreq and getattr(raw_hdr, "n_times", 0) > 0:
                         duration_sec = round(float(raw_hdr.n_times) / float(sfreq), 6)
                     start_dt = _effective_meas_date(raw_hdr)
@@ -811,6 +1165,7 @@ def read_file_entry(desc: dict[str, Any], root_dir: str | Path) -> dict[str, Any
                 except Exception as exc:
                     if fmt in ("edf", "fif"):
                         try:
+                            mne = _get_mne()
                             ann = mne.read_annotations(path)
                             markers = _markers_from_mne_annotations(ann, first_time=0.0, sfreq=None)
                             if isinstance(getattr(ann, "orig_time", None), datetime.datetime):
@@ -867,6 +1222,9 @@ def read_file_entry(desc: dict[str, Any], root_dir: str | Path) -> dict[str, Any
         "duration_sec": duration_sec,
         "duration_inferred": duration_inferred,
         "sfreq": sfreq,
+        "n_channels": n_channels,
+        "file_size_bytes": file_size_bytes,
+        "eeg_size_bytes": eeg_size_bytes,
         "start_time_iso": start_iso,
         "start_time_clock": start_clock,
         "start_time_sec": start_sec,
@@ -887,10 +1245,99 @@ def summarize_file_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k != "markers"}
 
 
+def _normalize_pair_stem(filename: str) -> str:
+    """Strip common marker/BIDS modality suffixes to match companion files in a folder."""
+    stem = get_recording_stem(filename).lower()
+    while True:
+        prev = stem
+        stem = _PAIR_SUFFIX_RE.sub("", stem)
+        stem = _BIDS_MODALITY_RE.sub("", stem)
+        if stem == prev:
+            break
+    return stem
+
+
+def _inherit_paired_start_times(
+    entries_by_id: dict[str, dict[str, Any]],
+    ordered_ids: list[str],
+) -> None:
+    """Inherit ``start_time_*`` for standalone marker files from paired EEG/BV files in the same folder."""
+    by_folder: dict[str, list[dict[str, Any]]] = {}
+    for fid in ordered_ids:
+        entry = entries_by_id.get(fid)
+        if entry is None or entry.get("start_time_sec") is None:
+            continue
+        folder_key = os.path.normcase(str(Path(entry["path"]).parent))
+        by_folder.setdefault(folder_key, []).append(entry)
+
+    for folder_entries in by_folder.values():
+        folder_entries.sort(key=lambda e: 0 if e.get("kind") == "eeg" else 1)
+
+    for fid in ordered_ids:
+        entry = entries_by_id.get(fid)
+        if entry is None or entry.get("start_time_sec") is not None:
+            continue
+        folder_key = os.path.normcase(str(Path(entry["path"]).parent))
+        cands = by_folder.get(folder_key)
+        if not cands:
+            continue
+
+        matched: dict[str, Any] | None = None
+
+        # 1. Explicit DataFile= match (e.g., standalone .vmrk/.Markers referencing <recording>.eeg)
+        data_file = str(entry.get("vmrk_data_file") or "").strip()
+        if data_file:
+            df_low = data_file.lower()
+            df_stem = get_recording_stem(data_file).lower()
+            for cand in cands:
+                pe_name = str(cand.get("paired_eeg_name") or "").lower()
+                if (pe_name and pe_name == df_low) or get_recording_stem(cand["filename"]).lower() == df_stem:
+                    matched = cand
+                    break
+
+        # 2. Exact recording stem match
+        if matched is None:
+            raw_stem = get_recording_stem(entry["filename"]).lower()
+            for cand in cands:
+                if get_recording_stem(cand["filename"]).lower() == raw_stem:
+                    matched = cand
+                    break
+
+        # 3. Normalized pair stem match (strips _events, _annotations, _eeg, _psg, etc.)
+        entry_norm = _normalize_pair_stem(entry["filename"])
+        if matched is None and entry_norm:
+            for cand in cands:
+                if _normalize_pair_stem(cand["filename"]) == entry_norm:
+                    matched = cand
+                    break
+
+        # 4. Unambiguous prefix match (e.g., sub01_scoring.vmrk -> sub01.edf)
+        if matched is None and entry_norm:
+            prefix_hits: list[tuple[int, dict[str, Any]]] = []
+            for cand in cands:
+                cand_norm = _normalize_pair_stem(cand["filename"])
+                if not cand_norm:
+                    continue
+                if any(entry_norm.startswith(cand_norm + sep) for sep in ("_", "-", ".")):
+                    prefix_hits.append((len(cand_norm), cand))
+            if prefix_hits:
+                max_len = max(plen for plen, _ in prefix_hits)
+                top = [cand for plen, cand in prefix_hits if plen == max_len]
+                unique_secs = {cand.get("start_time_sec") for cand in top}
+                if len(unique_secs) == 1:
+                    matched = top[0]
+
+        if matched is not None:
+            entry["start_time_iso"] = matched.get("start_time_iso")
+            entry["start_time_clock"] = matched.get("start_time_clock")
+            entry["start_time_sec"] = matched.get("start_time_sec")
+
+
 def scan_directory(
     root_dir: str | Path,
     *,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    discover_cb: Callable[[int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], dict[str, int], list[dict[str, str]]]:
     """Scan *root_dir* header-only with progress callbacks and cooperative cancellation.
@@ -898,12 +1345,19 @@ def scan_directory(
     Returns:
         Tuple ``(entries_by_id, ordered_ids, label_counts, errors)``.
     """
-    descriptors = discover_files(root_dir, cancel_event=cancel_event)
+    descriptors = discover_files(
+        root_dir,
+        cancel_event=cancel_event,
+        discover_cb=discover_cb,
+    )
     total = len(descriptors)
     entries_by_id: dict[str, dict[str, Any]] = {}
     ordered_ids: list[str] = []
     global_label_counts: dict[str, int] = {}
     errors: list[dict[str, str]] = []
+
+    if progress_cb is not None and total > 0:
+        progress_cb(0, total, Path(descriptors[0]["path"]).name)
 
     for idx, desc in enumerate(descriptors):
         if cancel_event is not None and cancel_event.is_set():
@@ -919,6 +1373,8 @@ def scan_directory(
             errors.append({"file_id": fid, "filename": entry["filename"], "error": str(entry["error"])})
 
         if progress_cb is not None:
-            progress_cb(idx + 1, total, entry["filename"])
+            next_name = Path(descriptors[idx + 1]["path"]).name if (idx + 1) < total else entry["filename"]
+            progress_cb(idx + 1, total, next_name)
 
+    _inherit_paired_start_times(entries_by_id, ordered_ids)
     return entries_by_id, ordered_ids, global_label_counts, errors

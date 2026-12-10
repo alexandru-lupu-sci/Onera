@@ -450,6 +450,7 @@ def _scan_marker_label_counts_fast(
                     fs_val = bv_fs
                 counts.update(bv_counts)
 
+    need_fallback = not counts
     if need_fallback and raw_path is not None and Path(raw_path).is_file():
         rp = Path(raw_path)
         if rp.suffix.lower() != ".vhdr":

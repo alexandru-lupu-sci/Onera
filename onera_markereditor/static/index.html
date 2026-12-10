@@ -46,10 +46,10 @@
         </div>
         <div class="header-brand">
           <h1 class="app-title">Onera MarkerEditor</h1>
-          <div class="app-subtitle">View, edit, rename and convert EEG/PSG marker files.</div>
+          <div class="app-subtitle">Inspect, batch-edit, and convert event and sleep-stage markers across EEG/PSG recordings.</div>
         </div>
         <div class="header-actions">
-          <button type="button" id="toggle_about_btn" class="btn">About</button>
+          <button type="button" id="toggle_about_btn" class="btn" aria-expanded="false" aria-controls="about_panel">About</button>
           <button type="button" id="theme_toggle_btn" class="btn" title="Theme: Light · Click for Night"></button>
         </div>
       </div>
@@ -57,56 +57,48 @@
       <div id="about_panel" class="about-panel hidden">
         <div class="about-grid">
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Original files stay untouched</span></div>
-            <p>Input folder is read-only. Your modifications are always saved as copies into a separate folder.</p>
+            <div class="about-card-head"><span class="about-card-title">Read-Only &amp; 10 Supported Formats</span></div>
+            <p>MarkerEditor reads headers and markers from <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, <code>.gdf</code>, <code>.vmrk</code>, <code>.Markers</code>, BIDS <code>_events.tsv</code>, and MNE <code>_annotations.csv</code> without loading full waveforms into RAM. Your input folder stays strictly read-only; exports always write to a separate folder (or <code>onera_exports</code>).</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Fast on large folders</span></div>
-            <p>Reads headers and markers from <code>.vhdr</code>, <code>.vmrk</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, <code>.gdf</code>, <code>.Markers</code>, <code>_events.tsv</code>, and <code>_annotations.csv</code>.</p>
+            <div class="about-card-head"><span class="about-card-title">Files vs. Checked Scope</span></div>
+            <p>Click any file row to inspect its timeline. The checkboxes control which files receive bulk edits and get exported. Switch scope between <strong>Active File</strong>, <strong>Selected</strong> (use <code>Shift+Click</code> for ranges, or <strong>All</strong>, <strong>None</strong>, and <strong>Invert</strong>), and <strong>All</strong>.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Edit Markers</span></div>
-            <p>Inspect markers on a timeline and rename or remove labels in one file, selected files, or the whole folder.</p>
+            <div class="about-card-head"><span class="about-card-title">Timeline, 24h Clock &amp; Hypnogram</span></div>
+            <p>Scroll to zoom and drag to pan across elapsed time and 24h clock time, which appears automatically when a recording has a start timestamp. Recordings with scored sleep stages (<code>W</code>, <code>N1</code>&ndash;<code>N3</code>, <code>REM</code>) show a toggleable background <strong>Hypnogram</strong> behind the event pins.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Format conversion</span></div>
-            <p>Keep the input format or convert to another supported format.</p>
+            <div class="about-card-head"><span class="about-card-title">Bulk Inventory vs. Single-Pin Edits</span></div>
+            <p>In <strong>Marker Inventory</strong>, <strong>Count</strong> shows <code>active file / checked files</code> (for example, <code>0 / 985</code> means 0 in the active file out of 985 across checked files). Type a new label and click <strong>Validate</strong> (<code>Enter</code>) to rename across checked files (reusing an existing label merges them), or click <strong>Remove</strong>. Click any pin or stage segment on the timeline to edit or delete that single occurrence, and use <strong>Undo</strong> (<code>Ctrl+Z</code>) to revert up to 60 steps.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">BrainVision Sidecars vs. Full Copy</span></div>
+            <p>For <code>.vhdr</code> recordings, <strong>Marker sidecars only</strong> (on by default) writes just the edited <code>.vmrk</code> files in kilobytes, which is fast when pointing downstream tools such as Pre-Awakening&rsquo;s <em>Markers / Scoring Path</em> to the output folder. Uncheck it to copy the full <code>.vhdr</code> + <code>.vmrk</code> + <code>.eeg</code> triplet with updated header links so the output folder opens standalone.</p>
+          </div>
+          <div class="about-card">
+            <div class="about-card-head"><span class="about-card-title">Format Conversion Rules</span></div>
+            <p>Choose <strong>Same as Input</strong> to keep each file&rsquo;s original format (all formats except read-only <code>.gdf</code>), or export any input to <code>.vmrk</code>, <code>.Markers</code>, BIDS <code>_events.tsv</code>, or MNE <code>_annotations.csv</code>. Full waveform conversions with embedded markers (<strong>BrainVision</strong>, <strong>EDF</strong>, and <strong>FIF</strong>) apply only to EEG recordings; standalone marker files are skipped automatically.</p>
           </div>
         </div>
       </div>
     </header>
 
-    <!-- 2. Top Setup Bar (Non-Destructive Paths) -->
+    <!-- 2. Top Setup Bar (Input Folder) -->
     <section class="onera-card setup-card" aria-label="Folder Setup">
-      <div class="setup-grid">
-        <div class="field">
-          <label class="field-label" for="input_dir_input">Input Folder containing Markers(read-only)</label>
-          <div class="input-action-row">
-            <input id="input_dir_input" type="text" class="text-input" value="" placeholder="/path/to/eeg_or_marker_folder" />
-            <button type="button" id="browse_input_dir_btn" class="btn onera-browse-btn" data-browse-target="input_dir_input" data-browse-title="Select Input Folder">Browse</button>
-            <button type="button" id="scan_btn" class="btn btn-sky">Scan Folder</button>
-            <button type="button" id="scan_stop_btn" class="btn btn-coral hidden">Stop Scan</button>
-          </div>
+      <div class="field">
+        <label class="field-label" for="input_dir_input">Input Folder (read-only)</label>
+        <div class="input-action-row">
+          <input id="input_dir_input" type="text" class="text-input" value="" placeholder="Path to EEG or marker folder" />
+          <button type="button" id="browse_input_dir_btn" class="btn onera-browse-btn" data-browse-target="input_dir_input" data-browse-title="Select Input Folder">Browse</button>
+          <button type="button" id="scan_btn" class="btn btn-sky">Scan Folder</button>
+          <button type="button" id="scan_stop_btn" class="btn btn-coral hidden">Stop Scan</button>
         </div>
-        <div class="field">
-          <label class="field-label" for="output_dir_input">Output Folder (separate copy)</label>
-          <div class="onera-path-row">
-            <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/output_folder" />
-            <button type="button" id="browse_output_dir_btn" class="btn onera-browse-btn" data-browse-target="output_dir_input" data-browse-title="Select Output Folder">Browse</button>
-          </div>
-        </div>
-      </div>
-
-      <div id="dir_collision_banner" class="dir-collision-banner hidden" role="alert">
-        <span class="dir-collision-text">
-          <strong>Read-only source protection:</strong> Output folder matches Input Folder. Export is disabled until you choose a separate folder.
-        </span>
-        <button type="button" id="use_edited_subfolder_btn" class="btn btn-sm dir-collision-btn">Use &ldquo;onera_edited&rdquo; subfolder</button>
       </div>
 
       <div id="scan_progress_panel" class="progress-panel hidden">
         <div class="progress-head">
-          <span id="scan_progress_msg">Scanning folder...</span>
+          <span id="scan_progress_msg">Scanning folder&hellip;</span>
           <div class="progress-meta">
             <span id="scan_progress_counts"></span>
             <span id="scan_progress_pct">0%</span>
@@ -121,7 +113,14 @@
     </section>
 
     <!-- 3. Compact Two-Pane Minimalistic Workspace -->
-    <main class="workspace-grid">
+    <main id="workspace_grid" class="workspace-grid">
+      <div id="workspace_loading_overlay" class="workspace-loading-overlay hidden" role="status" aria-live="polite">
+        <div class="workspace-loading-pill">
+          <span class="loading-spinner" aria-hidden="true"></span>
+          <span id="workspace_loading_text">Scanning folder&hellip;</span>
+        </div>
+      </div>
+
       <!-- Left Pane: File List & Scope Selector -->
       <aside class="onera-card files-pane" aria-label="Files and Scope">
         <div class="pane-head">
@@ -144,7 +143,7 @@
           </div>
         </div>
 
-        <div id="file_list" class="file-list" role="listbox" aria-label="Discovered files">
+        <div id="file_list" class="file-list" role="listbox" aria-label="Scanned files">
           <div class="empty-state">Enter an Input Folder and click <strong>Scan Folder</strong>.</div>
         </div>
       </aside>
@@ -159,9 +158,9 @@
               <div id="active_file_meta" class="meta-chips"></div>
             </div>
             <div class="timeline-controls">
-              <label id="sleep_stages_toggle_wrap" class="stage-toggle" title="Show sleep stage epochs along the X-axis">
-                <input type="checkbox" id="toggle_sleep_stages" />
-                <span id="sleep_stages_label">Show Sleep Stages</span>
+              <label id="sleep_stages_toggle_wrap" class="stage-toggle hidden" title="Toggle background sleep-stage hypnogram overlay">
+                <input type="checkbox" id="toggle_sleep_stages" checked />
+                <span id="sleep_stages_label">Hypnogram</span>
               </label>
               <span id="timeline_zoom_badge" class="count-pill" title="Current horizontal zoom">1.0&times;</span>
               <button type="button" id="timeline_reset_btn" class="onera-ctrl-btn is-standalone" disabled>Reset Zoom</button>
@@ -181,10 +180,10 @@
             <span id="timeline_window_readout" class="timeline-window-readout">00:00 &ndash; 00:00</span>
             <div id="sleep_stage_legend" class="stage-legend hidden" aria-label="Sleep stage colors">
               <span class="stage-chip"><span class="stage-chip-dot" style="background:#3b82f6"></span>W</span>
+              <span class="stage-chip"><span class="stage-chip-dot" style="background:#f59e0b"></span>REM</span>
               <span class="stage-chip"><span class="stage-chip-dot" style="background:#2dd4bf"></span>N1</span>
               <span class="stage-chip"><span class="stage-chip-dot" style="background:#10b981"></span>N2</span>
               <span class="stage-chip"><span class="stage-chip-dot" style="background:#6366f1"></span>N3</span>
-              <span class="stage-chip"><span class="stage-chip-dot" style="background:#f59e0b"></span>REM</span>
               <span class="stage-chip"><span class="stage-chip-dot" style="background:#ef4444"></span>ART</span>
             </div>
           </div>
@@ -196,11 +195,11 @@
               <span id="inst_bar_time" class="inst-bar-time"></span>
             </div>
             <div class="inst-bar-controls">
-              <input id="inst_rename_input" type="text" class="text-input text-input-sm inst-bar-input" placeholder="Rename instance..." aria-label="Rename selected marker instance" />
+              <input id="inst_rename_input" type="text" class="text-input text-input-sm inst-bar-input" placeholder="New label…" aria-label="Rename selected marker" />
               <button type="button" id="inst_validate_btn" class="btn btn-sm validate-btn" disabled>Validate</button>
               <button type="button" id="inst_remove_btn" class="btn btn-sm remove-toggle-btn">Remove</button>
               <button type="button" id="inst_revert_btn" class="btn btn-sm hidden">Revert</button>
-              <button type="button" id="inst_clear_btn" class="btn btn-sm" title="Clear instance selection (Esc)">Done</button>
+              <button type="button" id="inst_clear_btn" class="btn btn-sm" title="Close selection (Esc)">Done</button>
             </div>
           </div>
         </section>
@@ -232,14 +231,29 @@
               </thead>
               <tbody id="inventory_tbody"></tbody>
             </table>
-            <div id="inventory_empty" class="empty-state">No markers in the current scope yet.</div>
+            <div id="inventory_empty" class="empty-state">Scan a folder to view marker labels.</div>
           </div>
         </section>
       </div>
     </main>
 
-    <!-- 4. Minimal Export Footer Bar -->
-    <footer class="onera-card export-bar" aria-label="Export Controls">
+    <!-- 4. Export Card -->
+    <footer id="export_card" class="onera-card export-bar" aria-label="Export Controls">
+      <div class="field export-output-field">
+        <label class="field-label" for="output_dir_input">Output Folder (separate copy)</label>
+        <div class="onera-path-row">
+          <input id="output_dir_input" type="text" class="text-input" value="" placeholder="Path to output folder" />
+          <button type="button" id="browse_output_dir_btn" class="btn onera-browse-btn" data-browse-target="output_dir_input" data-browse-fallback-target="input_dir_input" data-browse-title="Select Output Folder">Browse</button>
+        </div>
+      </div>
+
+      <div id="dir_collision_banner" class="dir-collision-banner hidden" role="alert">
+        <span class="dir-collision-text">
+          <strong>Read-only source protection:</strong> Output Folder matches Input Folder. Export is disabled until you choose a separate folder.
+        </span>
+        <button type="button" id="use_edited_subfolder_btn" class="btn btn-sm dir-collision-btn">Use &ldquo;onera_exports&rdquo; subfolder</button>
+      </div>
+
       <div class="export-row">
         <div class="export-format-group">
           <label class="field-label" for="export_format_select">Export Format</label>
@@ -273,7 +287,7 @@
         </label>
 
         <div class="export-actions-group">
-          <span id="pending_summary" class="pending-summary">0 files</span>
+          <span id="pending_summary" class="pending-summary">0 files selected</span>
           <button type="button" id="export_btn" class="btn btn-sage" disabled>Export Copy to Output Folder</button>
           <button type="button" id="export_stop_btn" class="btn btn-coral hidden">Stop</button>
         </div>
@@ -281,7 +295,7 @@
 
       <div id="export_progress_panel" class="progress-panel hidden">
         <div class="progress-head">
-          <span id="export_progress_msg">Exporting...</span>
+          <span id="export_progress_msg">Exporting&hellip;</span>
           <div class="progress-meta">
             <span id="export_progress_eta"></span>
             <span id="export_progress_pct">0%</span>
@@ -294,6 +308,20 @@
 
       <div id="export_callout" class="onera-callout hidden"></div>
     </footer>
+  </div>
+
+  <div id="unvalidated_rename_modal" class="onera-modal-backdrop is-safety-modal hidden" role="dialog" aria-modal="true" aria-labelledby="unvalidated_rename_title">
+    <div class="onera-card onera-modal-card">
+      <div class="onera-modal-head">
+        <h3 id="unvalidated_rename_title">Unvalidated Rename Drafts</h3>
+        <button type="button" id="unvalidated_rename_close_btn" class="btn onera-modal-close" title="Go Back (Esc)">&#x2715;</button>
+      </div>
+      <div id="unvalidated_rename_body" class="onera-modal-body"></div>
+      <div class="onera-modal-footer">
+        <button type="button" id="unvalidated_rename_back_btn" class="btn btn-sky">Go Back</button>
+        <button type="button" id="unvalidated_rename_proceed_btn" class="btn btn-coral">Proceed Anyway</button>
+      </div>
+    </div>
   </div>
 
   <script src="/shared/ui_common.js"></script>

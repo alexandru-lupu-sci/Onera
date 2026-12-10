@@ -9,14 +9,17 @@ authors:
     affiliation: "University of Fribourg, Switzerland"
 abstract: >-
   Onera is an interactive desktop and browser suite for sleep EEG and
-  polysomnography (PSG) scoring and pre-awakening analysis, launched from a
-  unified Onera Hub. It combines two complementary tools: Onera SleepScorer
-  for automated multi-electrode YASA sleep staging, manual scoring, two-scorer
-  consensus comparison, interactive hypnogram and waveform review, and
-  multi-format export (.Markers, .txt, BIDS events, MNE annotations, CSV, and
-  .vmrk); and Onera Pre-Awakening for whole-night sleep architecture metrics and
-  pre-awakening EEG filtering, artifact rejection, Welch PSD bandpower, scalp
-  topographies, STFT spectrograms, and master CSV/XLSX export.
+  polysomnography (PSG) scoring, pre-awakening analysis, and non-destructive
+  marker curation, launched from a unified Onera Hub. It combines three
+  complementary tools: Onera SleepScorer for automated multi-electrode YASA
+  sleep staging, manual scoring, two-scorer consensus comparison, interactive
+  hypnogram and waveform review, and multi-format export (.Markers, .txt, BIDS
+  events, MNE annotations, CSV, and .vmrk); Onera Pre-Awakening for whole-night
+  sleep architecture metrics and pre-awakening EEG filtering, artifact
+  rejection, Welch PSD bandpower, scalp topographies, STFT spectrograms, and
+  master CSV/XLSX export; and Onera MarkerEditor for read-only-safe header-first
+  marker timeline inspection, scoped batch relabeling and deletion, and
+  cross-format EEG and marker conversion across 10 formats.
 keywords:
   - sleep
   - EEG
@@ -28,7 +31,10 @@ keywords:
   - spectrogram
   - sleep scoring
   - automated
+  - event markers
+  - marker editing
+  - format conversion
 license: BSD-3-Clause
 repository-code: "https://github.com/alexandru-lupu-sci/Onera"
 version: "1.0.0"
-date-released: "2026-12-08"
+date-released: "2026-12-11"

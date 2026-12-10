@@ -242,6 +242,8 @@ def read_brainvision_markers(filepath: str | Path) -> pd.DataFrame:
                 line_s = line_s.split("=", 1)[1]
             parts = [p.strip() for p in line_s.split(",")]
             if len(parts) >= 5:
+                parts[0] = parts[0].replace(r"\1", ",")
+                parts[1] = parts[1].replace(r"\1", ",")
                 if len(parts) >= 6:
                     date_field = parts[5]
                 rows.append(parts[:5] + [date_field])

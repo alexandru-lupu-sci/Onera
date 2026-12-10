@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -796,7 +797,7 @@ class HubManager:
                 pass
 
     def _activate_running_app_locked(
-        self, app_id: str, inst: AppRuntime, use_native: bool
+        self, app_id: str, inst: ManagedApp, use_native: bool
     ) -> dict[str, Any]:
         """Focus/open a window or browser tab for an already-running ``ManagedApp`` (requires ``_lock``)."""
         url = f"http://127.0.0.1:{inst.port}/?theme={self._theme}"
@@ -817,7 +818,7 @@ class HubManager:
         return {"action": "opened_browser", "state": self.get_state()}
 
     def _spawn_app_process_locked(
-        self, inst: AppRuntime, use_native: bool
+        self, inst: ManagedApp, use_native: bool
     ) -> tuple[int, int, subprocess.Popen[str]] | dict[str, Any]:
         """Allocate a free port, bump ``ManagedApp.generation``, and spawn the child server (requires ``_lock``).
 
@@ -932,6 +933,7 @@ class HubManager:
     def _wait_and_open(self, app_id: str, gen: int, port: int) -> None:
         """Probe ``http://127.0.0.1:<port>/`` every 0.25 s (up to 90.0 s), then open window/browser."""
         probe_url = f"http://127.0.0.1:{port}/"
+        local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         deadline = time.monotonic() + 90.0
 
         while time.monotonic() < deadline:
@@ -958,7 +960,7 @@ class HubManager:
                 return
 
             try:
-                with urllib.request.urlopen(probe_url, timeout=1.0) as resp:
+                with local_opener.open(probe_url, timeout=1.0) as resp:
                     if resp.status < 500:
                         break
             except (urllib.error.URLError, TimeoutError, OSError):
@@ -1504,8 +1506,8 @@ class HubManager:
     ) -> None:
         """Launch a detached self-deleting ``/bin/sh`` helper to sync and restart Hub on POSIX."""
         helper_path = Path(tempfile.gettempdir()) / f"onera_relaunch_{hub_pid}.sh"
-        sync_line = f'"{uv_bin}" sync >/dev/null 2>&1 || true' if (need_sync and uv_bin) else ":"
-        arg_part = f'"{extra_arg}"' if extra_arg else ""
+        sync_line = f"{shlex.quote(uv_bin)} sync >/dev/null 2>&1 || true" if (need_sync and uv_bin) else ":"
+        arg_part = f" {shlex.quote(extra_arg)}" if extra_arg else ""
         sh_lines = [
             "#!/bin/sh",
             f"PID={hub_pid}",
@@ -1516,9 +1518,9 @@ class HubManager:
             "done",
             # Brief 0.7s grace delay ensures all process handles are released before uv sync.
             "sleep 0.7",
-            f'cd "{self.repo_root}" || exit 1',
+            f"cd {shlex.quote(str(self.repo_root))} || exit 1",
             sync_line,
-            f'"{launch_exe}" "{hub_script}" {arg_part} >/dev/null 2>&1 &',
+            f"{shlex.quote(launch_exe)} {shlex.quote(str(hub_script))}{arg_part} >/dev/null 2>&1 &",
             'rm -f "$0"',
         ]
         helper_path.write_text("\n".join(sh_lines) + "\n", encoding="utf-8")

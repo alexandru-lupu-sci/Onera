@@ -13,19 +13,19 @@
       title: "1. Import & Targeting",
       sections: [
         {
-          title: "What this step does & what you can compare",
-          body: "Pairs your raw EEG recordings with their sleep scoring and event marker files, then extracts a fixed time window right before each awakening (for example, the last 10 minutes before waking up).",
-          diff: "By choosing which awakening marker, window length (e.g., 2 min vs. 10 min), or experimental events to track, you can compare brain activity across dream recall vs. no recall, stimulation vs. baseline, or early vs. late-night awakenings.",
-          note: "<strong>What does \"Align awakening marker to nearest Wake (W) onset\" do?</strong> If someone pressed an awakening button slightly late (or early), the end of your window could catch noisy awake movement or miss the real wake-up moment. Turning this on automatically snaps each marker to the closest scored Wake (<code>W</code>) onset within your chosen search window (default ±60 s)."
+          title: "Overview",
+          body: "This step pairs each raw EEG/PSG recording with its sleep scoring and event markers, then defines a fixed analysis window ending at every awakening marker (default <code>10 min</code>).",
+          diffLabel: "How to read it:",
+          diff: "Once scanned, the metadata bar confirms the paired raw EEG file, detected header sampling rate, awakening count, and detected marker labels so you can verify alignment before loading signal data.",
+          note: "<strong>Align awakening marker to nearest Wake (W) onset:</strong> Experimenter or button-press markers often lag physiological awakening by seconds, letting post-awakening wake movement enter the window. Enabling this snaps each marker to the closest scored <code>W</code> bout onset within your tolerance (default <code>±60 s</code>; equidistant ties snap earlier)."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Workflow & troubleshooting",
+          listTag: "ul",
           list: [
-            "<strong>Paths &amp; Scan &amp; Load:</strong> Enter your <strong>Raw Data Path</strong> (leave <strong>Markers / Scoring Path</strong> blank if your scoring files live inside the same folder tree), then click <strong>Scan &amp; Load</strong>.",
-            "<strong>Recording &amp; Sampling Rate:</strong> Pick a recording in <strong>Select Recording</strong> and verify <strong>Marker Sampling Rate (Hz)</strong> matches your file (Onera checks the file header and warns you if it differs).",
-            "<strong>Awakening Marker &amp; Window:</strong> Choose the marker that marks each awakening and set <strong>Pre-Awakening Window (min)</strong> (default <code>10</code> min).",
-            "<strong>Event / Stimulation Markers (Optional):</strong> Select any stimulus or trial markers so later plots can highlight them and measure how long before waking they occurred."
+            "<strong>Markers / Scoring Path:</strong> Leave this field blank when scoring files live inside the same folder tree as your raw EEG data; Onera discovers and pairs them recursively.",
+            "<strong>Marker Sampling Rate (Hz):</strong> Must match the sampling rate used to encode marker sample positions. Double-check this if <code>.Markers</code> files were exported after downsampling while raw EEG remains at its native rate (Onera warns when header rates disagree).",
+            "<strong>Event / Stimulation Markers (Optional):</strong> Select any stimulus or cue labels here to overlay them on downstream plots, measure event-to-awakening latencies, and enable pre/post-stimulus contrasts."
           ]
         }
       ]
@@ -34,19 +34,19 @@
       title: "2. Signal Pre-Processing",
       sections: [
         {
-          title: "What this step does & what you can verify",
-          body: "Cleans every pre-awakening EEG segment before any brainwave measurements run—by optionally re-referencing, removing or repairing faulty electrodes, and filtering out slow drift and wall-outlet electrical hum.",
-          diff: "Comparing the <strong>Before</strong> and <strong>After</strong> frequency curves lets you verify right away that slow sweat/movement drift (below High-Pass, default <code>0.3 Hz</code>), fast muscle noise (above Low-Pass, default <code>45 Hz</code>), and <code>50/60 Hz</code> powerline spikes (Notch) were removed while real sleep rhythms stayed intact.",
-          note: "<strong>Exclude vs. Interpolate — which should I pick?</strong> Put detached or unusable sensors in <strong>Exclude Bad Channels</strong> to drop them completely. Put a noisy scalp EEG channel (with standard 10–20 naming) in <strong>Interpolate Bad Channels</strong> instead—Onera rebuilds it smoothly from clean neighboring electrodes so your scalp maps and left/right pairs stay complete."
+          title: "Overview",
+          body: "Each pre-awakening segment is extracted with symmetric <code>20 s</code> edge buffers to prevent filter edge ringing, optionally re-referenced and channel-repaired, and filtered with a zero-phase FIR bandpass (default <code>0.3–45 Hz</code> for EEG/EOG, <code>10–90 Hz</code> for EMG) plus harmonic mains notch (<code>50/60 Hz</code>).",
+          diffLabel: "How to read it:",
+          diff: "After running Step 2, click <strong>▸ Check Filter PSDs</strong> in the step header to compare <strong>BEFORE Filters</strong> vs. <strong>AFTER Filters</strong> power spectra and confirm low-frequency drift and <code>50/60 Hz</code> mains spikes are attenuated without distorting sleep rhythms.",
+          note: "<strong>Avoid double-referencing:</strong> Mastoid leads (<code>M1</code>, <code>M2</code>, <code>A1</code>, <code>A2</code>) auto-populate on load and subtract from <strong>EEG channels only</strong> (leaving EOG, EMG, ECG, and respiration untouched). Clear <strong>EEG Reference Channels</strong> if your EEG is already pre-referenced (for example, bipolar derivations or previously mastoid-referenced exports)."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Key controls",
+          listTag: "ul",
           list: [
-            "<strong>EEG Reference Channels:</strong> Pick reference electrodes (usually behind-the-ear mastoids like <code>M1</code>, <code>M2</code> or <code>A1</code>, <code>A2</code>) to subtract shared background noise from EEG channels only, or leave blank to keep the recording's native reference.",
-            "<strong>Exclude or Interpolate Bad Channels:</strong> Drop dead channels or repair noisy scalp channels (selecting a channel in one box automatically removes it from the other).",
-            "<strong>Filters &amp; Run:</strong> Review <strong>High-Pass</strong> (<code>0.3 Hz</code>), <strong>Low-Pass</strong> (<code>45 Hz</code>), and <strong>Notch</strong> (<code>50 Hz</code> in Europe / <code>60 Hz</code> in North America, or <code>0</code> for off), then click <strong>Run Signal Pre-Processing</strong>.",
-            "<strong>Check Filter PSDs:</strong> Expand <strong>▸ Check Filter PSDs</strong> after running to confirm drift and powerline noise were cleanly removed."
+            "<strong>Exclude vs. Interpolate Bad Channels:</strong> Place detached or non-scalp sensors in <strong>Exclude Bad Channels</strong> to drop them. Place noisy scalp EEG leads in <strong>Interpolate Bad Channels</strong> to rebuild them via 3D spherical splines; interpolation requires a standard 10–20 channel name and at least <code>3</code> clean localized scalp leads.",
+            "<strong>Filter Cutoffs:</strong> Set <strong>Notch</strong> to <code>50 Hz</code> (Europe), <code>60 Hz</code> (North America), or <code>0</code> to disable. High-pass <code>0</code> disables high-pass filtering; ECG and respiration are left untouched here and filtered later in Autonomic Physiology.",
+            "<strong>Re-running on Changes:</strong> Modifying targeting settings in Step 1 marks Step 2 stale until you click <strong>▶ Run Signal Pre-Processing</strong> again."
           ]
         }
       ]
@@ -55,18 +55,19 @@
       title: "3. Artifact Rejection",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Screens every awakening in short fixed blocks (default <code>4 s</code> epochs) and flags noisy segments caused by flatlines, large pops, sudden voltage jumps, or strong muscle activity so artifacts never distort your downstream spectral, spindle, or scalp-map results.",
-          diff: "The <strong>Awakenings Retention</strong> chips show retained vs. rejected epoch counts for every awakening at once, while the three charts below show how cleaning reshapes the PSD curve and which criteria or channels drove the rejections.",
-          note: "<strong>What do the 4 threshold sliders catch?</strong> <strong>Min Flatline</strong> catches unplugged/dead sensors (<code>&lt; 0.5 µV</code>); <strong>Max EEG PTP</strong> catches huge blinks or pops (<code>&gt; 400 µV</code>); <strong>Max Step</strong> catches sharp sudden jumps (<code>&gt; 50 µV/ms</code>); and <strong>Max EMG PTP</strong> catches chin/jaw muscle bursts (<code>&gt; 100 µV</code>)."
+          title: "Overview",
+          body: "Pre-processed segments are divided into contiguous non-overlapping epochs (default <code>4 s</code>) and screened across four toggleable criteria in exclusive priority order: <strong>Min Flatline</strong> (<code>&lt; 0.5 µV</code>), <strong>Max EEG PTP</strong> (<code>&gt; 400 µV</code>), <strong>Max Step</strong> (<code>&gt; 50 µV/ms</code>), and <strong>Max EMG PTP</strong> (<code>&gt; 100 µV</code>).",
+          diffLabel: "How to read it:",
+          diff: "Click any chip in <strong>Awakenings Retention</strong> to inspect that awakening across <strong>PSD BEFORE Rejection</strong>, <strong>PSD AFTER Rejection</strong>, and <strong>Rejection Summary</strong>. Slider or checkbox changes recompute clean counts immediately without re-running Step 2.",
+          note: "<strong>Unconditional guards:</strong> Non-finite (<code>NaN</code>/<code>Inf</code>) EEG or EMG samples are always rejected even if amplitude checks are unchecked. Leg and tibial EMG leads (<code>TIB</code>, <code>LEG</code>) are ignored automatically so limb movements do not discard clean scalp EEG."
         },
         {
-          title: "Controls & unlocking analysis",
+          title: "Workflow & troubleshooting",
           listTag: "ul",
           list: [
-            "<strong>Threshold Sliders &amp; Toggles:</strong> Adjust <strong>Epoch Length</strong> or any of the four threshold sliders, or uncheck a criterion's toggle to skip that check completely for this recording—retention counts across every awakening and the three summary charts update immediately without re-running Step 2.",
-            "<strong>Awakenings Retention Chips:</strong> Click any awakening chip (<code>A#1</code>, <code>A#2</code>, ...) to inspect its before/after PSD curves and rejection breakdown.",
-            "<strong>Confirm &amp; Unlock:</strong> Click <strong>✓ Confirm Artifact Rejection &amp; Unlock Analysis</strong> once you are happy with the thresholds to unlock all analysis modules below (and collapse Setup Pipeline if <strong>Auto-collapse after confirm</strong> is checked)."
+            "<strong>Zero or very few clean epochs (e.g., <code>0/150</code>):</strong> Check <strong>Top artifact channels</strong> above the awakening chips. If one faulty EEG lead accounts for most rejections, return to Step 2 and move it to <strong>Exclude Bad Channels</strong> or <strong>Interpolate Bad Channels</strong>.",
+            "<strong>Chin muscle tension rejecting clean EEG:</strong> Raise the <strong>Max EMG PTP</strong> slider or uncheck its toggle to bypass chin-EMG gating for that recording (disabled checks are logged in exports).",
+            "<strong>Unlocking Analysis:</strong> Click <strong>✓ Confirm Artifact Rejection &amp; Unlock Analysis</strong> once thresholds are satisfactory. Uncheck <strong>Auto-collapse after confirm</strong> if you want Setup Pipeline to stay expanded."
           ]
         }
       ]
@@ -75,18 +76,19 @@
       title: "Pre-Awakening Sleep Stages",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Summarizes the scored 30-second sleep stages leading up to every awakening in the recording, along with the most recent selected experimental event and how long before waking it occurred.",
-          diff: "Gives a fast night-at-a-glance comparison across awakenings—showing whether a participant woke from deep <strong>N3</strong>, light <strong>N2</strong>, or <strong>REM</strong>, whether they shifted stages right before waking (<strong>Stage Sequence</strong>), and how closely a cue or stimulus preceded the awakening.",
-          note: "<strong>Post-awakening guard:</strong> If the final 30-second epoch straddles the awakening marker and is scored <code>W</code>, <code>ART</code>, or unscored, Onera drops it automatically so wake movement during the report does not mask the sleep stage the participant woke from."
+          title: "Overview",
+          body: "This table summarizes the scored 30-second sleep stages inside each awakening's pre-awakening window alongside the most recent selected experimental event and its latency before awakening.",
+          diffLabel: "Key metrics:",
+          diff: "<code>W (Wake)</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, and <code>REM</code> report <strong>30-second epoch counts</strong> (for example, <code>20</code> epochs = <code>10 min</code>). <strong>Last Stage at Awakening</strong> is the final stage immediately before waking, whereas <strong>Dominant Stage</strong> is the most frequent stage across the whole window (so a window with extended early wakefulness can show Dominant <code>W</code> even when the participant woke from <code>N2</code>).",
+          note: "<strong>Post-awakening straddling guard:</strong> When the final 30-second epoch straddles the awakening marker and is scored <code>W</code>, <code>ART</code>, or <code>UNS</code>, Onera drops it automatically so post-awakening arousal or report movement does not overwrite the true pre-awakening stage."
         },
         {
-          title: "Using the table",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Switch Active Awakening:</strong> Once Step 2 pre-processing finishes, click any row in the table to jump all analysis modules straight to that awakening.",
-            "<strong>Columns:</strong> Check <strong>Last Stage at Awakening</strong>, <strong>Dominant Stage</strong>, compressed <strong>Stage Sequence</strong>, and <strong>Event Latency (MM:SS)</strong> (plus <strong>Wake Alignment (s)</strong> when Wake-onset alignment is enabled).",
-            "<strong>Export Table:</strong> Use the <strong>⬇ CSV</strong> or <strong>⬇ XLSX</strong> buttons directly above the table to save this summary."
+            "<strong>Switch Active Awakening:</strong> Once <strong>Step 3</strong> is confirmed, clicking any table row switches the active awakening across all unlocked analysis modules.",
+            "<strong>Wake Alignment (s):</strong> Shown when Wake-onset alignment is enabled in Step 1; negative values (<code>-</code>) shifted the awakening earlier and positive values (<code>+</code>) shifted it later.",
+            "<strong>Stage Sequence &amp; Export:</strong> <strong>Stage Sequence</strong> compresses consecutive identical epochs into the final four transitions. Export the table with <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
@@ -95,17 +97,18 @@
       title: "Whole-Night Architecture (Hypnogram & YASA Statistics)",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Plots the full-night sleep stage timeline aligned to clock time (when available), shades your pre-awakening windows (<code>A#1</code>, <code>A#2</code>, ...), and computes standard clinical whole-night sleep metrics via YASA.",
-          diff: "Lets you see the big picture across the night—normal ~90-minute NREM–REM cycles, how much time was spent in each stage, whether awakenings clustered in early NREM vs. late REM, and overall sleep quality metrics like <strong>Sleep Efficiency (SE)</strong>, <strong>Wake After Sleep Onset (WASO)</strong>, and <strong>Sleep Fragmentation Index (SFI)</strong>."
+          title: "Overview",
+          body: "The hypnogram displays the complete 30-second sleep-stage timeline against elapsed time and 24-hour clock time (when present in recording headers), marking awakenings (<code>A#1</code>, <code>A#2</code>, ...) and selected events as vertical dashed lines.",
+          diffLabel: "Key metrics:",
+          diff: "Whole-night clinical statistics (<code>TST</code>, <code>TIB</code>, <code>SPT</code>, <code>SE</code>, <code>SME</code>, <code>WASO</code>, <code>SOL</code>, <code>SFI</code>, stage durations in minutes, and <code>%TST</code>) are computed via YASA across the <strong>full scored night</strong>. Adjusting the pre-awakening window length or Step 3 artifact sliders does not alter these whole-night numbers."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Zoom &amp; Pan:</strong> Scroll your mouse wheel over the hypnogram to zoom into a sleep cycle, drag left/right to pan, or click <strong>Full Night</strong> to reset.",
-            "<strong>Markers &amp; Clean Figures:</strong> Choose overlay markers in <strong>Markers Displayed on Hypnogram</strong>. Hover any marker tag along the top of the plot to visually <strong>rename</strong> or <strong>hide</strong> it before clicking <strong>Save Figure ▾</strong> (<strong>↺ Reset Visuals</strong> restores them).",
-            "<strong>Definitions &amp; Stats Export:</strong> Above the stats cards, click <strong>▸ Clinical Metric Definitions</strong> for plain explanations of <code>TIB</code>, <code>SPT</code>, <code>TST</code>, <code>SE</code>, <code>WASO</code>, <code>SFI</code>, and <code>SOL</code>, or download the numbers via <strong>⬇ Stats CSV / XLSX</strong>."
+            "<strong>Zoom &amp; Pan:</strong> Scroll the mouse wheel over the hypnogram to zoom into a sleep cycle, drag horizontally to pan, or click <strong>Full Night</strong> to reset the view.",
+            "<strong>Overlay Markers:</strong> Choose visible labels in <strong>Markers Displayed on Hypnogram</strong>. Hover any marker label along the top axis to rename or hide it before exporting with <strong>Save Figure ▾</strong> (<strong>↺ Reset Visuals</strong> restores defaults).",
+            "<strong>Definitions &amp; Export:</strong> Expand <strong>▸ Clinical Metric Definitions</strong> for metric formulas, or download the whole-night statistics table via <strong>⬇ Stats CSV</strong> and <strong>⬇ Stats XLSX</strong>."
           ]
         }
       ]
@@ -114,18 +117,19 @@
       title: "Spectral Power (PSD) & Aperiodic 1/f",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Measures how much brainwave energy sits in each sleep frequency band across clean epochs (from the averaged power spectrum), then separates the smooth broadband background slope (<strong>1/f slope</strong>) from true rhythmic bumps standing out above it (<strong>periodic peaks</strong>, such as alpha or sleep spindles).",
-          diff: "Reveals both classic band differences (stronger <strong>SWA</strong> in deep NREM, <strong>Spindles</strong> at <code>11–15 Hz</code>, or <strong>Alpha/Beta</strong> closer to wake) and changes in the <strong>1/f Exponent (slope)</strong>—where a steeper slope usually reflects deeper cortical synchronization (e.g., <strong>N3</strong> vs. <strong>REM</strong> or <strong>Wake</strong>).",
-          note: "<strong>Why separate 1/f from periodic peaks?</strong> Raw bandpower mixes overall background tilt and genuine brain rhythms together. Fitting the 1/f line tells you whether a difference between two awakenings came from a true oscillation peak (like stronger <code>~10 Hz</code> alpha or <code>~13 Hz</code> spindles) or a broad shift across all frequencies."
+          title: "Overview",
+          body: "Welch power spectral density (<code>4 s</code> Hamming window, <code>0.25 Hz</code> resolution, <code>0.5–45 Hz</code>) is averaged across clean epochs and integrated into canonical bands, while a fixed-mode (no-knee) <code>1–40 Hz</code> model separates the broadband <code>1/f</code> aperiodic background from narrowband periodic peaks.",
+          diffLabel: "How to read it:",
+          diff: "<strong>1/f Exponent (Slope)</strong> is positive for typical <code>1/f</code> spectral decay (steeper in deep NREM, flatter toward <code>0</code> in Wake or REM; negative values usually indicate high-frequency muscle noise). <strong>1/f Offset</strong> gives <code>log10</code> power at <code>1 Hz</code>, and <strong>Model Fit (R²)</strong> evaluates goodness of fit over the chosen frequency span.",
+          note: "<strong>Clinical Sleep relative power (&gt; 100%):</strong> In the <em>Clinical Sleep</em> preset, <code>Alpha</code> (<code>8–12 Hz</code>) and <code>Slow spindles</code> (<code>11–13 Hz</code>) overlap across <code>11–12 Hz</code>, so <strong>Relative (%)</strong> values summed across all six bands can slightly exceed <code>100%</code>."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Bands &amp; Power Units:</strong> Pick <strong>Clinical Sleep</strong> (<code>SWA</code>, <code>Theta</code>, <code>Alpha</code>, <code>Slow/Fast spindles</code>, <code>Beta</code>) or <strong>Standard EEG</strong>, switch between <strong>Absolute (µV²)</strong> and <strong>Relative (%)</strong> power, and choose <strong>Mean</strong> or <strong>Median</strong> aggregation (Median reduces outlier sensitivity). Note: in <em>Clinical Sleep</em>, Alpha (<code>8–12 Hz</code>) and Slow spindles (<code>11–13 Hz</code>) share <code>11–12 Hz</code>, so Relative (%) rows can total slightly above 100%.",
-            "<strong>PSD &amp; 1/f Overlay:</strong> Hover the PSD curve for exact dB values, click <strong>Clean PSD (Hide Bands)</strong> to toggle band shading, or toggle <strong>Overlay Aperiodic 1/f Fit &amp; Peaks</strong> and adjust <strong>1/f Min / Max (Hz)</strong> (default <code>1–40 Hz</code>).",
-            "<strong>Export Results:</strong> Save the chart with <strong>Save Figure ▾</strong>, or download per-channel tables using the <strong>⬇ CSV / XLSX</strong> buttons right above each table."
+            "<strong>Preset, Units &amp; Aggregation:</strong> Switch between <strong>Clinical Sleep</strong> and <strong>Standard EEG</strong>, toggle <strong>Absolute (µV²)</strong> vs. <strong>Relative (%)</strong>, and choose <strong>Mean</strong> or <strong>Median</strong> epoch aggregation (Median reduces outlier influence).",
+            "<strong>1/f Overlay &amp; Range:</strong> Toggle <strong>Overlay Aperiodic 1/f Fit &amp; Peaks</strong>, adjust <strong>1/f Min (Hz)</strong> / <strong>1/f Max (Hz)</strong> (default <code>1–40 Hz</code> stays below <code>50/60 Hz</code> notches), or click <strong>Clean PSD (Hide Bands)</strong> to hide band shading.",
+            "<strong>Separate Table Exports:</strong> Use <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong> above the top table for channel bandpower, and <strong>⬇ 1/f CSV</strong> and <strong>⬇ 1/f XLSX</strong> below for aperiodic parameters and detected peaks."
           ]
         }
       ]
@@ -134,77 +138,82 @@
       title: "Pre-Awakening Time-Course Trajectory",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Tracks how EEG frequency bands and two key sleep/arousal ratios evolve minute-by-minute approaching the awakening (<code>-T → 0 min</code>), instead of collapsing the whole window into one average.",
-          diff: "Reveals dynamic changes right before waking—such as <strong>SWA/Beta</strong> (sleep depth) falling while <strong>Alpha/Theta</strong> (drowsiness/micro-arousal) or <strong>Beta</strong> climbs in the final minutes, or sudden band shifts following an experimental stimulus against the shaded 30-second sleep-stage background."
+          title: "Overview",
+          body: "Clean epoch bandpower is grouped into uniform time bins anchored backward from awakening (<code>0 min</code>), plotted over the 30-second sleep-stage background alongside two sleep-depth and arousal ratios.",
+          diffLabel: "How to read it:",
+          diff: "Because bins are anchored backward from <code>0 min</code>, the final bin always ends flush at awakening (any partial remainder sits at the earliest edge <code>-T</code>). Bins with zero clean epochs remain empty gaps rather than interpolated lines.",
+          note: "<strong>Ratio scaling:</strong> <strong>SWA/Beta</strong> (<code>0.5–4</code> / <code>15–25 Hz</code>) and <strong>Alpha/Theta</strong> (<code>8–12</code> / <code>4–8 Hz</code>) are always computed from <strong>absolute power (µV²)</strong> on dual Y-axes, even when Bandpower is set to <code>Relative (%)</code>."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Time Bin Width &amp; Channels:</strong> Pick <strong>30 s</strong> (fine detail), <strong>60 s</strong> (balanced default), or <strong>120 s</strong> (smoother curve), and select which electrodes are averaged in <strong>EEG Channels (Mean)</strong>.",
-            "<strong>Filter Curves:</strong> Click band pills under <strong>Visible Frequency Bands</strong> to show or hide individual rhythms (such as isolating <strong>SWA</strong> and <strong>Fast spindles</strong>).",
-            "<strong>Markers &amp; Export:</strong> Hover markers at the top of either chart to rename or hide them (<strong>↺ Reset Markers</strong> restores them), click <strong>Save Figure ▾</strong>, or download bin-by-bin numbers using <strong>⬇ CSV / XLSX</strong> directly above the table."
+            "<strong>Time Bin Width &amp; Channels:</strong> Switch between <strong>30 s</strong>, <strong>60 s</strong>, and <strong>120 s</strong> bins and choose which electrodes are averaged in <strong>EEG Channels (Mean)</strong>.",
+            "<strong>Band Filter Pills:</strong> Click pills under <strong>Visible Frequency Bands</strong> to isolate specific trajectories (at least one band stays active).",
+            "<strong>Markers &amp; Export:</strong> Hover event markers along the top axis to rename or hide them (<strong>↺ Reset Markers</strong> restores all), export plots with <strong>Save Figure ▾</strong>, or save the bin table via <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
     },
     micro: {
-      title: "Spindles, Slow Oscillations & Coupling (YASA)",
+      title: "Spindles, Slow Oscillations & Coupling",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Uses YASA to automatically detect individual, discrete <strong>Sleep Spindles</strong> (brief waxing-and-waning bursts around <code>11–16 Hz</code>) and <strong>Slow Oscillations</strong> (large <code>0.3–1.5 Hz</code> slow waves) strictly inside your clean, artifact-free EEG segments, and quantifies how tightly spindles lock onto slow-wave up-states alongside scored micro-arousals (<code>+MA</code>).",
-          diff: "Unlike averaged spectral power, event detection measures real burst counts per minute (<strong>Density /min</strong>), duration, amplitude, slow-wave steepness (<strong>Slope µV/s</strong>), <strong>Coupling Strength (MVL)</strong>, and preferred circular SO phase."
+          title: "Overview",
+          body: "Individual sleep spindles (<code>12–15 Hz</code> or <code>11–16 Hz</code>) and slow oscillations (<code>0.3–1.5 Hz</code>) are detected via YASA across clean EEG epochs, while Onera computes Hilbert phase-amplitude coupling (SO phase at each spindle peak, padded <code>±0.25 s</code>), Rayleigh circular tests, and scored micro-arousal (<code>+MA</code>) density.",
+          diffLabel: "Key metrics:",
+          diff: "<strong>Spindles (Total)</strong> and <strong>Slow Waves (Total)</strong> sum events across all EEG channels, whereas <strong>Spindle Density</strong> and <strong>SW Density</strong> (<code>/min</code>) average per-channel rates per minute of clean EEG. <strong>Coupling Strength (MVL)</strong> spans <code>0–1</code>, and <strong>Preferred SO Phase</strong> near <code>0°</code> indicates up-state locking.",
+          note: "<strong>Stage scope &amp; coupling floor:</strong> Detection runs across <strong>all clean epochs regardless of sleep stage</strong>, so Wake- or REM-dominated windows naturally yield <code>0</code> slow oscillations and no coupling. Both <code>MVL</code> and Rayleigh <code>p</code> require at least <code>2</code> coupled spindles (a single coupled spindle reports preferred phase only)."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Spindle Frequency Band:</strong> Switch between <strong>12–15 Hz (Standard)</strong> and <strong>11–16 Hz (Broad)</strong> to include slower frontal spindles (<code>11–12 Hz</code>) and faster centroparietal spindles (<code>15–16 Hz</code>).",
-            "<strong>Summary Cards &amp; Timeline:</strong> Review total counts, densities, amplitudes, and slopes above, and hover individual ticks on the timeline to inspect timing, frequency, and amplitude per channel (coral blocks mark skipped artifact epochs).",
-            "<strong>SO–Spindle Coupling &amp; +MA Density:</strong> Below the main table, inspect the circular SO phase polar histogram, Mean Vector Length (<code>MVL</code>), preferred phase angle, and scored micro-arousal density (<code>/min</code>).",
-            "<strong>Markers &amp; Export:</strong> Hover timeline event markers to rename or hide them, export either figure with <strong>Save Figure ▾</strong>, or save per-channel tables using <strong>⬇ CSV / XLSX</strong>."
+            "<strong>Spindle Frequency Band:</strong> Switch between <strong>12–15 Hz (Standard)</strong> and <strong>11–16 Hz (Broad)</strong> to include slower frontal (<code>11–12 Hz</code>) and faster centroparietal (<code>15–16 Hz</code>) spindles.",
+            "<strong>Timeline &amp; Polar Histogram:</strong> Hover raster ticks for per-event timing, frequency, and amplitude (coral blocks mark Step 3 rejected epochs), and inspect the 18-bin circular SO phase histogram below.",
+            "<strong>Exports:</strong> Save either chart with <strong>Save Figure ▾</strong>, and download the event and coupling tables separately using their <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong> buttons."
           ]
         }
       ]
     },
     rem: {
-      title: "REM Density — Eye Movements & Phasic/Tonic REM",
+      title: "REM Density — Rapid Eye Movements & Phasic/Tonic REM",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Measures how active rapid eye movements are before awakening, separating bursts of movement (<strong>Phasic REM</strong>) from quiet intervals (<strong>Tonic REM</strong>), and compares the active window against your whole-night REM baseline.",
-          diff: "Automatically adapts between binocular <code>LOC</code>/<code>ROC</code> anti-correlated detection (YASA) and single/bipolar <code>EOG_H</code>/<code>EOG_V</code> bandpass peak detection so different sleep lab montages work seamlessly."
+          title: "Overview",
+          body: "Rapid eye movements are detected from cleaned <code>0.5–5 Hz</code> EOG signals (automatically using YASA binocular antiphase detection for L/R pairs such as <code>LOC</code>/<code>ROC</code>, or bandpass peak detection for bipolar and single-channel EOG) and compared against the recording's whole-night REM baseline.",
+          diffLabel: "Key metrics:",
+          diff: "<strong>REM Density (/min)</strong> counts eye movements per analyzed minute; <strong>3s Mini-Epoch Density (%)</strong> reports the percentage of 3-second bins containing at least <code>1</code> eye movement; <strong>Phasic vs. Tonic REM (%)</strong> pads each event by <code>±1 s</code> and merges intervals within <code>≤ 3 s</code> to separate phasic bursts from quiescent tonic REM; and <strong>Whole-Night REM</strong> gives the full-night reference rate.",
+          note: "<strong>REM Epochs Only requirement:</strong> Standard <strong>REM Epochs Only</strong> mode requires at least one scored 30-second <code>REM</code> epoch in the window (NREM or Wake windows show an informational notice with the whole-night baseline). Switch to <strong>Full Window</strong> to inspect eye movements regardless of sleep stage."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Key controls",
+          listTag: "ul",
           list: [
-            "<strong>Verify EOG Channels:</strong> Leave <strong>Auto-detect</strong> active or manually pick <strong>EOG Channel 1</strong> and optional <strong>EOG Channel 2 / ROC</strong>.",
-            "<strong>Tune Amplitude &amp; Duration:</strong> Adjust <strong>Min Amp (µV)</strong> (default <code>50 µV</code>) and eye-movement duration bounds (<code>0.3–1.2 s</code>) if a participant has unusually large or small EOG deflection.",
-            "<strong>Choose Detection Scope:</strong> Keep <strong>REM Epochs Only</strong> for standard REM sleep metrics (shows a calm notice on NREM awakenings), or switch to <strong>Full Window</strong> to inspect eye movements across the whole pre-awakening trace.",
-            "<strong>Inspect Trace &amp; Export:</strong> View detected ticks, shaded phasic-REM spans, pre/post stimulus density deltas, and save the figure (<strong>Save Figure ▾</strong>) or event table (<strong>⬇ CSV / XLSX</strong>)."
+            "<strong>Channel Override:</strong> Keep <strong>Auto-detect</strong> for standard montages, or manually pick <strong>EOG Channel 1</strong> and <strong>EOG Channel 2 / ROC</strong> (selecting Channel 1 alone runs single-channel detection).",
+            "<strong>Amplitude &amp; Duration Bounds:</strong> Adjust <strong>Min Amp (µV)</strong> (default <code>50 µV</code>), <strong>Min Dur (s)</strong> (<code>0.3 s</code>), and <strong>Max Dur (s)</strong> (<code>1.2 s</code>) if EOG gain differs substantially across participants.",
+            "<strong>Stimulus Contrast &amp; Export:</strong> When an interior experimental marker falls in the window, pre/post density deltas appear above the EOG raster. Export the event list with <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
     },
     complexity: {
-      title: "Signal Complexity & Entropy (Dream Recall Biomarkers)",
+      title: "Signal Complexity & Entropy",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Quantifies how rich, unpredictable, and information-dense the clean pre-awakening EEG waveform is using <strong>Lempel-Ziv Complexity (LZC)</strong>, <strong>Permutation Entropy</strong>, <strong>Spectral Entropy</strong>, and time-domain <strong>Hjorth Parameters</strong>.",
-          diff: "Higher cortical complexity during sleep—especially approaching awakening—tracks conscious experience and dream recall even when classical stage labels stay constant."
+          title: "Overview",
+          body: "Non-linear waveform irregularity and spectral flatness are computed per clean epoch and electrode using <strong>Lempel-Ziv Complexity (LZC)</strong>, <strong>Permutation Entropy</strong>, <strong>Spectral Entropy</strong>, and time-domain <strong>Hjorth Parameters</strong>.",
+          diffLabel: "Key metrics:",
+          diff: "<strong>LZC</strong> measures binary pattern complexity (incompressibility) after median-thresholding (higher = less predictable; can slightly exceed <code>1.0</code> on short noisy epochs). <strong>Permutation Entropy</strong> (order <code>3</code>, <code>0–1</code>) quantifies ordinal pattern diversity, <strong>Spectral Entropy</strong> (<code>0–1</code>) captures spectral flatness over <code>0.5–45 Hz</code>, and <strong>Hjorth Mobility (Hz)</strong> and <strong>Complexity</strong> index mean frequency and bandwidth spread.",
+          note: "<strong>Sampling-rate standardization:</strong> Signals sampled above <code>100 Hz</code> are automatically downsampled to <code>100 Hz</code> before computing <code>LZC</code> and <code>Permutation Entropy</code> so values remain comparable across different recording sampling rates."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Key controls",
+          listTag: "ul",
           list: [
-            "<strong>Inspect KPI Cards:</strong> Compare scalp-averaged LZC, Permutation Entropy, Spectral Entropy, and Hjorth Mobility/Complexity.",
-            "<strong>Compare Electrodes:</strong> Use the left bar chart to see which scalp regions show the highest LZC and Spectral Entropy.",
-            "<strong>Track Time-Course Approaching Awakening:</strong> Pick a <strong>Time-Course Bin Size</strong> (<code>30 s</code>, <code>60 s</code>, or <code>120 s</code>) and click metric pills to show or hide curves leading up to <code>0 min</code>.",
-            "<strong>Export:</strong> Save either chart with <strong>Save Figure ▾</strong> or download per-channel complexity metrics via <strong>⬇ CSV / XLSX</strong>."
+            "<strong>Raw vs. Z-Score Toggle:</strong> On the time-course plot, <strong>Raw</strong> plots <code>0–1</code> indices on the left Y-axis and routes Hjorth metrics to a secondary right Y-axis; <strong>Z-Score</strong> standardizes each curve (in SD units) so relative trends can be compared on one scale.",
+            "<strong>Time-Course Bin Size &amp; Pills:</strong> Switch between <strong>30 s</strong>, <strong>60 s</strong>, and <strong>120 s</strong> backward-anchored bins and click metric pills to show or hide individual curves.",
+            "<strong>Exports:</strong> Save either chart with <strong>Save Figure ▾</strong>, or download per-channel metrics via <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
@@ -213,17 +222,19 @@
       title: "Regions, Hot Zone & Functional Connectivity (dwPLI²)",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Pairs left/right electrodes (<code>ln(Right) − ln(Left)</code>), tracks front-to-back gradients, computes the parieto-occipital <strong>Posterior Hot-Zone Index</strong> (<code>ln(Post HF 20–45 Hz) − ln(Post SWA 1–4 Hz)</code>), and maps volume-conduction-free <strong>debiased squared wPLI (dwPLI²)</strong> (Vinck et al., 2011, Eq. 32) functional connectivity across electrodes.",
-          diff: "Combines regional dreaming markers (posterior hot-zone activation vs. local slow waves) with long-range phase synchronization across sleep rhythms in one clean workspace."
+          title: "Overview",
+          body: "This module pairs regional log-power contrasts (homologous left–right pairs, anterior–posterior gradients, and the parieto-occipital <strong>Posterior Hot-Zone Index</strong>) with electrode-pair <strong>debiased squared Weighted Phase Lag Index (dwPLI²)</strong> functional connectivity.",
+          diffLabel: "Key metrics:",
+          diff: "Hemispheric asymmetry is <code>ln(Right) − ln(Left)</code> (<code>+</code> = right-dominant, <code>−</code> = left-dominant). Anterior–posterior gradients use <code>ln(Ant) − ln(Post)</code> (<code>+</code> = frontal-dominant). <strong>Posterior Hot-Zone Index</strong> computes <code>ln(Post HF 20–45 Hz) − ln(Post SWA 1–4 Hz)</code> (higher = stronger posterior high-frequency activity relative to slow waves). <strong>dwPLI²</strong> spans <code>0–1</code>, isolating non-zero-lag phase synchronization resistant to volume conduction.",
+          note: "<strong>Band coverage &amp; reference:</strong> <strong>Asymmetry &amp; Hot Zone</strong> evaluates 4 bands (<code>Alpha</code>, <code>SWA</code>, <code>Theta</code>, <code>Beta</code>), whereas <strong>Connectivity (dwPLI²)</strong> evaluates all 6 Clinical Sleep bands (adding <code>Slow Spindles</code> and <code>Fast Spindles</code>). Both sub-tabs are evaluated on your Step 2 EEG reference without automatic common-average re-referencing."
         },
         {
-          title: "Controls & reading the view",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Switch Sub-Tabs:</strong> Use <strong>Asymmetry &amp; Hot Zone</strong> in the top-right header for hemispheric bars and Posterior Hot Zone KPIs, or switch to <strong>Connectivity (dwPLI²)</strong> for the electrode-pair heatmap.",
-            "<strong>Frequency Band:</strong> Choose <code>SWA</code>, <code>Theta</code>, <code>Alpha</code>, <code>Slow spindles</code>, <code>Fast spindles</code>, or <code>Beta</code>.",
-            "<strong>Export:</strong> Save any chart via <strong>Save Figure ▾</strong> or download pair/gradient and connectivity tables using <strong>⬇ CSV / XLSX</strong>."
+            "<strong>Sub-Tabs:</strong> Switch between <strong>Asymmetry &amp; Hot Zone</strong> and <strong>Connectivity (dwPLI²)</strong> in the card header; each sub-tab has its own frequency-band selector and export buttons.",
+            "<strong>Minimum Requirements:</strong> Hemispheric bars require standard homologous 10–20 pairs (e.g., <code>F4/F3</code>, <code>C4/C3</code>); Posterior Hot Zone requires parietal/occipital leads (<code>P</code>, <code>PO</code>, <code>O</code>); <code>dwPLI²</code> requires at least <code>2</code> EEG leads and <code>4</code> clean 4-second sub-segments.",
+            "<strong>Exports:</strong> Save plots via <strong>Save Figure ▾</strong>, or download pair/gradient and connectivity tables with <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
@@ -232,18 +243,19 @@
       title: "Autonomic Physiology (ECG/HRV, Chin EMG & Respiration)",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Automatically scans non-EEG polygraphy channels in your recording for <strong>Cardiac ECG</strong> (heart rate & HRV), <strong>Chin EMG</strong> (RMS tone, REM atonia, phasic twitches), and <strong>Respiration</strong> (breathing rate & variability), while calmly marking any absent channel without errors.",
-          diff: "Reveals body arousal, dream-enacted twitches, and immediate pre- vs. post-stimulus autonomic shifts synced directly to your awakening timeline."
+          title: "Overview",
+          body: "Auxiliary PSG channels are analyzed independently for <strong>Cardiac (ECG / HRV)</strong> (<code>5–25 Hz</code> R-peak detection), <strong>Muscle Tone (Chin EMG)</strong> (<code>10–90 Hz</code> RMS, Ferri atonia index, and phasic muscle twitches), and <strong>Respiration</strong> (<code>0.08–0.8 Hz</code> breath intervals). Absent modalities are noted cleanly without interrupting available channels.",
+          diffLabel: "Key metrics:",
+          diff: "ECG reports mean heart rate (<code>BPM</code>), <code>HRV RMSSD</code> (strictly adjacent clean RR pairs), and <code>HRV SDNN</code>. Chin EMG reports mean RMS (<code>µV</code>), <strong>REM Atonia Index</strong> (<code>0–1</code>, where <code>1</code> = complete muscle atonia), and phasic twitch count/density. Respiration reports breathing rate (<code>br/min</code>) and cycle variability (<code>SD</code> in seconds).",
+          note: "<strong>Independent physiological QC &amp; comparability:</strong> ECG, Chin EMG, and Respiration run across the <strong>full pre-awakening window without cutting out Step 3 scalp-EEG artifacts</strong>, so blinks or scalp pops never fragment RR or breath intervals. Each modality enforces physiological bounds: <code>300–2000 ms</code> RR intervals within <code>±25%</code> of a 7-beat rolling median, <code>100 ms</code> RMS adaptive twitch thresholds, and <code>1.5–15 s</code> breath intervals. <strong>REM Atonia Index</strong> requires at least <code>30 s</code> of scored REM, and <strong>HRV SDNN</strong> depends on window duration so compare SDNN only across matched window lengths."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Key controls",
+          listTag: "ul",
           list: [
-            "<strong>Verify Channel Assignments:</strong> Leave selectors on <strong>Auto-detect</strong> or override any modality manually—or set <strong>(None)</strong> to hide a channel.",
-            "<strong>Review Modality Cards:</strong> Inspect per-modality KPIs and minute-by-minute time-courses aligned to the awakening at <code>0 min</code>.",
-            "<strong>Check Stimulus Delta Badge:</strong> When an experimental marker falls inside the window, compare <strong>Pre → Post</strong> autonomic changes above the cards.",
-            "<strong>Export:</strong> Save individual modality traces with <strong>Save Figure ▾</strong> or export all physiological summary metrics via <strong>⬇ CSV / XLSX</strong>."
+            "<strong>Channel Overrides:</strong> Keep dropdowns on <strong>Auto-detect</strong>, select a specific channel manually, or pick <strong>(None)</strong> to hide a modality.",
+            "<strong>Stimulus Deltas:</strong> When an interior experimental marker falls within the window, pre- vs. post-marker shifts (<code>HR</code>, <code>EMG RMS</code>, <code>Resp</code>) appear in the summary strip above the cards.",
+            "<strong>Exports:</strong> Save individual traces with <strong>Save Figure ▾</strong>, or download the combined summary table via <strong>⬇ CSV</strong> and <strong>⬇ XLSX</strong>."
           ]
         }
       ]
@@ -252,18 +264,19 @@
       title: "Scalp Topographies",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Maps brainwave power across a 2D top-down view of the head (requiring at least 3 EEG channels with standard 10–20 coordinates) for the whole window, for a sliding time window, or side-by-side before and after a stimulus.",
-          diff: "Shows <em>where</em> on the scalp each rhythm is concentrated—such as frontal slow waves (<code>SWA</code>), central spindles, or occipital alpha—and reveals how that spatial pattern shifts across time or immediately after an experimental stimulus.",
-          note: "<strong>Fixed Scale vs. Dynamic Scale:</strong> <strong>Fixed Scale</strong> locks each band's color range across the whole pre-awakening window so color changes reflect real increases or drops over time. <strong>Dynamic Scale</strong> stretches colors to the current slice for maximum contrast—and in <strong>Split-Screen</strong> mode it pair-locks Baseline and Stimulation maps to the same range so side-by-side comparison stays valid."
+          title: "Overview",
+          body: "Clean EEG bandpower is interpolated onto a 2D head contour (<code>64 × 64</code> Clough–Tocher cubic grid) across the full pre-awakening window, a sliding sub-window, or a pre- vs. post-stimulus split screen.",
+          diffLabel: "How to read it:",
+          diff: "Maps inherit the Band Preset and units (<code>µV²</code> or <code>%</code>) from Spectral Power and reflect your <strong>Step 2 EEG reference</strong> (no automatic common-average reference is applied). Hover any electrode dot for exact per-channel values.",
+          note: "<strong>Fixed Scale vs. Dynamic Scale:</strong> <strong>Fixed Scale</strong> locks each band's colorbar to the <code>2nd–98th</code> percentile across <code>15</code> evenly spaced probes of the window so color changes reflect true power shifts over time. <strong>Dynamic Scale</strong> rescales per slice for local contrast, and in <strong>Split-Screen</strong> mode pair-locks Baseline and Stimulation colorbars to the same range."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Whole-Window &amp; Time-Resolved Scrubbing:</strong> Check the overall maps at the top, then pick an <strong>Integration Sub-Window Width</strong> (<code>15 s</code> to <code>240 s</code>) and click or drag along the timeline bar below to move through the pre-awakening period.",
-            "<strong>Split-Screen: Pre- vs. Post-Stimulus:</strong> Enable this checkbox (when an Event/Stimulation marker exists in Step 1) to compare clean baseline vs. post-stimulus epochs side-by-side without stimulus-straddling leakage; drag the timeline edges to resize windows or toggle <strong>Lock equal widths</strong>.",
-            "<strong>Inspect &amp; Save:</strong> Hover sensor dots for exact per-channel values and export maps via <strong>Save Figure ▾</strong>."
+            "<strong>Montage Requirement:</strong> Requires at least <code>3</code> EEG channels matching standard 10–20 names with valid 3D sensor coordinates.",
+            "<strong>Time-Resolved Scrubbing:</strong> Pick an <strong>Integration Sub-Window Width</strong> (<code>15 s</code> to <code>240 s</code>), then click or drag along the timeline bar below the map to inspect temporal shifts.",
+            "<strong>Split-Screen: Pre- vs. Post-Stimulus:</strong> Requires an Event/Stimulation marker from Step 1 inside the window. Epochs straddling the stimulus marker are excluded to prevent boundary leakage; drag the shaded edges to resize windows or keep <strong>Lock equal widths</strong> checked."
           ]
         }
       ]
@@ -272,17 +285,19 @@
       title: "Time-Frequency Spectrogram",
       sections: [
         {
-          title: "What it does & what you can see",
-          body: "Draws a continuous time-by-frequency heat map (<code>-T → 0 min</code> left to right, frequency in <code>Hz</code> bottom to top) across your chosen EEG channels, showing moment-by-moment power shifts (warm/red = stronger power, cool/blue = weaker power).",
-          diff: "Makes short-lived sleep dynamics stand out immediately in context—such as <code>12–15 Hz</code> spindle bursts turning on and off, <code>0.5–4 Hz</code> slow-wave power fading during an arousal, <code>8–12 Hz</code> alpha emerging just before waking, or broadband vertical streaks during movement."
+          title: "Overview",
+          body: "A continuous Short-Time Fourier Transform (STFT, Hamming window, <code>87.5%</code> overlap) is computed across selected EEG channels from <code>-T</code> to awakening (<code>0 min</code>), averaging channels in linear power (<code>µV²/Hz</code>) before converting to decibels so phase differences never cancel signal power.",
+          diffLabel: "How to read it:",
+          diff: "Unlike epoch-filtered tables, the spectrogram plots the <strong>continuous</strong> time-frequency trace so the time axis has no jumps. Step 3 rejected epochs are marked with <strong>coral bars along the top edge</strong>, so a bright broadband vertical stripe beneath a coral bar identifies a flagged movement or muscle artifact rather than clean cortical activity.",
+          note: "<strong>STFT Window trade-off:</strong> Shorter windows (<code>1–2 s</code>) sharpen timing of brief events, whereas longer windows (<code>6–8 s</code>) sharpen frequency resolution (such as separating slow and fast spindles). Visual contrast clips to the <code>5th–95th</code> percentiles."
         },
         {
-          title: "Controls & options",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>EEG Channels &amp; Presets:</strong> Select specific electrodes or click <strong>Frontal-Central</strong> / <strong>All EEG</strong> (channels are averaged in linear power so opposite phases never cancel out).",
-            "<strong>Time vs. Frequency Detail:</strong> Adjust <strong>STFT Window (sec)</strong> (shorter like <code>2 s</code> sharpens timing; longer like <code>6–8 s</code> sharpens frequency bands), set <strong>Max Frequency (Hz)</strong>, and choose a <strong>Colormap</strong>.",
-            "<strong>Artifacts, Markers &amp; Export:</strong> Coral strips along the top edge mark rejected artifact epochs, and vertical lines mark selected events (hover to rename or hide; <strong>↺ Reset Markers</strong> restores them; <strong>Save Figure ▾</strong> exports the figure)."
+            "<strong>Channel Selection:</strong> Choose specific leads or use the <strong>Frontal-Central</strong> and <strong>All EEG</strong> presets.",
+            "<strong>Display Tuning:</strong> Adjust <strong>STFT Window (sec)</strong>, <strong>Max Frequency (Hz)</strong> (default <code>25 Hz</code>), and <strong>Colormap</strong> (default <code>RdBu_r</code>).",
+            "<strong>Markers &amp; Export:</strong> Hover event markers along the top edge to rename or hide them (<strong>↺ Reset Markers</strong> restores all), and export via <strong>Save Figure ▾</strong>."
           ]
         }
       ]
@@ -291,69 +306,60 @@
       title: "Session Summary & Modular Master Export",
       sections: [
         {
-          title: "What this step does & what you get",
-          body: "Runs your current pre-processing, artifact thresholds, and spectral/micro-EEG settings across <strong>every awakening</strong> in the active recording and packages the selected metric tables into one unified workbook.",
-          diff: "Instead of exporting one awakening or one module at a time, you get clean side-by-side rows across all awakenings (<code>A#1</code>, <code>A#2</code>, ...) plus whole-night metrics—ready for statistical analysis in R, Python, JASP, or Excel."
+          title: "Overview",
+          body: "Modular Master Export evaluates <strong>all awakenings in the active recording</strong> using your current Step 1–3 parameters and module settings, packaging up to <code>12</code> selected metric tables into one file.",
+          diffLabel: "How to read it:",
+          diff: "Export as <strong>Multi-Sheet .xlsx</strong> (one sheet per metric group), <strong>Single-Sheet .xlsx (Wide Table)</strong> (1 row per awakening with <code>Scalp / Regional Summary</code> or <code>All Channels Wide</code> layout for R, Python, or JASP), or <strong>CSV Bundle (.csv / .zip)</strong>.",
+          note: "<strong>Single recording vs. cohort studies:</strong> This section exports every awakening from the currently loaded recording. For multi-participant datasets, switch to <strong>Batch Export</strong> (top right), which adds the <code>QC &amp; Overrides Summary</code> sheet, <strong>Group Figures</strong>, and a combined cohort Wide <code>.xlsx</code> table."
         },
         {
-          title: "Step-by-step",
-          listTag: "ol",
+          title: "Key controls",
+          listTag: "ul",
           list: [
-            "<strong>Choose Metric Groups:</strong> Check which sheets to include (or use <strong>Select All</strong> / <strong>Core Only</strong>).",
-            "<strong>Generate / Refresh Master Export:</strong> Click <strong>🔄 Generate / Refresh Master Export (All Awakenings)</strong> to compute all awakenings with your latest settings.",
-            "<strong>Preview &amp; Save:</strong> Inspect each sheet using the tabs below, choose <strong>Excel Multi-Sheet (<code>.xlsx</code>)</strong> or <strong>CSV / ZIP Bundle</strong>, and click <strong>Save to Folder</strong> or <strong>⬇ Browser Download</strong>."
+            "<strong>Metric Selection:</strong> Check any subset of the 12 sheets (or click <strong>Select All</strong> / <strong>Core Only</strong>), then click <strong>🔄 Generate / Refresh Master Export (All Awakenings)</strong> whenever upstream parameters change.",
+            "<strong>Preview &amp; Path Safety:</strong> Inspect sheet previews below before saving. <strong>Save to Folder</strong> writes atomically and guards against overwriting raw source folders (offering an <code>onera_exports</code> subfolder), while <strong>⬇ Browser Download</strong> saves directly through the browser."
           ]
         }
       ]
     },
     batch_study: {
-      title: "How Batch Export Works",
+      title: "Batch Export (Multi-Participant Study)",
       sections: [
         {
-          title: "What Batch Export is for",
-          body: "Batch Export is built to process and export <strong>multiple participants and nights at once</strong> into a single combined study workbook. Instead of opening and exporting each recording one by one in Single Recording mode, you apply one shared pipeline across your entire study folder while still being able to catch and fix noisy exceptions.",
-          diff: "Every checked recording runs with the same targeting, reference, filter, and artifact rules, and results are merged by participant, night, and awakening—with automatic quality flags so questionable recordings stand out immediately."
+          title: "Overview",
+          body: "Batch Export runs one shared preprocessing and artifact-rejection pipeline across multiple participants and nights, pairing raw EEG and scoring files recursively while isolating file errors and flagging low-quality awakenings.",
+          diffLabel: "How to read it:",
+          diff: "Processing runs in two phases: <strong>▶ Run Preprocessing &amp; Artifact Rejection</strong> computes fast QC retention and whole-night/stage summaries first to populate the <strong>QC Matrix</strong>. Downstream spectral, micro-architecture, complexity, connectivity, and physiology modules are then computed lazily only when requested by <strong>Group Figures</strong> or <strong>Master Export</strong>.",
+          note: "<strong>Per-recording drill-down:</strong> Clicking any awakening chip (e.g., <code>A#2</code>) or row in the QC Matrix opens only that recording in Single Recording mode so you can inspect PSDs, exclude or interpolate a faulty lead, or adjust artifact thresholds without modifying global study settings. Every recording-specific deviation is logged in <code>Overrides_Applied</code>."
         },
         {
-          title: "What each part of this page does",
+          title: "Workflow & troubleshooting",
           listTag: "ul",
           list: [
-            "<strong>1. Recordings Checklist:</strong> Scans your raw EEG and markers/scoring folders, pairs matching files automatically, tags detected participants, nights/conditions, and awakening counts, and lets you search or select/deselect specific recordings to include.",
-            "<strong>2. Global Pipeline Settings &amp; QC Thresholds:</strong> Shows the shared targeting, reference, filter, and artifact rules taken from Single Recording mode (click <strong>Edit Global Settings</strong> to change them), plus the <strong>QC Flag Threshold</strong> (<code>Clean %</code> or <code>Clean Epochs</code>) that automatically flags low-quality awakenings.",
-            "<strong>3. Quality Control (QC) Matrix &amp; Per-Recording Drill-Down:</strong> Updates live as recordings finish, highlighting flagged awakenings or file errors in rose. Clicking any awakening chip (e.g., <code>A#3</code>) or row opens <strong>only that recording</strong> in Single Recording mode so you can inspect its PSDs, drop or interpolate a bad channel, or tune artifact thresholds without changing your global settings—every recording-specific change is logged in an <code>Overrides_Applied</code> column.",
-            "<strong>4. Combined Batch Export (<code>.xlsx</code> &amp; <code>.csv</code>):</strong> Combines all selected participants and metric sheets (QC summary, whole-night stats, stages, bandpower, 1/f, trajectory, spindles/SO, coupling, REM density, complexity, asymmetry/hot zone, dwPLI² connectivity, and physiology) into one study workbook; Excel export shades any still-flagged QC rows in muted rose."
-          ]
-        },
-        {
-          title: "Step-by-step workflow",
-          listTag: "ol",
-          list: [
-            "<strong>Scan &amp; select recordings:</strong> Enter your <strong>Raw Data Directory</strong> (leave <strong>Markers / Scoring Directory</strong> blank if both live in the same folder tree), click <strong>Scan Study Folders</strong>, and keep the recordings you want checked in the table.",
-            "<strong>Verify Global Settings &amp; QC Thresholds:</strong> Check the summary pills in Section 2 (click <strong>Edit Global Settings</strong> if you need to adjust channels, filters, or awakening markers in Single Recording mode) and set your <strong>Clean %</strong> / <strong>Clean Epochs</strong> limits.",
-            "<strong>Run Preprocessing &amp; Artifact Rejection:</strong> Click <strong>▶ Run Preprocessing &amp; Artifact Rejection</strong> and watch the live progress bar and QC Matrix fill in recording by recording.",
-            "<strong>Inspect &amp; fix exceptions (optional):</strong> Switch the QC Matrix filter to <strong>Flagged / Errors Only</strong>, click any flagged chip (e.g., <code>A#3</code>) to fix just that recording, and click <strong>✓ Apply &amp; Return to Batch</strong> to recalculate it in the background.",
-            "<strong>Export the combined study workbook:</strong> Choose which study sheets and format (<code>.xlsx</code> or <code>.csv / .zip</code>) to include in Section 4, preview the tabs, and click <strong>Save to Folder</strong> or <strong>⬇ Browser Download</strong>."
+            "<strong>Global Settings &amp; QC Flags:</strong> Section 2 inherits your shared settings from Single Recording mode (click <strong>Edit Global Settings</strong> to update them). Awakenings below <strong>Clean %</strong> or <strong>Clean Epochs</strong> are flagged in rose and shaded in Excel exports.",
+            "<strong>Fixing Exceptions:</strong> Switch the QC Matrix filter to <strong>Flagged / Errors Only</strong>, click a flagged chip to adjust that recording, and click <strong>✓ Apply &amp; Return to Batch</strong> to recalculate it in the background.",
+            "<strong>Combined Cohort Exports:</strong> Under <strong>Master Export</strong>, select up to <code>13</code> sheets (adding <code>QC &amp; Overrides Summary</code>) and export as <strong>Multi-Sheet .xlsx</strong>, <strong>Single-Sheet .xlsx (Wide Table)</strong> (1 row per awakening across the cohort), or <strong>CSV Bundle (.csv / .zip)</strong>."
           ]
         }
       ]
     },
     group_figures: {
-      title: "How Group Figures Works",
+      title: "Group Figures Studio",
       sections: [
         {
-          title: "Participant-First Grand Averaging (Anti-Pseudoreplication)",
-          body: "Different participants often contribute different numbers of awakenings (for example, 1 vs. 6 awakenings). Simply pooling all awakenings together would let one noisy or prolific sleeper dominate the group curve.",
-          diff: "Group Figures strictly averages awakenings <strong>within each participant per condition first</strong>, and then computes the grand mean and <strong>±SEM / ±95% CI</strong> across participants. Every legend displays both counts (e.g., <code>n = 12 participants, 31 awakenings</code>)."
+          title: "Overview",
+          body: "Group Figures builds descriptive cohort plots across six domains (grand-average PSD &amp; 1/f, scalp topographies, time trajectories, spectrograms, 14 scalar biomarkers, and <code>dwPLI²</code> connectivity) directly from your completed Batch Export study.",
+          diffLabel: "How to read it:",
+          diff: "To prevent pseudoreplication when participants contribute unequal awakening counts, awakenings are averaged <strong>within each participant per condition first</strong> before computing the cohort grand mean and <strong>±SEM</strong> or <strong>±95% CI</strong> across participants. Legends show both counts (e.g., <code>n = 12 participants, 31 awakenings</code>).",
+          note: "<strong>Descriptive scope:</strong> Difference maps (<code>Condition A − Condition B</code>) and error ribbons are descriptive visualizations. Export summary tables via <strong>⬇ Stats CSV</strong> and <strong>⬇ Stats XLSX</strong> or the Wide <code>.xlsx</code> table for formal inferential testing (mixed models, ANOVA, or permutation tests)."
         },
         {
-          title: "QC Filtering, Stage Subsets & Difference Maps",
+          title: "Key controls",
           listTag: "ul",
           list: [
-            "<strong>Exclude QC-Flagged Awakenings (ON by default):</strong> Automatically drops any awakening flagged in the QC Matrix and reflects every manual drill-down override or channel fix you made.",
-            "<strong>Group By &amp; Stage Filter:</strong> Group by experimental event marker, sleep stage (N2/N3/REM), night/condition tag, or overall grand mean—and optionally restrict to NREM Only, REM Only, N2, or N3.",
-            "<strong>Difference Maps:</strong> When two or more conditions exist, Topomaps, Spectrograms, and dwPLI² Connectivity automatically compute a zero-centered <code>Condition A − Condition B</code> contrast panel.",
-            "<strong>Biomarker Comparison &amp; Paired Dots:</strong> Plots condition means with individual participant dots and subtle connecting lines whenever the same participant appears in multiple conditions.",
-            "<strong>APA 7th Export &amp; Stats Tables:</strong> Click <strong>Save Figure ▾</strong> for publication-ready 300 DPI PNG or Vector SVG, or download the participant-level summary statistics table in <code>.csv</code> or <code>.xlsx</code>."
+            "<strong>QC &amp; Stage Filtering:</strong> <strong>Exclude QC-Flagged Awakenings</strong> is enabled by default and honors all drill-down overrides. Use <strong>Group By</strong> (event, sleep stage, night/condition, or grand mean) and <strong>Filter by Sleep Stage</strong> (<code>NREM Only</code>, <code>REM Only</code>, <code>N2</code>, <code>N3</code>, <code>N1</code>) to define contrasts.",
+            "<strong>Contrast Maps &amp; Paired Dots:</strong> With two or more conditions, Topomaps, Spectrograms, and <code>dwPLI²</code> matrices include a zero-centered <code>Condition A − Condition B</code> panel, while <strong>Biomarker Comparison</strong> overlays participant dots with paired lines when <strong>Connect Paired Participants</strong> is checked.",
+            "<strong>Publication Export:</strong> Click <strong>Save Figure ▾</strong> for APA 7th 300 DPI PNG or editable vector SVG, and use <strong>⬇ Stats CSV</strong> and <strong>⬇ Stats XLSX</strong> for condition-level summary tables."
           ]
         }
       ]
@@ -367,7 +373,10 @@
     var html = (info.sections || []).map(function (sec) {
       var inner = "";
       if (sec.body) inner += "<p>" + sec.body + "</p>";
-      if (sec.diff) inner += "<p><strong>What you can see:</strong> " + sec.diff + "</p>";
+      if (sec.diff) {
+        var diffPrefix = sec.diffLabel ? ("<strong>" + sec.diffLabel + "</strong> ") : "";
+        inner += "<p>" + diffPrefix + sec.diff + "</p>";
+      }
       if (sec.note) inner += "<div class='how-subnote'>" + sec.note + "</div>";
       if (sec.list && sec.list.length) {
         var tag = sec.listTag === "ol" ? "ol" : "ul";

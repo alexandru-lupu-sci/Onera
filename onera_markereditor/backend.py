@@ -198,7 +198,7 @@ def get_scan_status(job_id: str) -> dict[str, Any]:
 
 
 def _stream_job_progress(job_id: str) -> StreamingResponse:
-    """Stream 10 Hz deduplicated SSE progress updates until ``done``, ``cancelled``, or ``error``."""
+    """Stream 20 Hz deduplicated SSE progress updates until ``done``, ``cancelled``, or ``error``."""
     async def _event_stream():
         last_sig = None
         while True:
@@ -222,7 +222,7 @@ def _stream_job_progress(job_id: str) -> StreamingResponse:
                 yield f"data: {json.dumps(job)}\n\n"
             if job.get("status") in ("done", "cancelled", "error"):
                 return
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
 
     return StreamingResponse(
         _event_stream(),

@@ -51,37 +51,37 @@
       </div>
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Score sleep recordings automatically (with human-in-the-process), manually, or by comparing two scorers.
+          Score 30-second sleep EEG/PSG epochs using YASA automated staging with targeted manual review, full manual scoring, resumed sessions, or two-scorer consensus.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Open Your Recordings</span>
+              <span class="about-card-title">Recording &amp; Event Import</span>
             </div>
-            <p>Load standard EEG/PSG files (<code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>, <code>.set</code>, <code>.gdf</code>) along with their event markers.</p>
+            <p>Header-first lazy loading for <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, and <code>.gdf</code> recordings alongside companion <code>.vmrk</code>, BIDS <code>_events.tsv</code>, or embedded events, automatically hiding pre-sleep biocalibration markers from workspace overlays.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Three Ways to Score</span>
+              <span class="about-card-title">Four Scoring Workflows</span>
             </div>
-            <p>Run automated scoring (YASA) and edit manually the epochs where YASA is less confident, score manually, or compare two scorers (Consensus).</p>
+            <p>Single- or multi-electrode YASA soft-voting consensus with a <code>&lt;60%</code> confidence review queue, scratch manual scoring, resumable sessions with <code>.onera.json</code> edit-history restoration, and Two-Scorer Consensus with unweighted Cohen's κ and an optional YASA tie-breaker.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Review &amp; Edit Quickly and Interactively</span>
+              <span class="about-card-title">Waveform &amp; Hypnogram Workspace</span>
             </div>
-            <p>Inspect the hypnogram and EEG signals, jump straight to uncertain epochs, tag micro-arousals (<code>+MA</code>), and score quickly with keyboard shortcuts.</p>
+            <p>Native-rate zero-phase filtered traces with a <code>±100 µV</code> EOG floor, <code>75 µV</code> N3 slow-wave guides, a peak-snapping 3× caliper ruler, <strong>Box Select</strong> batch staging, and keyboard-driven <strong>Auto-Advance</strong>.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Export Your Scored Night</span>
+              <span class="about-card-title">Exports, Sidecars &amp; Downstream Stats</span>
             </div>
-            <p>Save finished scorings in AASM or R&amp;K format for BrainVision, BIDS, MNE, or spreadsheet/CSV/.txt analysis.</p>
+            <p>AASM or R&amp;K outputs across <code>.Markers</code>, <code>.vmrk</code>, BIDS <code>_events.tsv</code>, MNE <code>_annotations.csv</code>, <code>_hypnogram.csv</code>, numeric <code>.txt</code>, and 300 DPI PNG / vector SVG APA 7th hypnograms, with <code>onera_exports</code> source protection and automatic <code>.onera.json</code> session sidecars. Whole-night clinical sleep statistics (<code>TST</code>, <code>SE</code>, <code>WASO</code>) are computed downstream in <strong>Onera Pre-Awakening</strong>.</p>
           </div>
         </div>
         <div class="about-footer">
           <span id="about_version_pill" class="about-pill hidden"></span>
-          <span class="about-pill">100% Local, Private &amp; Free</span>
+          <span class="about-pill">100% Local &amp; Private</span>
         </div>
       </div>
     </header>
@@ -261,7 +261,7 @@
             <div class="mode-card-body">
               <div class="section-sub">Resume Session / Edit Scored File</div>
               <div id="resume_detected_wrap" class="resume-detected-wrap hidden">
-                <label class="field-label" for="resume_saved_select">Detected for this recording:</label>
+                <label class="field-label" for="resume_saved_select">Detected for this recording (from the selected output directory):</label>
                 <select id="resume_saved_select" class="select-input"></select>
                 <div class="resume-meta-row">
                   <span id="resume_saved_meta" class="resume-meta-hint"></span>
@@ -278,11 +278,11 @@
               <div class="resume-mode-group" role="radiogroup" aria-label="Resume or edit scoring mode">
                 <label class="check-label">
                   <input type="radio" name="resume_mode" id="resume_mode_yasa" value="yasa" checked />
-                  Overlay onto YASA probabilities (Automated)
+                  Automated scoring with YASA (Resume)
                 </label>
                 <label class="check-label">
                   <input type="radio" name="resume_mode" id="resume_mode_manual" value="manual" />
-                  Edit file directly (Manual)
+                  Manual scoring (Resume)
                 </label>
               </div>
             </div>
@@ -630,50 +630,51 @@
         <div class="how-item">
           <div class="how-item-title">1. Wake Overrides &amp; Ignore Intervals</div>
           <ul class="how-modes-list">
-            <li><strong>LightsOff Anchor Marker:</strong> Automatically marks everything <em>before</em> this marker as <strong>Wake</strong> to save time. Leave as <em>(None)</em> to ignore.</li>
-            <li><strong>Ignore Pair (Start → Stop):</strong> Marks everything <em>between</em> two markers as <strong>Wake</strong>—useful for midnight bathroom breaks, dream reports, or noisy sensor fixes. Use <strong>Add / Remove Pair</strong> for multiple breaks.</li>
-            <li><strong>Exclude forced Wake overrides from flags</strong> <em>(under Automated Scoring)</em>: Keeps these pre-marked Wake epochs out of your review queue even if the raw EEG signal looked messy.</li>
+            <li><strong>LightsOff Anchor Marker:</strong> Marks every 30-second epoch whose midpoint precedes this marker as <strong>Wake</strong> (<code>W</code>). Leave as <em>(None)</em> when no lights-off marker is needed.</li>
+            <li><strong>Ignore Pair (Start → Stop):</strong> Marks every epoch whose midpoint falls between two markers as <strong>Wake</strong> (useful for nocturnal awakenings, dream reports, or sensor adjustments). Use <strong>+ Add Pair</strong> and <strong>− Remove Pair</strong> to define multiple intervals.</li>
+            <li><strong>Exclude forced Wake overrides from flags</strong> <em>(under Automated Scoring)</em>: Keeps overridden Wake epochs out of your low-confidence review queue even when movement noise is present.</li>
           </ul>
         </div>
 
         <div class="how-item">
           <div class="how-item-title">2. Channels &amp; Referencing</div>
-          <p>Controls which signals the automated scorer reads and which ones are drawn on your screen. Onera auto-detects these from your channel names, so the defaults work for most recordings.</p>
+          <p>These controls define which signals YASA reads for automated staging and which channels appear in the waveform viewer. Defaults are inferred automatically from header channel names.</p>
           <ul class="how-modes-list">
-            <li><strong>EEG Reference Channels:</strong> Subtracts shared background noise using your reference electrode(s) (usually behind-the-ear mastoids like <code>M1</code>/<code>M2</code> or <code>A1</code>/<code>A2</code>) from EEG channels only, leaving EOG and EMG untouched. Leave empty if your EEG channels are already referenced (for example <code>C4-M1</code>).</li>
-            <li><strong>YASA Scoring Inputs (Primary EEG, EOG, EMG):</strong> The signals fed into automated scoring. Only one <strong>Primary EEG</strong> is required; adding optional <strong>EOG</strong> (eye movements) and <strong>EMG</strong> (chin muscle tone) helps tell <strong>Wake</strong>, <strong>N1</strong>, and <strong>REM</strong> apart better.</li>
-            <li><strong>Waveform Display Montage (All Modes):</strong> Chooses which channels appear on screen when reviewing waveforms. Changing this only changes what you see when you review the scoring, it doesn't change automated scoring results.</li>
+            <li><strong>EEG Reference Channels:</strong> Subtracts the selected reference mean (typically mastoids such as <code>M1</code>/<code>M2</code> or <code>A1</code>/<code>A2</code>) from <strong>EEG channels only</strong>, leaving EOG and EMG untouched. Recordings whose EEG channel names already contain a reference hyphen (e.g., pre-referenced <code>C4-M1</code> or bipolar <code>F4-C4</code> / <code>Fpz-Cz</code>) leave this empty automatically to prevent double-referencing.</li>
+            <li><strong>YASA Scoring Inputs (Primary EEG, EOG, EMG):</strong> Only <strong>Primary EEG Channel</strong> is required; adding optional <strong>EOG</strong> and <strong>EMG</strong> channels improves discrimination among <strong>Wake</strong>, <strong>N1</strong>, and <strong>REM</strong>.</li>
+            <li><strong>Waveform Display Montage:</strong> Controls which traces are drawn during visual scoring and review across all four workflows without altering YASA scoring inputs.</li>
+            <li><strong>Sampling Rate (Hz)</strong> <em>(under Import)</em>: Auto-detected from the recording header; only adjust it if external or non-<code>.vhdr</code> marker sample positions were recorded at a different sampling rate.</li>
           </ul>
         </div>
 
         <div class="how-item">
           <div class="how-item-title">3. Multi-Electrode Consensus (Optional)</div>
-          <p>Instead of relying on a single brain electrode, Onera runs automated scoring independently on multiple EEG channels (<strong>Central [C3, C4]</strong>, <strong>Frontal-Central Pair [F3, C4]</strong>, <strong>Frontal-Central Quad [F3, F4, C3, C4]</strong>, or <strong>Custom EEG Channels</strong>) and averages their stage probabilities for each 30-second block.</p>
+          <p>Because YASA's pretrained LightGBM classifier evaluates one EEG derivation at a time, enabling consensus runs YASA independently across each selected derivation (<strong>Central [C3, C4]</strong>, <strong>Frontal-Central Pair [F3, C4]</strong>, <strong>Frontal-Central Quad [F3, F4, C3, C4]</strong>, or <strong>Custom EEG Channels</strong>) and averages their stage probabilities per 30-second epoch.</p>
           <ul class="how-modes-list">
-            <li><strong>Why turn it on?</strong> If one electrode has noise or slips slightly during the night, the other electrodes balance it out—giving steadier scores and showing whether the channels agreed. Leave it off for a single-channel run, or pick a central/frontal-central preset (or <strong>Custom EEG Channels</strong>) when you have multiple clean scalp channels.</li>
+            <li><strong>When to enable it:</strong> Multi-electrode soft voting dampens single-channel electrode noise and reports inter-electrode agreement (%) alongside probability confidence. Leave it unchecked for single-channel runs.</li>
           </ul>
         </div>
 
         <div class="how-item">
           <div class="how-item-title">4. Automated Scoring (YASA), Confidence &amp; Flagged Epochs</div>
-          <p><strong>YASA</strong> automatically scores the entire night in 30-second blocks ("epochs") so you only have to inspect the uncertain epochs instead of scoring every minute from scratch.</p>
+          <p><strong>YASA</strong> resamples scoring inputs to <code>100 Hz</code> and predicts 30-second sleep stages across the recording (while display waveforms stay at your recording's native sampling rate), queueing low-confidence epochs for targeted visual inspection.</p>
           <ul class="how-modes-list">
-            <li><strong>How accurate is YASA compared to human scorers?</strong> In published validation studies (Vallat &amp; Walker, 2021), YASA achieves about <strong>84–87% agreement</strong> with expert human consensus (86.6% in healthy adults)—practically matching how often two trained human sleep scorers agree with each other (~83%). Like humans, YASA is strongest on clear <strong>Wake</strong>, <strong>N2</strong>, <strong>N3</strong>, and <strong>REM</strong>, and least certain during stage transitions or light <strong>N1</strong> sleep.</li>
-            <li><strong>Confidence Threshold &amp; Flagged Epochs:</strong> For every 30-second epoch, YASA outputs how confident it is (0–100%) in its top stage. Any epoch below your <strong>Confidence Threshold</strong> becomes a <strong>Flagged Epoch</strong> (marked in red) so you can jump straight to it with <strong>Prev Flag / Next Flag</strong> so you can manually check the EEG signals and take a decision.</li>
-            <li>Automated scoring (YASA) predicts sleep stages (W, N1, N2, N3, REM) only — it does not detect micro-arousals (<code>+MA</code>) automatically.</li>
+            <li><strong>Validation Accuracy:</strong> In published benchmarks (Vallat &amp; Walker, 2021), YASA achieves <strong>84–87% agreement</strong> with expert consensus (86.6% in healthy adults), comparable to human inter-rater agreement (~83%). Performance is highest on clear <strong>Wake</strong>, <strong>N2</strong>, <strong>N3</strong>, and <strong>REM</strong>, and lowest on stage transitions and brief <strong>N1</strong>.</li>
+            <li><strong>Confidence Threshold &amp; Flagged Epochs:</strong> Epochs whose top-stage probability falls below <strong>Confidence Threshold (%)</strong> are flagged on the hypnogram so you can step through them with <strong>◀ Prev Flag</strong> / <strong>▶ Next Flag</strong>. Reviewing flagged epochs is optional before export, though strongly recommended for publication-grade staging.</li>
+            <li><strong>Micro-Arousals (+MA):</strong> YASA predicts stages (<code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>) only and does not score micro-arousals. Tag <code>+MA</code> manually using the <strong>+ MA</strong> button or the <code>G</code> key.</li>
           </ul>
           <div class="how-subnote">
-            <strong>Why is 60% the default instead of 95%?</strong> Think of this slider as <em>"how picky should the review filter be?"</em>—not a 95% statistical significance cutoff. Because YASA divides 100% probability across 5 possible stages, 60% means one stage is clearly ahead. Since YASA's typical confidence across a night averages around ~86%, leaving it at <strong>60%</strong> flags only the genuinely uncertain epochs (stage transitions, noisy segments, or borderline N1). Setting it to <strong>90–95%</strong> will flag almost the whole night—including obvious sleep—forcing you to check nearly every block manually.
+            <strong>Why 60% is the default threshold:</strong> Across five candidate stages, <code>60%</code> means one stage holds a clear majority over alternatives. Because full-night YASA confidence typically averages around ~86%, a <code>60%</code> threshold isolates genuinely ambiguous transitions, noisy epochs, and borderline N1, whereas <code>90–95%</code> flags most of the night.
           </div>
         </div>
 
         <div class="how-item">
           <div class="how-item-title">5. All Four Scoring Modes</div>
           <ul class="how-modes-list">
-            <li><strong>Automated Scoring (YASA):</strong> Scores the whole night automatically and queues only the low-confidence <strong>Flagged Epochs</strong> (~9% of the night) for fast automated review with human-in-the-process.</li>
-            <li><strong>Manual Scoring:</strong> Opens an empty timeline using your <strong>Waveform Display Montage</strong> so you can score every 30-second epoch by hand with buttons or keyboard shortcuts (including <code>+MA</code> for micro-arousals and <code>ART</code> for artifacts). Any <code>LightsOff</code> or <code>Ignore</code> periods start pre-filled as <strong>Wake (<code>W</code>)</strong>.</li>
-            <li><strong>Resume Session / Edit Scored File:</strong> Reopens a saved scoring (auto-detected from your output folder, or any <code>.Markers</code>, <code>.vmrk</code>, <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.json</code> file you drop in). Pick <strong>Edit file directly (Manual)</strong> to edit saved stages right away, or <strong>Overlay onto YASA probabilities (Automated)</strong> to see YASA's probabilities and flags alongside your saved edits (click <strong>Restore saved YASA channels</strong> to match the original setup).</li>
-            <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Loads two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), measures their agreement, and flags only the epochs where they disagree so you can settle conflicts into one final file (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes let you also flag <strong><code>+MA</code> differences</strong>, show <strong>YASA as a 3rd opinion</strong>, or <strong>auto-resolve ties</strong> whenever YASA agrees with one scorer and meets your <strong>Confidence Threshold</strong>.</li>
+            <li><strong>Automated Scoring (YASA):</strong> Scores the full recording and queues epochs below your confidence threshold for targeted human review.</li>
+            <li><strong>Manual Scoring:</strong> Opens an unpopulated 30-second grid with your <strong>Waveform Display Montage</strong> so you can stage every epoch via toolbar buttons or shortcuts (with <code>LightsOff</code> and <code>Ignore</code> spans pre-filled as <code>W</code>).</li>
+            <li><strong>Resume Session / Edit Scored File:</strong> Reloads a saved scoring (auto-detected from the output directory or loaded from <code>.Markers</code>, <code>.vmrk</code>, <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.json</code>). Choose <strong>Manual scoring (Resume)</strong> to edit saved stages directly, or <strong>Automated scoring with YASA (Resume)</strong> to overlay saved edits onto YASA probabilities and flags (click <strong>Restore saved YASA channels</strong> to match the original setup).</li>
+            <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Aligns two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), reports unweighted Cohen's κ, and flags disagreements for adjudication (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes include <strong><code>+MA</code> differences</strong>, <strong>YASA as 3rd opinion</strong>, and <strong>Auto-resolve ties with YASA</strong> above your Confidence Threshold.</li>
           </ul>
         </div>
       </div>

@@ -2229,12 +2229,13 @@ class PreAwakeningManager:
     ) -> dict[str, Any]:
         """Detect EOG REMs (``min_amp_uv >= 10`` uV, ``dur_min``/``max`` in s) with cached whole-night baseline density."""
         with self._lock:
+            dur_min_clamped = max(0.05, float(dur_min))
             self.rem_config = {
                 "eog_ch1": str(eog_ch1 or "AUTO"),
                 "eog_ch2": str(eog_ch2 if eog_ch2 is not None else "AUTO"),
                 "min_amp_uv": max(10.0, float(min_amp_uv)),
-                "dur_min": max(0.05, float(dur_min)),
-                "dur_max": max(float(dur_min) + 0.1, float(dur_max)),
+                "dur_min": dur_min_clamped,
+                "dur_max": max(dur_min_clamped + 0.1, float(dur_max)),
                 "rem_only": bool(rem_only),
             }
             seg = (
@@ -4548,7 +4549,7 @@ class PreAwakeningManager:
                 raise ValueError("Select at least one sheet to export.")
             folder_name = Path(self.data_dir).name if self.data_dir else "Study"
             safe_stem = re.sub(r"[^A-Za-z0-9._\-]+", "_", folder_name) or "Onera_Study"
-            clean_name, _ = resolve_multi_table_export_filename(
+            clean_name, fmt_norm = resolve_multi_table_export_filename(
                 fmt,
                 len(sel_sheets),
                 safe_stem,
@@ -4556,10 +4557,75 @@ class PreAwakeningManager:
                 "BatchStudy_Wide",
                 filename=filename,
             )
+            if fmt_norm == "csv":
+                keys = list(self.study_selected_keys or self.study_results.keys())
+                snap_global = copy.deepcopy(
+                    self.study_global_snapshot or self._snapshot_current_global_locked()
+                )
+                known_nonempty = 0
+                pending_phase2 = 0
+                for sk in sel_sheets:
+                    has_rows = False
+                    has_pending = False
+                    for rk in keys:
+                        rec_res = self.study_results.get(rk)
+                        if not rec_res:
+                            continue
+                        if sk in STUDY_PHASE1_SHEETS:
+                            df_p = (rec_res.get("dfs") or {}).get(sk)
+                            if df_p is not None and not df_p.empty:
+                                has_rows = True
+                                break
+                        elif rec_res.get("status") in ("ok", "flagged"):
+                            base_sig = rec_res.get("base_config_sig")
+                            if base_sig is None:
+                                continue
+                            ck = build_study_module_cache_key(
+                                rk, sk, base_sig, snap_global, self.study_overrides.get(rk)
+                            )
+                            if ck in self.study_module_cache:
+                                df_p = self.study_module_cache[ck].get("df")
+                                if df_p is not None and not df_p.empty:
+                                    has_rows = True
+                                    break
+                            else:
+                                has_pending = True
+                    if has_rows:
+                        known_nonempty += 1
+                    elif has_pending:
+                        pending_phase2 += 1
+
+                max_possible = known_nonempty + pending_phase2
+                zip_name, _ = resolve_multi_table_export_filename(
+                    "csv",
+                    2,
+                    safe_stem,
+                    "BatchStudy_Master",
+                    "BatchStudy_Wide",
+                    filename=filename,
+                )
+                csv_name, _ = resolve_multi_table_export_filename(
+                    "csv",
+                    1,
+                    safe_stem,
+                    "BatchStudy_Master",
+                    "BatchStudy_Wide",
+                    filename=filename,
+                )
+                if known_nonempty >= 2:
+                    target_filenames = [zip_name]
+                elif max_possible == 1:
+                    target_filenames = [csv_name]
+                elif max_possible >= 2:
+                    target_filenames = [zip_name] if zip_name == csv_name else [zip_name, csv_name]
+                else:
+                    target_filenames = [clean_name]
+            else:
+                target_filenames = [clean_name]
             input_dirs, source_files = self._collect_input_safety_refs_locked(study_mode=True)
         return check_export_safety(
             save_dir or ".",
-            [clean_name],
+            target_filenames,
             input_dirs=input_dirs,
             source_files=source_files,
         )

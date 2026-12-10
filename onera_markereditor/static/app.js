@@ -23,11 +23,12 @@
     fileDetailCache: {},
     activeFileId: null,
     selectedFileIds: {},
+    lastScannedInputDir: null,
     lastClickedVisibleIdx: null,
     scope: "all",
     fileFilter: "",
     labelFilter: "",
-    showSleepStages: false,
+    showSleepStages: true,
     renameRules: {},      // Confirmed/validated batch renames: { origLabel: newLabel }
     renameDrafts: {},      // Unconfirmed inline input drafts: { origLabel: draftStr }
     removeLabels: {},      // Batch removals: { origLabel: true }
@@ -42,8 +43,14 @@
     lastNameModeKey: "",
     scanJobId: null,
     scanRunning: false,
+    scanGeneration: 0,
+    scanClearedStale: false,
+    scanLastPct: 0,
+    scanMaxFound: 0,
+    exportChecking: false,
     exportJobId: null,
     exportRunning: false,
+    exportLastPct: 0,
     updateReleaseUrl: ""
   };
 
@@ -51,6 +58,7 @@
   var scanSse = null;
   var exportSse = null;
   var outputSaveTimer = null;
+  var lastCheckboxShiftKey = false;
 
   /* ── Theme & Header ── */
   function applyTheme(theme, persist, fromHub, animate) {
@@ -167,19 +175,22 @@
   function updateEditActionButtons() {
     var undoBtn = $("undo_btn");
     var resetBtn = $("reset_edits_btn");
-    if (undoBtn) undoBtn.disabled = state.undoStack.length === 0 || state.exportRunning;
-    if (resetBtn) resetBtn.disabled = !hasAnyEdits() || state.exportRunning;
+    var busy = state.scanRunning || state.exportRunning || state.exportChecking;
+    if (undoBtn) undoBtn.disabled = state.undoStack.length === 0 || busy;
+    if (resetBtn) resetBtn.disabled = !hasAnyEdits() || busy;
+  }
+
+  function getCheckedFiles() {
+    return state.files.filter(function (f) { return Boolean(state.selectedFileIds[f.file_id]); });
   }
 
   function getScopeFiles() {
-    if (state.scope === "single") {
-      var active = state.activeFileId ? state.filesById[state.activeFileId] : null;
-      return active ? [active] : [];
-    }
-    if (state.scope === "selected") {
-      return state.files.filter(function (f) { return Boolean(state.selectedFileIds[f.file_id]); });
-    }
-    return state.files.slice();
+    return getCheckedFiles();
+  }
+
+  function syncScopeFromCheckedFiles() {
+    var checkedCount = getCheckedFiles().length;
+    state.scope = (state.files.length > 0 && checkedCount === state.files.length) ? "all" : "selected";
   }
 
   function getVisibleFiles() {
@@ -194,13 +205,21 @@
     "N3": 1, "S3": 1, "S4": 1, "REM": 1, "R": 1, "ART": 1,
     "MT": 1, "MOVEMENT": 1, "MOVEMENT TIME": 1, "UNS": 1, "UNSCORED": 1, "?": 1
   };
+  var _UNAMBIGUOUS_STAGE_SET = {
+    "WAKE": 1, "N1": 1, "N2": 1, "N3": 1, "REM": 1
+  };
 
-  function isStageToken(desc, origIsStage) {
-    if (origIsStage) return true;
+  function isStageToken(desc, durationSec, mtype) {
     var s = String(desc || "").trim();
     if (!s) return false;
-    if (Object.prototype.hasOwnProperty.call(_STAGE_TOKEN_SET, s.toUpperCase())) return true;
-    return /^sleep\s*stage/i.test(s) || /^stage\s*[0-5wrmn]/i.test(s);
+    if (/^sleep\s*stage/i.test(s) || /^stage\s*[0-5wrmn]/i.test(s)) return true;
+    var hasMa = /\s*\+\s*MA\s*$/i.test(s);
+    var base = s.replace(/\s*\+\s*MA\s*$/i, "").trim().toUpperCase();
+    if (_UNAMBIGUOUS_STAGE_SET[base] || (hasMa && _STAGE_TOKEN_SET[base])) return true;
+    if (Object.prototype.hasOwnProperty.call(_STAGE_TOKEN_SET, base)) {
+      return durationSec == null || durationSec >= 15.0 || /sleep\s*stage/i.test(String(mtype || ""));
+    }
+    return false;
   }
 
   function buildColorContext(fileId) {
@@ -256,7 +275,7 @@
           isRenamed: false,
           isRemoved: true,
           isInstanceEdited: true,
-          isSleepStage: isStageToken(origDesc, m.is_sleep_stage)
+          isSleepStage: Boolean(m.is_sleep_stage)
         };
       }
       if (Object.prototype.hasOwnProperty.call(renMap, mid)) {
@@ -269,7 +288,7 @@
           isRenamed: changedInst,
           isRemoved: false,
           isInstanceEdited: true,
-          isSleepStage: isStageToken(newInstDesc, m.is_sleep_stage)
+          isSleepStage: changedInst ? isStageToken(newInstDesc, m.duration_sec, m.type) : Boolean(m.is_sleep_stage)
         };
       }
       if (isEmptySeg) {
@@ -291,7 +310,7 @@
           isRenamed: false,
           isRemoved: true,
           isInstanceEdited: false,
-          isSleepStage: isStageToken(origDesc, m.is_sleep_stage)
+          isSleepStage: Boolean(m.is_sleep_stage)
         };
       }
       var bulkNew = String(state.renameRules[origDesc] || "").trim();
@@ -303,7 +322,7 @@
           isRenamed: true,
           isRemoved: false,
           isInstanceEdited: false,
-          isSleepStage: isStageToken(bulkNew, m.is_sleep_stage)
+          isSleepStage: isStageToken(bulkNew, m.duration_sec, m.type)
         };
       }
       return {
@@ -313,7 +332,7 @@
         isRenamed: false,
         isRemoved: false,
         isInstanceEdited: false,
-        isSleepStage: isStageToken(origDesc, m.is_sleep_stage)
+        isSleepStage: Boolean(m.is_sleep_stage)
       };
     });
   }
@@ -333,7 +352,7 @@
     banner.classList.toggle("hidden", !sameDir);
     var scopeFiles = getScopeFiles();
     var outEmpty = !String(outEl.value || "").trim();
-    exportBtn.disabled = state.exportRunning || state.scanRunning || sameDir || outEmpty || scopeFiles.length === 0;
+    exportBtn.disabled = state.exportRunning || state.exportChecking || state.scanRunning || sameDir || outEmpty || scopeFiles.length === 0;
     return sameDir;
   }
 
@@ -353,12 +372,14 @@
     var scopeFiles = getScopeFiles();
     var scopeBadge = $("inventory_scope_badge");
     if (scopeBadge) {
-      if (state.scope === "single") {
-        scopeBadge.textContent = scopeFiles.length ? ("Active: " + scopeFiles[0].filename) : "Active File";
-      } else if (state.scope === "selected") {
-        scopeBadge.textContent = "Selected (" + scopeFiles.length + ")";
-      } else {
+      if (scopeFiles.length === 0) {
+        scopeBadge.textContent = "0 files selected";
+      } else if (state.scope === "single") {
+        scopeBadge.textContent = "Active: " + scopeFiles[0].filename;
+      } else if (state.scope === "all") {
         scopeBadge.textContent = "All (" + scopeFiles.length + ")";
+      } else {
+        scopeBadge.textContent = "Selected (" + scopeFiles.length + ")";
       }
     }
   }
@@ -380,7 +401,7 @@
       return;
     }
     if (!visible.length) {
-      listEl.innerHTML = "<div class='empty-state'>No files match filter.</div>";
+      listEl.innerHTML = "<div class='empty-state'>No files match your filter.</div>";
       updateScopeButtons();
       return;
     }
@@ -391,6 +412,7 @@
       row.className = "file-row" + (f.file_id === state.activeFileId ? " is-active" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", f.file_id === state.activeFileId ? "true" : "false");
+      row.setAttribute("data-file-id", f.file_id);
 
       var numEl = document.createElement("span");
       numEl.className = "file-row-num";
@@ -398,32 +420,11 @@
 
       var cb = document.createElement("input");
       cb.type = "checkbox";
+      cb.className = "file-row-cb";
       cb.checked = Boolean(state.selectedFileIds[f.file_id]);
+      cb.setAttribute("data-file-id", f.file_id);
+      cb.setAttribute("data-vis-idx", String(visIdx));
       cb.setAttribute("aria-label", "Select " + f.filename);
-      cb.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        var targetChecked = cb.checked;
-        if (ev.shiftKey && state.lastClickedVisibleIdx !== null && state.lastClickedVisibleIdx < visible.length) {
-          var a = Math.min(state.lastClickedVisibleIdx, visIdx);
-          var b = Math.max(state.lastClickedVisibleIdx, visIdx);
-          for (var idx = a; idx <= b; idx++) {
-            var vf = visible[idx];
-            if (targetChecked) state.selectedFileIds[vf.file_id] = true;
-            else delete state.selectedFileIds[vf.file_id];
-          }
-          state.lastClickedVisibleIdx = visIdx;
-          renderFileList();
-        } else {
-          if (targetChecked) state.selectedFileIds[f.file_id] = true;
-          else delete state.selectedFileIds[f.file_id];
-          state.lastClickedVisibleIdx = visIdx;
-          updateScopeButtons();
-        }
-        if (state.scope === "selected") {
-          renderInventoryTable();
-        }
-        updateExportControls();
-      });
 
       var main = document.createElement("div");
       main.className = "file-row-main";
@@ -441,7 +442,8 @@
       subEl.appendChild(fmtSpan);
 
       var cntSpan = document.createElement("span");
-      cntSpan.textContent = (f.marker_count || 0) + " markers";
+      var markerCount = Number(f.marker_count || 0);
+      cntSpan.textContent = markerCount + (markerCount === 1 ? " marker" : " markers");
       subEl.appendChild(cntSpan);
 
       if (f.error) {
@@ -461,13 +463,9 @@
       if (fileHasInstanceEdits(f.file_id)) {
         var dot = document.createElement("span");
         dot.className = "file-edited-dot";
-        dot.title = "Has per-file instance edits";
+        dot.title = "Has single-marker edits";
         row.appendChild(dot);
       }
-
-      row.addEventListener("click", function () {
-        selectActiveFile(f.file_id);
-      });
 
       frag.appendChild(row);
     });
@@ -478,14 +476,52 @@
     updateScopeButtons();
   }
 
-  /* ── Active File Timeline, Sleep Stage Ribbon & Two-Level Selection ── */
+  function countActiveRecognizableStages(editedMarkers) {
+    var cnt = 0;
+    (editedMarkers || []).forEach(function (item) {
+      if (!item.isRemoved && item.isSleepStage && TL.isRecognizableStageCode(TL.parseStageCode(item.effectiveDesc))) {
+        cnt += 1;
+      }
+    });
+    return cnt;
+  }
+
+  function syncHypnogramToggleUi(stageCnt) {
+    var toggleEl = $("toggle_sleep_stages");
+    var wrapEl = $("sleep_stages_toggle_wrap");
+    var lblEl = $("sleep_stages_label");
+    var legend = $("sleep_stage_legend");
+    var count = Number(stageCnt || 0);
+
+    if (!state.activeFileId || count === 0) {
+      if (toggleEl) { toggleEl.checked = Boolean(state.showSleepStages); toggleEl.disabled = true; }
+      if (wrapEl) { wrapEl.classList.add("hidden"); wrapEl.classList.remove("is-disabled"); }
+      if (lblEl) lblEl.textContent = "Hypnogram";
+      if (legend) legend.classList.add("hidden");
+      return;
+    }
+
+    if (wrapEl) {
+      wrapEl.classList.remove("hidden", "is-disabled");
+      wrapEl.title = "Toggle background sleep-stage hypnogram overlay";
+    }
+    if (toggleEl) {
+      toggleEl.disabled = false;
+      toggleEl.checked = Boolean(state.showSleepStages);
+    }
+    if (lblEl) lblEl.textContent = "Hypnogram (" + count + ")";
+    if (legend) legend.classList.toggle("hidden", !state.showSleepStages);
+  }
+
+  /* ── Active File Timeline, Hypnogram Strip & Two-Level Selection ── */
   function updateStageLegendVisibility() {
     var detail = state.activeFileId ? state.fileDetailCache[state.activeFileId] : null;
-    var hasStages = Boolean(detail && (detail.stage_marker_count || 0) > 0);
-    var legend = $("sleep_stage_legend");
-    if (legend) {
-      legend.classList.toggle("hidden", !(hasStages && state.showSleepStages));
+    if (!detail) {
+      syncHypnogramToggleUi(0);
+      return;
     }
+    var edited = computeEditedMarkers(detail.markers || [], detail.file_id);
+    syncHypnogramToggleUi(countActiveRecognizableStages(edited));
   }
 
   function syncTimelineSelection() {
@@ -603,7 +639,15 @@
     if (!fileId) return;
     closeInstanceBar();
     state.activeFileId = fileId;
+    if (state.scope === "single" && state.filesById[fileId]) {
+      state.selectedFileIds = {};
+      state.selectedFileIds[fileId] = true;
+    }
     renderFileList();
+    if (state.scope === "single" || getScopeFiles().length > 1) {
+      renderInventoryTable();
+    }
+    updateExportControls();
 
     var cached = state.fileDetailCache[fileId];
     if (cached) {
@@ -611,30 +655,26 @@
       return;
     }
 
+    var reqGen = state.scanGeneration;
     apiJson("/api/file?file_id=" + encodeURIComponent(fileId))
       .then(function (detail) {
+        if (state.scanRunning || reqGen !== state.scanGeneration) return;
         state.fileDetailCache[fileId] = detail;
         if (state.activeFileId === fileId) {
           applyActiveFileDetail(detail, false);
         }
       })
       .catch(function (err) {
+        if (state.scanRunning || reqGen !== state.scanGeneration) return;
         setCallout($("scan_callout"), err.message || "Could not load file details.", "is-danger");
       });
   }
 
   function applyActiveFileDetail(detail, preserveZoom) {
-    var toggleEl = $("toggle_sleep_stages");
-    var wrapEl = $("sleep_stages_toggle_wrap");
-    var lblEl = $("sleep_stages_label");
-
     if (!detail) {
       if ($("active_file_title")) $("active_file_title").textContent = "No file selected";
       if ($("active_file_meta")) $("active_file_meta").innerHTML = "";
-      if (toggleEl) { toggleEl.checked = false; toggleEl.disabled = true; }
-      if (wrapEl) { wrapEl.classList.add("is-disabled"); wrapEl.title = "Select a file to inspect sleep stages"; }
-      if (lblEl) lblEl.textContent = "Show Sleep Stages";
-      if ($("sleep_stage_legend")) $("sleep_stage_legend").classList.add("hidden");
+      syncHypnogramToggleUi(0);
       if (timeline) timeline.setData(null, [], false);
       updateExportControls();
       return;
@@ -652,38 +692,14 @@
     if (detail.start_time_clock) {
       chips.push("<span class='meta-chip'>Start " + escHtml(detail.start_time_clock) + "</span>");
     }
-    chips.push("<span class='meta-chip'>" + (detail.event_marker_count || 0) + " events</span>");
+    var eventCount = Number(detail.event_marker_count || 0);
+    chips.push("<span class='meta-chip'>" + eventCount + (eventCount === 1 ? " event" : " events") + "</span>");
     if (detail.paired_vmrk_name) {
       chips.push("<span class='meta-chip'>Paired: " + escHtml(detail.paired_vmrk_name) + "</span>");
     }
     if ($("active_file_meta")) $("active_file_meta").innerHTML = chips.join("");
 
-    var stageCnt = detail.stage_marker_count || 0;
-    if (stageCnt === 0) {
-      if (toggleEl) {
-        toggleEl.checked = false;
-        toggleEl.disabled = true;
-      }
-      if (wrapEl) {
-        wrapEl.classList.add("is-disabled");
-        wrapEl.title = "No sleep stages in file";
-      }
-      if (lblEl) lblEl.textContent = "No sleep stages in file";
-      if (timeline) timeline.setShowSleepStages(false);
-    } else {
-      if (toggleEl) {
-        toggleEl.disabled = false;
-        toggleEl.checked = Boolean(state.showSleepStages);
-      }
-      if (wrapEl) {
-        wrapEl.classList.remove("is-disabled");
-        wrapEl.title = "Show sleep stage epochs along the X-axis";
-      }
-      if (lblEl) lblEl.textContent = "Show Sleep Stages (" + stageCnt + ")";
-      if (timeline) timeline.setShowSleepStages(Boolean(state.showSleepStages));
-    }
-
-    updateStageLegendVisibility();
+    if (timeline) timeline.setShowSleepStages(Boolean(state.showSleepStages));
     refreshActiveTimeline(preserveZoom);
     if (state.scope === "single") {
       renderInventoryTable();
@@ -695,10 +711,12 @@
     if (!timeline) return;
     var detail = state.activeFileId ? state.fileDetailCache[state.activeFileId] : null;
     if (!detail) {
+      syncHypnogramToggleUi(0);
       timeline.setData(null, [], false);
       return;
     }
     var edited = computeEditedMarkers(detail.markers || [], detail.file_id);
+    syncHypnogramToggleUi(countActiveRecognizableStages(edited));
     timeline.setData(detail, edited, Boolean(preserveZoom));
     syncTimelineSelection();
     if (state.selectedMarkerId) refreshInstanceBarVisuals();
@@ -748,7 +766,7 @@
         label: lbl,
         activeCount: Number(activeCounts[lbl] || 0),
         scopeCount: Number(scopeTotals[lbl] || 0),
-        isStage: isStageToken(lbl, false)
+        isStage: isStageToken(lbl, null, "")
       };
     });
   }
@@ -778,7 +796,7 @@
       var colTarget = isConfirmedRename ? resolveStableColorKey(origLabel, confirmedVal) : origLabel;
       swatch.style.background = removed
         ? "var(--onera-muted)"
-        : TL.getLabelColor(colTarget, state.theme, isStageToken(colTarget, false));
+        : TL.getLabelColor(colTarget, state.theme, isStageToken(colTarget, null, ""));
     }
 
     var renTag = tr.querySelector(".lbl-renamed-tag");
@@ -830,14 +848,22 @@
 
     tbody.innerHTML = "";
     if (!rows.length) {
-      emptyEl.textContent = allRows.length ? "No marker labels match filter." : "No markers in the current scope yet.";
+      if (allRows.length) {
+        emptyEl.textContent = "No marker labels match your filter.";
+      } else if (state.files.length > 0 && getScopeFiles().length === 0) {
+        emptyEl.textContent = "No files selected. Check one or more files to view and edit markers.";
+      } else if (state.files.length > 0) {
+        emptyEl.textContent = "No markers found in the checked files.";
+      } else {
+        emptyEl.textContent = "Scan a folder to view marker labels.";
+      }
       emptyEl.classList.remove("hidden");
       updateEditActionButtons();
       return;
     }
     emptyEl.classList.add("hidden");
 
-    var isMulti = state.scope !== "single" && getScopeFiles().length > 1;
+    var isMulti = getScopeFiles().length > 1;
     var frag = document.createDocumentFragment();
 
     rows.forEach(function (r) {
@@ -875,7 +901,7 @@
       var tdCount = document.createElement("td");
       tdCount.className = "col-count";
       tdCount.textContent = isMulti ? (r.activeCount + " / " + r.scopeCount) : String(r.scopeCount);
-      if (isMulti) tdCount.title = "Active file: " + r.activeCount + " · Scope total: " + r.scopeCount;
+      if (isMulti) tdCount.title = "Active file: " + r.activeCount + " · Checked files: " + r.scopeCount;
 
       // 4. Draft Rename Input (never auto-applies until Validate / Enter)
       var tdRename = document.createElement("td");
@@ -1021,6 +1047,136 @@
     return inFmt ? ("." + inFmt) : "";
   }
 
+  function resolveSameAsInputLabel(scopeFiles, sidecarOnly) {
+    if (!scopeFiles || !scopeFiles.length) return "Same as Input";
+    var firstExt = null;
+    for (var i = 0; i < scopeFiles.length; i++) {
+      var ext = resolveSingleExtension(scopeFiles[i], "same_as_input", sidecarOnly);
+      if (!ext) continue;
+      if (firstExt === null) {
+        firstExt = ext;
+      } else if (ext !== firstExt) {
+        return "Same as Input (mixed)";
+      }
+    }
+    return firstExt ? ("Same as Input (" + firstExt + ")") : "Same as Input";
+  }
+
+  function syncSameAsInputOptionLabel(scopeFiles, sidecarOnly) {
+    var sel = $("export_format_select");
+    if (!sel) return;
+    var opt = sel.querySelector('option[value="same_as_input"]');
+    if (!opt) return;
+    opt.textContent = resolveSameAsInputLabel(scopeFiles, sidecarOnly);
+  }
+
+  function formatByteSize(numBytes) {
+    var b = Math.max(0, Number(numBytes || 0));
+    var KB = 1024;
+    var MB = 1024 * 1024;
+    var GB = 1024 * 1024 * 1024;
+    if (b <= 0) return "0 KB";
+    if (b < MB) {
+      var kb = Math.max(1, Math.round(b / KB));
+      return kb >= 1024 ? "1 MB" : (kb + " KB");
+    }
+    if (b < GB) {
+      var mb = b / MB;
+      if (mb < 100) {
+        var rounded = Math.round(mb * 10) / 10;
+        if (rounded >= 100) return "100 MB";
+        return String(rounded).replace(/\.0$/, "") + " MB";
+      }
+      var mbInt = Math.round(mb);
+      return mbInt >= 1024 ? "1.00 GB" : (mbInt + " MB");
+    }
+    return (b / GB).toFixed(2) + " GB";
+  }
+
+  function getEstimatedEditedMarkerCount(file) {
+    if (!file) return 0;
+    var detail = state.fileDetailCache[file.file_id];
+    if (detail && Array.isArray(detail.markers)) {
+      var edited = computeEditedMarkers(detail.markers, file.file_id);
+      var cnt = 0;
+      for (var i = 0; i < edited.length; i++) {
+        var it = edited[i];
+        var isEmptySeg = Boolean(it.orig && it.orig.is_segment) && !String((it.orig && it.orig.description) || "").trim();
+        if (!it.isRemoved && !isEmptySeg) cnt += 1;
+      }
+      return cnt;
+    }
+    var base = Number(file.marker_count || 0);
+    var lc = file.label_counts || {};
+    var bulkRem = 0;
+    Object.keys(state.removeLabels).forEach(function (lbl) {
+      if (state.removeLabels[lbl] && lc[lbl]) bulkRem += Number(lc[lbl] || 0);
+    });
+    var pfe = state.perFileEdits[file.file_id];
+    var instDel = (pfe && Array.isArray(pfe.deleted_ids)) ? pfe.deleted_ids.length : 0;
+    return Math.max(0, base - bulkRem - instDel);
+  }
+
+  function estimateFileExportBytes(file, fmt, sidecarOnly) {
+    if (!file) return 0;
+    var inFmt = String(file.format || "").toLowerCase();
+    var inKind = String(file.kind || "");
+    var reqFmt = String(fmt || "same_as_input").toLowerCase();
+    var target = (reqFmt === "same_as_input") ? inFmt : reqFmt;
+    var eff;
+    if (target === "vhdr" || target === "brainvision") {
+      eff = (inFmt === "vhdr")
+        ? (sidecarOnly ? "vmrk_only" : "brainvision_full_copy")
+        : "brainvision_convert";
+    } else {
+      eff = target;
+    }
+
+    var mkCnt = getEstimatedEditedMarkerCount(file);
+    var mkBytes = 350 + 40 * mkCnt;
+    if (eff === "vmrk" || eff === "vmrk_only" || eff === "markers" || eff === "bids_tsv" || eff === "mne_csv" || eff === "txt") {
+      return mkBytes;
+    }
+    if (inKind !== "eeg" || eff === "gdf") return 0;
+
+    var ch = Number(file.n_channels || 0);
+    var sf = Number(file.sfreq || 0);
+    var dur = Number(file.duration_sec || 0);
+    var samples = (dur > 0 && sf > 0) ? (dur * sf) : 0;
+    var hasDims = ch > 0 && samples > 0;
+
+    if (eff === "edf") {
+      return hasDims ? (Math.round(ch * samples * 2) + 256 * (ch + 2)) : Number(file.eeg_size_bytes || file.file_size_bytes || 0);
+    }
+    if (eff === "bdf") {
+      return hasDims ? (Math.round(ch * samples * 3) + 256 * (ch + 2)) : Number(file.eeg_size_bytes || file.file_size_bytes || 0);
+    }
+    if (eff === "fif") {
+      return hasDims ? (Math.round(ch * samples * 4) + 4096 + 512 * ch) : Number(file.file_size_bytes || file.eeg_size_bytes || 0);
+    }
+    if (eff === "set") {
+      return hasDims ? (Math.round(ch * samples * 4) + 4096) : Number(file.file_size_bytes || file.eeg_size_bytes || 0);
+    }
+    if (eff === "brainvision_full_copy") {
+      var eegB = Number(file.eeg_size_bytes || 0);
+      if (eegB <= 0 && hasDims) eegB = Math.round(ch * samples * 2);
+      return eegB + Number(file.file_size_bytes || 2048) + mkBytes;
+    }
+    if (eff === "brainvision_convert") {
+      var bvEeg = hasDims ? Math.round(ch * samples * 4) : Number(file.eeg_size_bytes || file.file_size_bytes || 0);
+      return bvEeg + 2048 + mkBytes;
+    }
+    return 0;
+  }
+
+  function estimateTotalExportBytes(scopeFiles, fmt, sidecarOnly) {
+    var total = 0;
+    for (var i = 0; i < scopeFiles.length; i++) {
+      total += estimateFileExportBytes(scopeFiles[i], fmt, sidecarOnly);
+    }
+    return total;
+  }
+
   function syncExportNameControl(scopeFiles, fmt, sidecarOnly) {
     var lbl = $("export_name_label");
     var inp = $("export_name_input");
@@ -1041,7 +1197,7 @@
       lbl.textContent = "Output Filename";
       inp.placeholder = seed;
       inp.value = state.customFilename;
-      inp.disabled = state.exportRunning;
+      inp.disabled = state.scanRunning || state.exportRunning || state.exportChecking;
       badge.textContent = ext;
       badge.classList.toggle("hidden", !ext);
     } else if (scopeFiles.length > 1) {
@@ -1051,7 +1207,7 @@
       lbl.textContent = "Filename Suffix";
       inp.placeholder = "_edited";
       inp.value = state.filenameSuffix;
-      inp.disabled = state.exportRunning;
+      inp.disabled = state.scanRunning || state.exportRunning || state.exportChecking;
       badge.textContent = "";
       badge.classList.add("hidden");
     } else {
@@ -1072,6 +1228,7 @@
     if ($("bv_sidecar_wrap")) $("bv_sidecar_wrap").classList.toggle("hidden", !showBvOpt);
 
     var sidecarOnly = $("bv_sidecar_only") ? $("bv_sidecar_only").checked : true;
+    syncSameAsInputOptionLabel(scopeFiles, sidecarOnly);
     syncExportNameControl(scopeFiles, fmt, sidecarOnly);
 
     var renames = 0;
@@ -1088,10 +1245,19 @@
       instEdits += (e.deleted_ids ? e.deleted_ids.length : 0) + (e.renamed_ids ? Object.keys(e.renamed_ids).length : 0);
     });
 
-    var parts = [scopeFiles.length + (scopeFiles.length === 1 ? " file" : " files")];
-    if (renames > 0) parts.push(renames + (renames === 1 ? " rename" : " renames"));
-    if (removals > 0) parts.push(removals + (removals === 1 ? " removal" : " removals"));
-    if (instEdits > 0) parts.push(instEdits + (instEdits === 1 ? " instance edit" : " instance edits"));
+    var parts = [];
+    if (scopeFiles.length === 0) {
+      parts.push("0 files selected");
+    } else {
+      parts.push(scopeFiles.length + (scopeFiles.length === 1 ? " file" : " files"));
+      var estBytes = estimateTotalExportBytes(scopeFiles, fmt, sidecarOnly);
+      if (estBytes > 0) {
+        parts.push("~" + formatByteSize(estBytes) + " est.");
+      }
+      if (renames > 0) parts.push(renames + (renames === 1 ? " rename" : " renames"));
+      if (removals > 0) parts.push(removals + (removals === 1 ? " removal" : " removals"));
+      if (instEdits > 0) parts.push(instEdits + (instEdits === 1 ? " single-marker edit" : " single-marker edits"));
+    }
     if ($("pending_summary")) $("pending_summary").textContent = parts.join(" · ");
 
     updatePathGuard();
@@ -1110,8 +1276,8 @@
     var sidecarOnly = $("bv_sidecar_only") ? $("bv_sidecar_only").checked : true;
 
     return {
-      scope: state.scope,
-      file_id: state.activeFileId,
+      scope: "selected",
+      file_id: fileIds.length === 1 ? fileIds[0] : state.activeFileId,
       file_ids: fileIds,
       output_dir: String($("output_dir_input") ? $("output_dir_input").value : "").trim(),
       export_format: fmt,
@@ -1126,15 +1292,151 @@
   }
 
   /* ── Scan Job ── */
-  function setScanUiRunning(running) {
-    state.scanRunning = Boolean(running);
-    if ($("scan_btn")) $("scan_btn").disabled = running || state.exportRunning;
-    if ($("scan_stop_btn")) $("scan_stop_btn").classList.toggle("hidden", !running);
-    if ($("scan_progress_panel")) $("scan_progress_panel").classList.toggle("hidden", !running);
-    updatePathGuard();
+  function clearWorkspaceForLoading() {
+    if ($("instance_action_bar")) $("instance_action_bar").classList.add("hidden");
+    if ($("timeline_tip")) $("timeline_tip").classList.add("hidden");
+    if ($("files_count_badge")) $("files_count_badge").textContent = "Scanning\u2026";
+    if ($("scope_selected_btn")) $("scope_selected_btn").textContent = "Selected (0)";
+    if ($("scope_all_btn")) $("scope_all_btn").textContent = "All (0)";
+    if ($("file_list")) $("file_list").innerHTML = "<div class='empty-state'>Scanning folder&hellip;</div>";
+    if ($("active_file_title")) $("active_file_title").textContent = "Scanning folder\u2026";
+    if ($("active_file_meta")) $("active_file_meta").innerHTML = "";
+    syncHypnogramToggleUi(0);
+    if (timeline) timeline.setData(null, [], false);
+    if ($("timeline_empty")) {
+      $("timeline_empty").textContent = "Scanning folder\u2026";
+      $("timeline_empty").classList.remove("hidden");
+    }
+    if ($("inventory_scope_badge")) $("inventory_scope_badge").textContent = "Loading\u2026";
+    if ($("inventory_tbody")) $("inventory_tbody").innerHTML = "";
+    if ($("inventory_empty")) {
+      $("inventory_empty").textContent = "Scanning folder\u2026";
+      $("inventory_empty").classList.remove("hidden");
+    }
+    if ($("pending_summary")) $("pending_summary").textContent = "Scanning folder\u2026";
+    syncSameAsInputOptionLabel([], true);
+    setCallout($("export_callout"), "", "is-info");
+  }
+
+  function restorePreviousWorkspaceView() {
+    renderFileList();
+    renderInventoryTable();
+    if (state.activeFileId && state.filesById[state.activeFileId]) {
+      var cached = state.fileDetailCache[state.activeFileId];
+      if (cached) {
+        applyActiveFileDetail(cached, false);
+      } else {
+        selectActiveFile(state.activeFileId);
+      }
+    } else {
+      applyActiveFileDetail(null, false);
+    }
+    updateExportControls();
+    updateEditActionButtons();
+  }
+
+  function setScanUiRunning(running, opts) {
+    var options = opts || {};
+    var isRunning = Boolean(running);
+    state.scanRunning = isRunning;
+
+    var workspaceGrid = $("workspace_grid");
+    var filesPane = workspaceGrid ? workspaceGrid.querySelector(".files-pane") : null;
+    var rightPane = workspaceGrid ? workspaceGrid.querySelector(".right-pane") : null;
+    var exportCard = $("export_card");
+    var loadingOverlay = $("workspace_loading_overlay");
+
+    if (isRunning) {
+      state.scanGeneration += 1;
+      if ($("scan_btn")) $("scan_btn").disabled = true;
+      if ($("input_dir_input")) $("input_dir_input").disabled = true;
+      if ($("browse_input_dir_btn")) $("browse_input_dir_btn").disabled = true;
+      if ($("scan_stop_btn")) $("scan_stop_btn").classList.remove("hidden");
+      resetProgressFill($("scan_progress_fill"));
+      if ($("scan_progress_panel")) $("scan_progress_panel").classList.remove("hidden");
+      if ($("workspace_loading_text")) $("workspace_loading_text").textContent = "Scanning folder\u2026";
+
+      if (workspaceGrid) {
+        workspaceGrid.classList.add("is-workspace-loading");
+        workspaceGrid.setAttribute("aria-busy", "true");
+      }
+      if (exportCard) {
+        exportCard.classList.add("is-workspace-loading");
+        exportCard.setAttribute("aria-busy", "true");
+        exportCard.inert = true;
+      }
+      if (filesPane) filesPane.inert = true;
+      if (rightPane) rightPane.inert = true;
+      if (loadingOverlay) loadingOverlay.classList.remove("hidden");
+
+      if (options.clearStale) {
+        state.scanClearedStale = true;
+        clearWorkspaceForLoading();
+        updateEditActionButtons();
+        updatePathGuard();
+      } else {
+        updateEditActionButtons();
+        updateExportControls();
+      }
+      return;
+    }
+
+    if ($("scan_btn")) $("scan_btn").disabled = state.exportRunning || state.exportChecking;
+    if ($("input_dir_input")) $("input_dir_input").disabled = false;
+    if ($("browse_input_dir_btn")) $("browse_input_dir_btn").disabled = false;
+    if ($("scan_stop_btn")) $("scan_stop_btn").classList.add("hidden");
+    if ($("scan_progress_panel")) $("scan_progress_panel").classList.add("hidden");
+    resetProgressFill($("scan_progress_fill"));
+    state.scanLastPct = 0;
+    state.scanMaxFound = 0;
+    if (loadingOverlay) loadingOverlay.classList.add("hidden");
+
+    if (workspaceGrid) {
+      workspaceGrid.classList.remove("is-workspace-loading");
+      workspaceGrid.removeAttribute("aria-busy");
+    }
+    if (exportCard) {
+      exportCard.classList.remove("is-workspace-loading");
+      exportCard.removeAttribute("aria-busy");
+      exportCard.inert = false;
+    }
+    if (filesPane) filesPane.inert = false;
+    if (rightPane) rightPane.inert = false;
+
+    var shouldRestore = Boolean(options.restorePrevious && state.scanClearedStale);
+    state.scanClearedStale = false;
+    if (shouldRestore) {
+      restorePreviousWorkspaceView();
+    } else {
+      updateEditActionButtons();
+      updateExportControls();
+    }
   }
 
   function applyScanOverview(overview) {
+    state.scanGeneration += 1;
+    var prevScannedDir = state.lastScannedInputDir;
+    var inDirNorm = (overview && overview.input_dir)
+      ? C.normalizeComparablePath(overview.input_dir)
+      : "";
+    var isSwitchingFolders = Boolean(prevScannedDir && inDirNorm && inDirNorm !== prevScannedDir);
+    var isNewFolder = !prevScannedDir || isSwitchingFolders;
+    if (inDirNorm) state.lastScannedInputDir = inDirNorm;
+
+    if (isSwitchingFolders) {
+      state.renameRules = {};
+      state.renameDrafts = {};
+      state.removeLabels = {};
+      state.perFileEdits = {};
+      state.undoStack = [];
+      state.customFilename = "";
+      state.lastSingleFileSeedId = null;
+      state.lastNameModeKey = "";
+      clearTimelineAndInventorySelection();
+    } else if (isNewFolder) {
+      clearTimelineAndInventorySelection();
+    }
+
     state.overview = overview || null;
     state.files = (overview && overview.files) || [];
     state.filesById = {};
@@ -1149,16 +1451,26 @@
       $("output_dir_input").value = overview.output_dir;
     }
 
-    var nextSel = {};
-    Object.keys(state.selectedFileIds).forEach(function (fid) {
-      if (state.filesById[fid]) nextSel[fid] = true;
-    });
-    state.selectedFileIds = nextSel;
-
-    var nextActive = (state.activeFileId && state.filesById[state.activeFileId])
+    var nextActive = (!isSwitchingFolders && state.activeFileId && state.filesById[state.activeFileId])
       ? state.activeFileId
       : (overview && overview.selected_file_id) || (state.files[0] ? state.files[0].file_id : null);
     state.activeFileId = nextActive;
+
+    var nextSel = {};
+    if (isNewFolder) {
+      state.files.forEach(function (f) { nextSel[f.file_id] = true; });
+      state.selectedFileIds = nextSel;
+      state.scope = state.files.length > 0 ? "all" : "selected";
+    } else if (state.scope === "single") {
+      if (nextActive && state.filesById[nextActive]) nextSel[nextActive] = true;
+      state.selectedFileIds = nextSel;
+    } else {
+      Object.keys(state.selectedFileIds).forEach(function (fid) {
+        if (state.filesById[fid]) nextSel[fid] = true;
+      });
+      state.selectedFileIds = nextSel;
+      syncScopeFromCheckedFiles();
+    }
 
     renderFileList();
     renderInventoryTable();
@@ -1173,7 +1485,7 @@
     if (overview && overview.errors && overview.errors.length) {
       setCallout(
         $("scan_callout"),
-        "Scanned " + overview.total_files + " file(s) with " + overview.errors.length + " read warning(s).",
+        "Scanned " + overview.total_files + (overview.total_files === 1 ? " file" : " files") + " with " + overview.errors.length + (overview.errors.length === 1 ? " read warning." : " read warnings."),
         "is-warn"
       );
     } else if (overview && overview.total_files === 0) {
@@ -1188,14 +1500,21 @@
       try { scanSse.close(); } catch (e) {}
       scanSse = null;
     }
-    setScanUiRunning(false);
-    if (!job) return;
+    if (!job) {
+      setScanUiRunning(false, { restorePrevious: true });
+      return;
+    }
     if (job.status === "done" && job.overview) {
+      setScanUiRunning(false, { restorePrevious: false });
       applyScanOverview(job.overview);
     } else if (job.status === "cancelled") {
-      setCallout($("scan_callout"), "Scan stopped by user.", "is-warn");
+      setScanUiRunning(false, { restorePrevious: true });
+      setCallout($("scan_callout"), "Scan stopped.", "is-warn");
     } else if (job.status === "error") {
+      setScanUiRunning(false, { restorePrevious: true });
       setCallout($("scan_callout"), job.error || "Folder scan failed.", "is-danger");
+    } else {
+      setScanUiRunning(false, { restorePrevious: true });
     }
   }
 
@@ -1209,31 +1528,102 @@
         finishScanJob(job);
       }
     }).catch(function () {
-      setScanUiRunning(false);
+      setScanUiRunning(false, { restorePrevious: true });
     });
+  }
+
+  function resetProgressFill(fillEl) {
+    if (!fillEl) return;
+    fillEl.classList.remove("is-indexing");
+    fillEl.style.transition = "none";
+    fillEl.style.width = "0%";
+    void fillEl.offsetWidth;
+    fillEl.style.transition = "";
+  }
+
+  function setProgressFill(fillEl, pct, isIndexing) {
+    if (!fillEl) return;
+    var clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+    fillEl.classList.toggle("is-indexing", Boolean(isIndexing));
+    fillEl.style.width = clamped.toFixed(2).replace(/\.?0+$/, "") + "%";
   }
 
   function renderScanProgress(job) {
     if (!job) return;
-    var pct = Math.max(0, Math.min(100, Number(job.pct || 0)));
-    if ($("scan_progress_msg")) $("scan_progress_msg").textContent = job.subtitle || "Scanning...";
-    if ($("scan_progress_counts")) {
-      $("scan_progress_counts").textContent = job.total > 0 ? (job.completed + " / " + job.total) : "";
+    var total = Number(job.total || 0);
+    var completed = Number(job.completed || 0);
+    var isDone = job.status === "done";
+    var isPhase2 = total > 0 || job.phase === "parse";
+    var isIndexing = job.status === "running" && !isPhase2;
+
+    var leftLabel = "";
+    var countsLabel = "";
+    var rightBadge = "";
+    var displayPct = 0;
+
+    if (isDone) {
+      displayPct = 100;
+      leftLabel = job.subtitle || ("Loaded " + total + (total === 1 ? " file" : " files"));
+      rightBadge = "100%";
+    } else if (!isPhase2) {
+      var foundCount = Math.max(state.scanMaxFound, Number(job.found || 0));
+      state.scanMaxFound = foundCount;
+      var discoverPct = Math.min(12, 2 + 10 * (1 - Math.exp(-foundCount / 60)));
+      displayPct = Math.max(state.scanLastPct, discoverPct);
+      leftLabel = job.current_file
+        ? ("Scanning folder: " + job.current_file)
+        : (job.subtitle || "Scanning folder\u2026");
+      rightBadge = foundCount > 0
+        ? ("Finding files\u2026 (" + foundCount + " so far)")
+        : "Finding files\u2026";
+    } else {
+      var frac = total > 0 ? Math.max(0, Math.min(1, completed / total)) : 1;
+      displayPct = Math.max(state.scanLastPct, Math.min(99, 12 + 88 * frac));
+      leftLabel = job.current_file
+        ? ("Loading markers (" + completed + " / " + total + "): " + job.current_file)
+        : (job.subtitle || ("Loading markers (" + completed + " / " + total + ")\u2026"));
+      countsLabel = (completed >= 2 && total > completed) ? formatEta(job.eta_sec) : "";
+      rightBadge = Math.round(displayPct) + "%";
     }
-    if ($("scan_progress_pct")) $("scan_progress_pct").textContent = pct + "%";
-    if ($("scan_progress_fill")) $("scan_progress_fill").style.width = pct + "%";
+
+    state.scanLastPct = displayPct;
+    if ($("scan_progress_msg")) $("scan_progress_msg").textContent = leftLabel;
+    if ($("workspace_loading_text")) {
+      $("workspace_loading_text").textContent = isPhase2 ? "Loading markers\u2026" : "Scanning folder\u2026";
+    }
+    if ($("scan_progress_counts")) $("scan_progress_counts").textContent = countsLabel;
+    if ($("scan_progress_pct")) $("scan_progress_pct").textContent = rightBadge;
+    setProgressFill($("scan_progress_fill"), displayPct, isIndexing);
   }
 
   function startScan(persist) {
+    if (state.scanRunning || state.exportRunning || state.exportChecking) return;
     var inputDir = String($("input_dir_input") ? $("input_dir_input").value : "").trim();
     var outputDir = String($("output_dir_input") ? $("output_dir_input").value : "").trim();
     if (!inputDir) {
       setCallout($("scan_callout"), "Enter an Input Folder path to scan.", "is-warn");
       return;
     }
+    var nextDirNorm = C.normalizeComparablePath(inputDir);
+    var hasPreviousData = state.files.length > 0 || Boolean(state.overview);
+    var isPathChanged = Boolean(
+      hasPreviousData && state.lastScannedInputDir && nextDirNorm && nextDirNorm !== state.lastScannedInputDir
+    );
+
     setCallout($("scan_callout"), "", "is-info");
-    setScanUiRunning(true);
-    renderScanProgress({ pct: 0, completed: 0, total: 0, subtitle: "Starting folder scan..." });
+    state.scanLastPct = 0;
+    state.scanMaxFound = 0;
+    setScanUiRunning(true, { clearStale: isPathChanged });
+    renderScanProgress({
+      status: "running",
+      phase: "discover",
+      found: 0,
+      pct: 2,
+      completed: 0,
+      total: 0,
+      current_file: "",
+      subtitle: "Scanning folder\u2026"
+    });
 
     apiJson("/api/scan/start", {
       method: "POST",
@@ -1241,7 +1631,7 @@
       body: JSON.stringify({ input_dir: inputDir, output_dir: outputDir, persist: persist !== false })
     }).then(function (res) {
       var jobId = res && res.job_id;
-      if (!jobId) throw new Error("Scan did not return a job ID.");
+      if (!jobId) throw new Error("Could not start folder scan.");
       state.scanJobId = jobId;
       if (scanSse) { try { scanSse.close(); } catch (e) {} }
       scanSse = new EventSource("/api/scan/progress/" + encodeURIComponent(jobId));
@@ -1257,32 +1647,217 @@
         if (state.scanRunning && state.scanJobId === jobId) pollScanFallback(jobId);
       };
     }).catch(function (err) {
-      setScanUiRunning(false);
+      setScanUiRunning(false, { restorePrevious: true });
       setCallout($("scan_callout"), err.message || "Could not start folder scan.", "is-danger");
     });
   }
 
+  /* ── Unvalidated Rename Warning Modal ── */
+  var _unvalidatedModalResolve = null;
+
+  function isUnvalidatedModalOpen() {
+    var modal = $("unvalidated_rename_modal");
+    return Boolean(modal && !modal.classList.contains("hidden"));
+  }
+
+  function closeUnvalidatedRenameModal(proceed) {
+    var modal = $("unvalidated_rename_modal");
+    if (modal) modal.classList.add("hidden");
+    var res = _unvalidatedModalResolve;
+    _unvalidatedModalResolve = null;
+    if (res) res(Boolean(proceed));
+  }
+
+  function collectUnvalidatedRenames() {
+    var drafts = [];
+    buildInventoryRows().forEach(function (row) {
+      var origLabel = row.label;
+      if (!Object.prototype.hasOwnProperty.call(state.renameDrafts, origLabel)) return;
+      var confirmedVal = String(state.renameRules[origLabel] || "").trim();
+      var currentLabel = confirmedVal || origLabel;
+      var draft = String(state.renameDrafts[origLabel] || "").trim();
+      if (draft && draft !== currentLabel) {
+        drafts.push({
+          kind: "bulk",
+          origLabel: origLabel,
+          confirmedLabel: confirmedVal,
+          draftText: draft
+        });
+      }
+    });
+
+    var instBar = $("instance_action_bar");
+    var instInp = $("inst_rename_input");
+    if (instBar && !instBar.classList.contains("hidden") && state.selectedMarkerId && instInp) {
+      var instDraft = String(instInp.value || "").trim();
+      var instBaseline = String(state.instBarBaselineDesc || "").trim();
+      if (instDraft && instDraft !== instBaseline) {
+        var instTime = $("inst_bar_time") ? String($("inst_bar_time").textContent || "").trim() : "";
+        var origInstLabel = instBaseline || "(marker)";
+        var detail = state.activeFileId ? state.fileDetailCache[state.activeFileId] : null;
+        if (detail && Array.isArray(detail.markers)) {
+          for (var i = 0; i < detail.markers.length; i++) {
+            var m = detail.markers[i];
+            if (String(m.id || "") === state.selectedMarkerId) {
+              origInstLabel = String(m.description || "").trim() || origInstLabel;
+              break;
+            }
+          }
+        }
+        drafts.push({
+          kind: "instance",
+          origLabel: origInstLabel,
+          confirmedLabel: (instBaseline && instBaseline !== origInstLabel) ? instBaseline : "",
+          draftText: instDraft,
+          meta: instTime
+        });
+      }
+    }
+    return drafts;
+  }
+
+  function confirmUnvalidatedRenames(drafts) {
+    var modal = $("unvalidated_rename_modal");
+    var bodyEl = $("unvalidated_rename_body");
+    var backBtn = $("unvalidated_rename_back_btn");
+    if (!modal || !bodyEl) return Promise.resolve(true);
+    if (_unvalidatedModalResolve) closeUnvalidatedRenameModal(false);
+
+    var count = drafts.length;
+    var itemsHtml = drafts.map(function (item) {
+      var subParts = [];
+      if (item.confirmedLabel && item.confirmedLabel !== item.origLabel) {
+        subParts.push("Currently validated as \u201c" + item.confirmedLabel + "\u201d");
+      }
+      if (item.kind === "instance") {
+        subParts.push(item.meta ? ("Single marker · " + item.meta) : "Single marker");
+      }
+      var subHtml = subParts.length
+        ? ("<div class='unvalidated-draft-sub'>" + escHtml(subParts.join(" · ")) + "</div>")
+        : "";
+      return (
+        "<div class='onera-safety-file-item unvalidated-draft-item'>" +
+          "<div class='unvalidated-draft-expr'>" +
+            "<div class='unvalidated-draft-line'>" +
+              "<span class='unvalidated-draft-orig'>" + escHtml(item.origLabel) + "</span>" +
+              "<span class='unvalidated-draft-arrow' aria-hidden='true'>&rarr;</span>" +
+              "<span class='unvalidated-draft-val'>" + escHtml(item.draftText) + "</span>" +
+            "</div>" +
+            subHtml +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    bodyEl.innerHTML =
+      "<div class='onera-safety-banner is-warn'>" +
+        "<strong>" + count + (count === 1 ? " rename draft has" : " rename drafts have") + " not been validated yet.</strong><br />" +
+        "Go back and click <strong>Validate</strong> (or press Enter) to apply " + (count === 1 ? "this rename" : "these renames") + ". Choosing <strong>Proceed Anyway</strong> exports without " + (count === 1 ? "this unvalidated change" : "these unvalidated changes") + "." +
+      "</div>" +
+      "<div class='unvalidated-draft-heading'>Pending draft" + (count === 1 ? "" : "s") + " (Original &rarr; Typed draft):</div>" +
+      "<div class='onera-safety-filelist'>" + itemsHtml + "</div>";
+
+    modal.classList.remove("hidden");
+    return new Promise(function (resolve) {
+      _unvalidatedModalResolve = resolve;
+      if (backBtn) {
+        try { backBtn.focus(); } catch (e) {}
+      }
+    });
+  }
+
+  function scrollExportCardIntoView() {
+    var card = $("export_card") || document.querySelector(".export-bar");
+    if (!card) return;
+    requestAnimationFrame(function () {
+      try {
+        card.scrollIntoView({ behavior: "smooth", block: "end", inline: "nearest" });
+      } catch (e) {
+        try {
+          global.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+        } catch (err) {}
+      }
+    });
+  }
+
   /* ── Export Job ── */
+  function setExportCheckingUi(checking, fileCount) {
+    state.exportChecking = Boolean(checking);
+    var fillEl = $("export_progress_fill");
+    var msgEl = $("export_progress_msg");
+    var etaEl = $("export_progress_eta");
+    var pctEl = $("export_progress_pct");
+    var panelEl = $("export_progress_panel");
+    var stopBtn = $("export_stop_btn");
+
+    if (checking) {
+      state.exportLastPct = 0;
+      if ($("scan_btn")) $("scan_btn").disabled = true;
+      if ($("export_name_input")) $("export_name_input").disabled = true;
+      if (stopBtn) stopBtn.classList.add("hidden");
+      resetProgressFill(fillEl);
+      if (panelEl) panelEl.classList.remove("hidden");
+      if (msgEl) {
+        msgEl.textContent = (fileCount && fileCount > 1)
+          ? ("Checking output paths (" + fileCount + " files)\u2026")
+          : "Checking output paths\u2026";
+      }
+      if (etaEl) etaEl.textContent = "";
+      if (pctEl) pctEl.textContent = "";
+      state.exportLastPct = 3;
+      setProgressFill(fillEl, 3, true);
+    } else if (!state.exportRunning) {
+      if (panelEl) panelEl.classList.add("hidden");
+      resetProgressFill(fillEl);
+      state.exportLastPct = 0;
+      if ($("scan_btn")) $("scan_btn").disabled = state.scanRunning;
+      if ($("export_name_input")) $("export_name_input").disabled = state.scanRunning || getScopeFiles().length === 0;
+    }
+    updateEditActionButtons();
+    updatePathGuard();
+  }
+
   function setExportUiRunning(running) {
     state.exportRunning = Boolean(running);
-    if ($("scan_btn")) $("scan_btn").disabled = running || state.scanRunning;
+    if (running) state.exportChecking = false;
+    var fillEl = $("export_progress_fill");
+    if (running) {
+      if (state.exportLastPct <= 0) {
+        resetProgressFill(fillEl);
+      }
+    } else {
+      resetProgressFill(fillEl);
+      state.exportLastPct = 0;
+    }
+    if ($("scan_btn")) $("scan_btn").disabled = running || state.exportChecking || state.scanRunning;
     if ($("export_stop_btn")) $("export_stop_btn").classList.toggle("hidden", !running);
     if ($("export_progress_panel")) $("export_progress_panel").classList.toggle("hidden", !running);
-    if ($("export_name_input")) $("export_name_input").disabled = running || getScopeFiles().length === 0;
+    if ($("export_name_input")) $("export_name_input").disabled = running || state.exportChecking || state.scanRunning || getScopeFiles().length === 0;
     updateEditActionButtons();
     updatePathGuard();
   }
 
   function renderExportProgress(job) {
     if (!job) return;
-    var pct = Math.max(0, Math.min(100, Number(job.pct || 0)));
-    var msg = job.current_file
-      ? ("Exporting " + job.completed + "/" + job.total + ": " + job.current_file)
-      : (job.subtitle || "Exporting...");
+    var fillEl = $("export_progress_fill");
+    var rawPct = Math.max(0, Math.min(100, Number(job.pct || 0)));
+    var completed = Number(job.completed || 0);
+    var total = Number(job.total || 0);
+    var isDone = job.status === "done";
+    var displayPct = isDone
+      ? 100
+      : Math.max(state.exportLastPct, rawPct > 0 ? Math.min(99, rawPct) : 3);
+    state.exportLastPct = displayPct;
+    var isStarting = job.status === "running" && rawPct === 0;
+    var msg = job.subtitle
+      ? job.subtitle
+      : (job.current_file
+        ? ("Exporting " + completed + " / " + total + ": " + job.current_file)
+        : "Exporting\u2026");
     if ($("export_progress_msg")) $("export_progress_msg").textContent = msg;
     if ($("export_progress_eta")) $("export_progress_eta").textContent = formatEta(job.eta_sec);
-    if ($("export_progress_pct")) $("export_progress_pct").textContent = pct + "%";
-    if ($("export_progress_fill")) $("export_progress_fill").style.width = pct + "%";
+    if ($("export_progress_pct")) $("export_progress_pct").textContent = (isDone ? 100 : Math.round(rawPct)) + "%";
+    setProgressFill(fillEl, displayPct, isStarting);
   }
 
   function finishExportJob(job) {
@@ -1296,17 +1871,20 @@
       var nExp = (job.exported || []).length;
       var nSkip = (job.skipped || []).length;
       var nFail = (job.failed || []).length;
-      var msg = "Exported " + nExp + " file(s) to " + (job.output_dir || "output folder") + ".";
+      var msg = "Exported " + nExp + (nExp === 1 ? " file" : " files") + " to " + (job.output_dir || "output folder") + ".";
       if (nSkip > 0) msg += " " + nSkip + " skipped (incompatible format).";
       if (nFail > 0) {
         var firstErr = job.failed[0] ? (job.failed[0].filename + ": " + job.failed[0].error) : "";
         msg += " " + nFail + " failed" + (firstErr ? (" (" + firstErr + ")") : "") + ".";
       }
       setCallout($("export_callout"), msg, nFail > 0 ? "is-warn" : "is-success");
+      scrollExportCardIntoView();
     } else if (job.status === "cancelled") {
       setCallout($("export_callout"), job.subtitle || "Export cancelled.", "is-warn");
+      scrollExportCardIntoView();
     } else if (job.status === "error") {
       setCallout($("export_callout"), job.error || "Export failed.", "is-danger");
+      scrollExportCardIntoView();
     }
   }
 
@@ -1324,14 +1902,10 @@
     });
   }
 
-  function runExportFlow() {
-    if (updatePathGuard()) return;
-    var payload = buildEditPayload();
-    if (!payload.file_ids.length) {
-      setCallout($("export_callout"), "No files in the current export scope.", "is-warn");
-      return;
-    }
+  function executeExportCheck(payload) {
     setCallout($("export_callout"), "", "is-info");
+    setExportCheckingUi(true, payload.file_ids.length);
+    scrollExportCardIntoView();
 
     apiJson("/api/export/check", {
       method: "POST",
@@ -1339,21 +1913,30 @@
       body: JSON.stringify(payload)
     }).then(function (chk) {
       if (chk.blocked) {
+        setExportCheckingUi(false);
         setCallout($("export_callout"), chk.block_reason || "Export blocked by read-only source protection.", "is-danger");
+        scrollExportCardIntoView();
         return;
       }
       if (!chk.writable) {
+        setExportCheckingUi(false);
         setCallout($("export_callout"), chk.write_error || "Output folder is not writable.", "is-danger");
+        scrollExportCardIntoView();
         return;
       }
       if (chk.exportable_count === 0) {
+        setExportCheckingUi(false);
         var r = (chk.incompatible_files && chk.incompatible_files[0] && chk.incompatible_files[0].reason) || "No compatible files for the chosen format.";
         setCallout($("export_callout"), r, "is-warn");
+        scrollExportCardIntoView();
         return;
       }
       if (chk.needs_confirmation) {
         return C.confirmExportSafety(chk).then(function (choice) {
-          if (choice === "cancel") return;
+          if (choice === "cancel") {
+            setExportCheckingUi(false);
+            return;
+          }
           if (choice === "subfolder" && chk.safe_subfolder) {
             $("output_dir_input").value = chk.safe_subfolder;
             updatePathGuard();
@@ -1362,7 +1945,7 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ output_dir: chk.safe_subfolder, persist: true })
             }).then(function () {
-              runExportFlow();
+              executeExportCheck(buildEditPayload());
             });
           }
           if (choice === "overwrite") {
@@ -1372,13 +1955,40 @@
       }
       launchExportJob(payload);
     }).catch(function (err) {
-      setCallout($("export_callout"), err.message || "Pre-flight export check failed.", "is-danger");
+      setExportCheckingUi(false);
+      setCallout($("export_callout"), err.message || "Could not verify export paths.", "is-danger");
+      scrollExportCardIntoView();
     });
+  }
+
+  function runExportFlow() {
+    if (state.exportRunning || state.exportChecking || updatePathGuard()) return;
+    var payload = buildEditPayload();
+    if (!payload.file_ids.length) {
+      setCallout($("export_callout"), "Select at least one file to export.", "is-warn");
+      return;
+    }
+    var drafts = collectUnvalidatedRenames();
+    if (drafts.length > 0) {
+      confirmUnvalidatedRenames(drafts).then(function (proceed) {
+        if (!proceed) return;
+        executeExportCheck(buildEditPayload());
+      });
+      return;
+    }
+    executeExportCheck(payload);
   }
 
   function launchExportJob(payload) {
     setExportUiRunning(true);
-    renderExportProgress({ pct: 0, completed: 0, total: payload.file_ids.length, subtitle: "Starting export..." });
+    renderExportProgress({
+      status: "running",
+      pct: 0,
+      completed: 0,
+      total: payload.file_ids.length,
+      subtitle: "Starting export\u2026"
+    });
+    scrollExportCardIntoView();
 
     apiJson("/api/export/start", {
       method: "POST",
@@ -1386,8 +1996,18 @@
       body: JSON.stringify(payload)
     }).then(function (res) {
       var jobId = res && res.job_id;
-      if (!jobId) throw new Error("Export did not return a job ID.");
+      if (!jobId) throw new Error("Could not start export.");
       state.exportJobId = jobId;
+      var jobTotal = (res && res.total) || payload.file_ids.length;
+      var jobFile = (res && res.current_file) || "";
+      renderExportProgress({
+        status: "running",
+        pct: 0,
+        completed: 0,
+        total: jobTotal,
+        current_file: jobFile,
+        subtitle: jobFile ? ("Exporting 1 / " + jobTotal + ": " + jobFile) : ("Exporting 1 / " + jobTotal + "\u2026")
+      });
       if (exportSse) { try { exportSse.close(); } catch (e) {} }
       exportSse = new EventSource("/api/export/progress/" + encodeURIComponent(jobId));
       exportSse.onmessage = function (ev) {
@@ -1404,6 +2024,7 @@
     }).catch(function (err) {
       setExportUiRunning(false);
       setCallout($("export_callout"), err.message || "Could not start export.", "is-danger");
+      scrollExportCardIntoView();
     });
   }
 
@@ -1414,7 +2035,10 @@
     });
 
     $("toggle_about_btn").addEventListener("click", function () {
-      $("about_panel").classList.toggle("hidden");
+      var panel = $("about_panel");
+      if (!panel) return;
+      var isHidden = panel.classList.toggle("hidden");
+      $("toggle_about_btn").setAttribute("aria-expanded", isHidden ? "false" : "true");
     });
 
     $("update_available_pill").addEventListener("click", function () {
@@ -1456,7 +2080,7 @@
 
     $("use_edited_subfolder_btn").addEventListener("click", function () {
       var inVal = $("input_dir_input").value;
-      var nextOut = C.appendSubfolderPath(inVal, "onera_edited");
+      var nextOut = C.appendSubfolderPath(inVal, "onera_exports");
       $("output_dir_input").value = nextOut;
       updatePathGuard();
       apiJson("/api/output-dir", {
@@ -1466,10 +2090,68 @@
       }).catch(function () {});
     });
 
+    $("file_list").addEventListener("click", function (ev) {
+      var cb = ev.target && ev.target.closest ? ev.target.closest("input.file-row-cb") : null;
+      if (cb) {
+        lastCheckboxShiftKey = Boolean(ev.shiftKey);
+        ev.stopPropagation();
+        return;
+      }
+      var row = ev.target && ev.target.closest ? ev.target.closest(".file-row[data-file-id]") : null;
+      if (row) {
+        selectActiveFile(row.getAttribute("data-file-id"));
+      }
+    });
+
+    $("file_list").addEventListener("change", function (ev) {
+      var cb = ev.target && ev.target.closest ? ev.target.closest("input.file-row-cb") : null;
+      if (!cb) return;
+      var fid = cb.getAttribute("data-file-id");
+      if (!fid || !state.filesById[fid]) return;
+      var visIdx = parseInt(cb.getAttribute("data-vis-idx") || "-1", 10);
+      var targetChecked = Boolean(cb.checked);
+      var useShift = lastCheckboxShiftKey;
+      lastCheckboxShiftKey = false;
+
+      var visible = getVisibleFiles();
+      if (useShift && visIdx >= 0 && state.lastClickedVisibleIdx !== null && state.lastClickedVisibleIdx < visible.length) {
+        var a = Math.min(state.lastClickedVisibleIdx, visIdx);
+        var b = Math.max(state.lastClickedVisibleIdx, visIdx);
+        for (var idx = a; idx <= b; idx++) {
+          var vf = visible[idx];
+          if (targetChecked) state.selectedFileIds[vf.file_id] = true;
+          else delete state.selectedFileIds[vf.file_id];
+        }
+        state.lastClickedVisibleIdx = visIdx;
+        syncScopeFromCheckedFiles();
+        renderFileList();
+      } else {
+        if (targetChecked) state.selectedFileIds[fid] = true;
+        else delete state.selectedFileIds[fid];
+        if (visIdx >= 0) state.lastClickedVisibleIdx = visIdx;
+        syncScopeFromCheckedFiles();
+        updateScopeButtons();
+      }
+      renderInventoryTable();
+      updateExportControls();
+    });
+
     document.querySelectorAll(".scope-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        state.scope = btn.getAttribute("data-scope") || "all";
-        updateScopeButtons();
+        var nextScope = btn.getAttribute("data-scope") || "all";
+        if (nextScope === "all") {
+          state.files.forEach(function (f) { state.selectedFileIds[f.file_id] = true; });
+          state.scope = state.files.length > 0 ? "all" : "selected";
+        } else if (nextScope === "single") {
+          state.selectedFileIds = {};
+          if (state.activeFileId && state.filesById[state.activeFileId]) {
+            state.selectedFileIds[state.activeFileId] = true;
+          }
+          state.scope = "single";
+        } else {
+          state.scope = "selected";
+        }
+        renderFileList();
         renderInventoryTable();
         updateExportControls();
       });
@@ -1484,15 +2166,17 @@
     // Cohort selection buttons operate strictly on currently visible/filtered files
     $("select_all_files_btn").addEventListener("click", function () {
       getVisibleFiles().forEach(function (f) { state.selectedFileIds[f.file_id] = true; });
+      syncScopeFromCheckedFiles();
       renderFileList();
-      if (state.scope === "selected") renderInventoryTable();
+      renderInventoryTable();
       updateExportControls();
     });
 
     $("select_none_files_btn").addEventListener("click", function () {
       getVisibleFiles().forEach(function (f) { delete state.selectedFileIds[f.file_id]; });
+      syncScopeFromCheckedFiles();
       renderFileList();
-      if (state.scope === "selected") renderInventoryTable();
+      renderInventoryTable();
       updateExportControls();
     });
 
@@ -1501,8 +2185,9 @@
         if (state.selectedFileIds[f.file_id]) delete state.selectedFileIds[f.file_id];
         else state.selectedFileIds[f.file_id] = true;
       });
+      syncScopeFromCheckedFiles();
       renderFileList();
-      if (state.scope === "selected") renderInventoryTable();
+      renderInventoryTable();
       updateExportControls();
     });
 
@@ -1640,7 +2325,30 @@
       }).catch(function () {});
     });
 
+    if ($("unvalidated_rename_close_btn")) {
+      $("unvalidated_rename_close_btn").addEventListener("click", function () { closeUnvalidatedRenameModal(false); });
+    }
+    if ($("unvalidated_rename_back_btn")) {
+      $("unvalidated_rename_back_btn").addEventListener("click", function () { closeUnvalidatedRenameModal(false); });
+    }
+    if ($("unvalidated_rename_proceed_btn")) {
+      $("unvalidated_rename_proceed_btn").addEventListener("click", function () { closeUnvalidatedRenameModal(true); });
+    }
+    if ($("unvalidated_rename_modal")) {
+      $("unvalidated_rename_modal").addEventListener("click", function (ev) {
+        if (ev.target === $("unvalidated_rename_modal")) closeUnvalidatedRenameModal(false);
+      });
+    }
+
     global.addEventListener("keydown", function (ev) {
+      if (isUnvalidatedModalOpen()) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeUnvalidatedRenameModal(false);
+        }
+        return;
+      }
       if (C.isSafetyModalOpen()) return;
       if (ev.key === "Escape") {
         if (state.selectedMarkerId || state.selectedInventoryLabel) {
@@ -1649,8 +2357,10 @@
         }
         if ($("about_panel") && !$("about_panel").classList.contains("hidden")) {
           $("about_panel").classList.add("hidden");
+          if ($("toggle_about_btn")) $("toggle_about_btn").setAttribute("aria-expanded", "false");
         }
       } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+        if (state.scanRunning || state.exportRunning || state.exportChecking) return;
         var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : "";
         if (tag !== "input" && tag !== "textarea") {
           ev.preventDefault();
@@ -1699,7 +2409,7 @@
         startScan(false);
       }
     }).catch(function (err) {
-      setCallout($("scan_callout"), err.message || "Could not connect to backend.", "is-danger");
+      setCallout($("scan_callout"), err.message || "Could not connect to the MarkerEditor server.", "is-danger");
     });
   }
 

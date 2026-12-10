@@ -95,8 +95,19 @@
         });
       }
       var cd = res.headers.get("Content-Disposition") || "";
-      var m = cd.match(/filename="([^"]+)"/);
-      var fname = m ? m[1] : (fallbackName || "download");
+      var fname = fallbackName || "download";
+      var mStar = cd.match(/filename\*\s*=\s*utf-8''([^;\r\n]+)/i);
+      if (mStar && mStar[1]) {
+        var rawStar = mStar[1].trim().replace(/^"|"$/g, "");
+        try {
+          fname = decodeURIComponent(rawStar);
+        } catch (err) {
+          fname = rawStar;
+        }
+      } else {
+        var mPlain = cd.match(/filename\s*=\s*"([^"]+)"/i) || cd.match(/filename\s*=\s*([^;\s]+)/i);
+        if (mPlain && mPlain[1]) fname = mPlain[1];
+      }
       return res.blob().then(function (blob) {
         downloadBlob(blob, fname);
         return fname;

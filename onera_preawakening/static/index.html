@@ -27,7 +27,7 @@
     :where(html[data-theme="night"], html[data-theme="night"] body) { background-color: #0e141f; color: #e8edf5; }
     :where(html[data-theme="dark"], html[data-theme="dark"] body) { background-color: #000000; color: #d4d8de; }
   </style>
-  <title>Onera PreAwakening</title>
+  <title>Onera Pre-Awakening</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/base.css" />
   <link rel="stylesheet" href="/static/style.css" />
@@ -42,7 +42,7 @@
           <span id="update_pill_label">Update available</span>
         </button>
         <div class="header-brand">
-          <h1 class="app-title">Onera PreAwakening</h1>
+          <h1 class="app-title">Onera Pre-Awakening</h1>
         </div>
         <div class="header-actions">
           <div id="app_mode_seg" class="segmented-ctrl" role="group" aria-label="Workspace Mode">
@@ -61,44 +61,44 @@
 
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Analyze whole-night sleep architecture and pre-awakening brain activity—one recording at a time or across an entire study.
+          Whole-night sleep macro-architecture and multi-domain pre-awakening EEG/PSG analysis for single recordings or multi-participant studies.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Single Recording vs. Batch Export</span>
+              <span class="about-card-title">Single Recording &amp; Batch Study</span>
             </div>
-            <p>Switch modes at the top right: use <strong>Single Recording</strong> to inspect, clean, and explore one participant's night in detail, or <strong>Batch Export</strong> to process multiple participants and nights together into one combined study workbook.</p>
+            <p>Inspect one night with <code>Single Awakening</code>, <code>Mean (All)</code>, or <code>By Condition</code> views and stack panels via <strong>Pin All</strong>, or switch to <strong>Batch Export</strong> for cohort QC drill-down, participant-first <strong>Group Figures</strong>, and Wide <code>.xlsx</code> tables.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Whole-Night Hypnogram &amp; Stages</span>
+              <span class="about-card-title">Whole-Night &amp; Pre-Awakening Stages</span>
             </div>
-            <p>Pairs raw EEG with sleep scorings to plot full-night hypnograms, compute clinical sleep statistics (<code>TST</code>, <code>SE</code>, <code>WASO</code>, <code>SFI</code>, <code>SOL</code>), and summarize pre-awakening sleep stages and event latencies.</p>
+            <p>Pairs raw recordings with sleep scorings to plot full-night hypnograms, compute YASA macro-architecture (<code>TST</code>, <code>SE</code>, <code>SME</code>, <code>WASO</code>, <code>SOL</code>, <code>SFI</code>), and tabulate pre-awakening stage sequences and event latencies.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Cleaning &amp; Artifact Rejection</span>
+              <span class="about-card-title">Pre-Processing &amp; Artifact Screening</span>
             </div>
-            <p>Re-reference channels, drop or spherically interpolate bad electrodes, apply zero-phase high-pass, low-pass, and notch filters with before/after PSD checks, and screen artifact epochs across every awakening.</p>
+            <p>Applies EEG-only re-referencing, bad-channel exclusion or 3D spherical spline interpolation, zero-phase FIR filtering (<code>0.3–45 Hz</code> plus <code>50/60 Hz</code> notch) with <strong>Check Filter PSDs</strong>, and four toggleable artifact criteria.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Power Spectral (PSD &amp; 1/f) &amp; Trajectories</span>
+              <span class="about-card-title">Spectral Power, 1/f &amp; Trajectories</span>
             </div>
-            <p>Computes clean bandpower across sleep frequency bands, separates the broadband <code>1/f</code> background slope from rhythmic peaks, and tracks how bands and <code>SWA/Beta</code> / <code>Alpha/Theta</code> ratios evolve before waking.</p>
+            <p>Estimates Welch bandpower across sleep or standard EEG bands, fits a fixed-mode <code>1/f</code> aperiodic slope/offset and oscillatory peaks, and tracks backward-anchored time bins with <code>SWA/Beta</code> and <code>Alpha/Theta</code> ratios.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Spindles, Slow Oscillations &amp; Asymmetry</span>
+              <span class="about-card-title">Micro-Architecture, REM &amp; Physiology</span>
             </div>
-            <p>Detects individual sleep spindles and <code>0.3–1.5 Hz</code> slow oscillations (counts, density, amplitude, slope) inside clean EEG, and measures left-vs-right hemispheric asymmetry and frontal-to-posterior gradients.</p>
+            <p>Detects sleep spindles, <code>0.3–1.5 Hz</code> slow oscillations, Hilbert SO–spindle coupling, and <code>+MA</code> density, alongside EOG REM density, phasic/tonic REM, ECG-HRV, chin EMG tone/atonia/twitches, and respiration.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
-              <span class="about-card-title">Topomaps &amp; Spectrograms</span>
+              <span class="about-card-title">Spatial, Connectivity &amp; Exports</span>
             </div>
-            <p>Renders 2D scalp topographies (whole-window, timeline scrubbing, and pre- vs. post-stimulus split-screen) and continuous time-frequency spectrograms, with per-table CSV/XLSX and PNG exports.</p>
+            <p>Generates 2D scalp topomaps (whole-window, sliding, and pre/post-stimulus split-screen), STFT spectrograms, signal complexity/entropy, hemispheric asymmetry, Posterior Hot Zone, <code>dwPLI²</code>, APA 7th PNG/SVG figures, and CSV/XLSX/Wide exports.</p>
           </div>
         </div>
         <div class="about-footer">
@@ -2126,7 +2126,7 @@
   <div id="how_modal" class="onera-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="how_modal_title">
     <div class="onera-card onera-modal-card is-wide">
       <div class="onera-modal-head">
-        <h3 id="how_modal_title">How Onera PreAwakening Works</h3>
+        <h3 id="how_modal_title">How Onera Pre-Awakening Works</h3>
         <button type="button" id="how_modal_close_btn" class="btn onera-modal-close" title="Close (Esc)">✕</button>
       </div>
       <div id="how_modal_body" class="onera-modal-body"></div>

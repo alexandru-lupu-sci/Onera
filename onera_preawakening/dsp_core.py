@@ -320,7 +320,8 @@ def evaluate_artifact_masks(
 
     Inputs ``eeg_ptp``, ``eeg_step``, ``emg_ptp`` are ``(E, C)`` in Volts (or V/sample);
     thresholds are ``flat_uv``, ``ptp_uv``, ``emg_uv`` in uV and ``step_uv_ms`` in uV/ms.
-    Individual criteria can be skipped via ``*_enabled=False`` flags.
+    Individual criteria can be skipped via ``*_enabled=False`` flags, while
+    non-finite EEG/EMG samples are always rejected unconditionally.
     Rejects epochs by exclusive priority: Flatline -> PTP (incl. non-finite EEG) ->
     Voltage Step -> EMG Activity (incl. non-finite EMG). ``chan_fail_counts`` records
     non-exclusive total failures whereas ``criterion_chan_counts`` aligns with the
@@ -365,11 +366,13 @@ def evaluate_artifact_masks(
     if n_eeg > 0:
         nonfin_eeg = (~np.isfinite(eeg_ptp)) | (~np.isfinite(eeg_step))
         flat_m = (np.isfinite(eeg_ptp) & (eeg_ptp < flat_lim)) if flat_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
-        ptp_m = ((np.isfinite(eeg_ptp) & (eeg_ptp > ptp_lim)) | nonfin_eeg) if ptp_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
+        ptp_m = (
+            (np.isfinite(eeg_ptp) & (eeg_ptp > ptp_lim)) if ptp_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
+        ) | nonfin_eeg
         step_m = (np.isfinite(eeg_step) & (eeg_step > step_lim)) if step_enabled else np.zeros((n_ep, n_eeg), dtype=bool)
         chan_fail_counts = np.sum(flat_m | ptp_m | step_m, axis=0, dtype=int)
         ep_flat = np.any(flat_m, axis=1) if flat_enabled else np.zeros(n_ep, dtype=bool)
-        ep_ptp = np.any(ptp_m, axis=1) if ptp_enabled else np.zeros(n_ep, dtype=bool)
+        ep_ptp = np.any(ptp_m, axis=1)
         ep_step = np.any(step_m, axis=1) if step_enabled else np.zeros(n_ep, dtype=bool)
     else:
         chan_fail_counts = np.zeros(0, dtype=int)
@@ -378,9 +381,12 @@ def evaluate_artifact_masks(
         ep_step = np.zeros(n_ep, dtype=bool)
 
     if n_emg > 0:
-        emg_m = ((~np.isfinite(emg_ptp)) | (emg_ptp > emg_lim)) if emg_enabled else np.zeros((n_ep, n_emg), dtype=bool)
+        nonfin_emg = ~np.isfinite(emg_ptp)
+        emg_m = (
+            (np.isfinite(emg_ptp) & (emg_ptp > emg_lim)) if emg_enabled else np.zeros((n_ep, n_emg), dtype=bool)
+        ) | nonfin_emg
         emg_fail_counts = np.sum(emg_m, axis=0, dtype=int)
-        ep_emg = np.any(emg_m, axis=1) if emg_enabled else np.zeros(n_ep, dtype=bool)
+        ep_emg = np.any(emg_m, axis=1)
     else:
         emg_fail_counts = np.zeros(0, dtype=int)
         ep_emg = np.zeros(n_ep, dtype=bool)
@@ -401,9 +407,9 @@ def evaluate_artifact_masks(
     # Slice channel counts by exclusive epoch masks so per-channel totals reconcile with drop_counts.
     criterion_chan_counts = {
         "Min Amplitude (Flatline)": np.sum(flat_m[r_flat], axis=0, dtype=int) if (n_eeg > 0 and flat_enabled and np.any(r_flat)) else np.zeros(n_eeg, dtype=int),
-        "Max Amplitude (PTP)": np.sum(ptp_m[r_ptp], axis=0, dtype=int) if (n_eeg > 0 and ptp_enabled and np.any(r_ptp)) else np.zeros(n_eeg, dtype=int),
+        "Max Amplitude (PTP)": np.sum(ptp_m[r_ptp], axis=0, dtype=int) if (n_eeg > 0 and np.any(r_ptp)) else np.zeros(n_eeg, dtype=int),
         "Voltage Step": np.sum(step_m[r_step], axis=0, dtype=int) if (n_eeg > 0 and step_enabled and np.any(r_step)) else np.zeros(n_eeg, dtype=int),
-        "EMG Activity": np.sum(emg_m[r_emg], axis=0, dtype=int) if (n_emg > 0 and emg_enabled and np.any(r_emg)) else np.zeros(n_emg, dtype=int),
+        "EMG Activity": np.sum(emg_m[r_emg], axis=0, dtype=int) if (n_emg > 0 and np.any(r_emg)) else np.zeros(n_emg, dtype=int),
     }
     return valid_idx, rej_mask, drop_counts, chan_fail_counts, emg_fail_counts, criterion_chan_counts
 

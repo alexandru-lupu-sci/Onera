@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
+import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 from typing import Any
@@ -15,9 +18,9 @@ from onera_prefs import get_pref, set_prefs
 from .editor import (
     SUPPORTED_EXPORT_FORMATS,
     ExportCancelledError,
+    _evaluate_export_safety,
     apply_marker_edits,
     export_single_file,
-    plan_file_export,
     validate_export_safety,
 )
 from .scanner import (
@@ -26,6 +29,37 @@ from .scanner import (
     scan_directory,
     summarize_file_entry,
 )
+
+
+def _is_under_dir(path_str: str, root_str: str) -> bool:
+    """Return True if *path_str* is inside *root_str*."""
+    try:
+        p_norm = os.path.normcase(path_str)
+        r_norm = os.path.normcase(root_str)
+        return os.path.commonpath([r_norm, p_norm]) == r_norm
+    except ValueError:
+        return False
+
+
+def _sanitize_saved_dir_pref(raw_path: str) -> str:
+    """Ignore saved paths inside the OS temp directory when they no longer exist on disk."""
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        candidate = Path(cleaned).expanduser()
+        if candidate.exists():
+            return cleaned
+        temp_dir = tempfile.gettempdir()
+        temp_roots = {os.path.abspath(temp_dir), os.path.realpath(temp_dir)}
+        cand_variants = {os.path.abspath(str(candidate)), os.path.realpath(str(candidate))}
+        for cv in cand_variants:
+            for tr in temp_roots:
+                if _is_under_dir(cv, tr):
+                    return ""
+    except (OSError, ValueError):
+        return cleaned
+    return cleaned
 
 
 class MarkerEditorManager:
@@ -41,8 +75,8 @@ class MarkerEditorManager:
         self._lock = threading.RLock()
         self._jobs_lock = threading.Lock()
 
-        saved_in = get_pref("markereditor", "input_dir")
-        saved_out = get_pref("markereditor", "output_dir")
+        saved_in = _sanitize_saved_dir_pref(get_pref("markereditor", "input_dir"))
+        saved_out = _sanitize_saved_dir_pref(get_pref("markereditor", "output_dir"))
         self.input_dir: str = saved_in or default_start_dir()
         self.output_dir: str = saved_out or ""
         self.auto_scan_saved: bool = bool(saved_in)
@@ -216,7 +250,9 @@ class MarkerEditorManager:
         persist: bool = True,
     ) -> dict[str, Any]:
         """Launch a background header-only directory scan with cooperative cancellation."""
-        in_path = self._validate_input_dir(input_dir)
+        raw_input = str(input_dir or "").strip()
+        if not raw_input:
+            raise ValueError("Input folder path is required.")
 
         # Cancel any currently running scan before launching the new one.
         with self._jobs_lock:
@@ -232,19 +268,21 @@ class MarkerEditorManager:
                 "job_id": job_id,
                 "kind": "scan",
                 "status": "running",
-                "pct": 0,
+                "phase": "discover",
+                "found": 0,
+                "pct": 2,
                 "completed": 0,
                 "total": 0,
                 "current_file": "",
                 "eta_sec": None,
-                "subtitle": "Discovering EEG & marker files...",
+                "subtitle": "Scanning folder\u2026",
                 "error": None,
                 "overview": None,
             }
 
         threading.Thread(
             target=self._run_scan_worker,
-            args=(job_id, in_path, output_dir, persist, cancel_ev),
+            args=(job_id, raw_input, output_dir, persist, cancel_ev),
             daemon=True,
         ).start()
         return {"job_id": job_id}
@@ -252,36 +290,88 @@ class MarkerEditorManager:
     def _run_scan_worker(
         self,
         job_id: str,
-        in_path: Path,
+        input_dir: str,
         output_dir: str,
         persist: bool,
         cancel_ev: threading.Event,
     ) -> None:
         """Background worker for ``start_scan_job``."""
-        t0 = time.monotonic()
+        parse_t0: float | None = None
+        parse_start_completed = 0
+        max_found = 0
+        last_pct = 2.0
 
-        def _on_progress(completed: int, total: int, filename: str) -> None:
-            pct = int(round((completed / max(1, total)) * 100.0)) if total > 0 else 100
-            elapsed = max(0.001, time.monotonic() - t0)
-            eta = round((elapsed / completed) * (total - completed), 1) if (completed > 0 and total > completed) else 0.0
+        def _on_discover(found: int, current_label: str) -> None:
+            nonlocal max_found, last_pct
+            if cancel_ev.is_set():
+                return
+            max_found = max(max_found, max(0, int(found or 0)))
+            discover_pct = min(12.0, 2.0 + 10.0 * (1.0 - math.exp(-max_found / 60.0)))
+            last_pct = max(last_pct, discover_pct)
+            subtitle = (
+                f"Scanning folder: {current_label}"
+                if current_label
+                else "Scanning folder\u2026"
+            )
             self._update_job(
                 job_id,
+                phase="discover",
+                found=max_found,
+                pct=round(last_pct, 3),
+                current_file=current_label,
+                subtitle=subtitle,
+            )
+
+        def _on_progress(completed: int, total: int, filename: str) -> None:
+            nonlocal parse_t0, parse_start_completed, last_pct
+            if completed <= 0 or parse_t0 is None:
+                parse_t0 = time.monotonic()
+                parse_start_completed = max(0, completed)
+            if total > 0:
+                target_pct = 12.0 + 88.0 * (completed / total)
+                last_pct = max(last_pct, min(99.0, target_pct))
+                out_pct: float | int = round(last_pct, 2)
+            else:
+                out_pct = 100
+            done_since_t0 = completed - parse_start_completed
+            if total > 0 and completed >= total:
+                eta: float | None = 0.0
+            elif completed < 2 or done_since_t0 <= 0:
+                eta = None
+            else:
+                elapsed = max(0.001, time.monotonic() - parse_t0)
+                eta = round((elapsed / done_since_t0) * (total - completed), 1)
+            subtitle = (
+                f"Loading markers ({completed} / {total}): {filename}"
+                if filename
+                else f"Loading markers ({completed} / {total})\u2026"
+            )
+            self._update_job(
+                job_id,
+                phase="parse",
                 completed=completed,
                 total=total,
-                pct=min(99, pct),
+                pct=out_pct,
                 current_file=filename,
                 eta_sec=eta,
-                subtitle=f"Scanning {completed}/{total}: {filename}",
+                subtitle=subtitle,
             )
 
         try:
+            in_path = self._validate_input_dir(input_dir)
+            if cancel_ev.is_set():
+                raise ScanCancelledError("Scan cancelled.")
             entries_by_id, ordered_ids, label_counts, errors = scan_directory(
                 in_path,
                 progress_cb=_on_progress,
+                discover_cb=_on_discover,
                 cancel_event=cancel_ev,
             )
             if cancel_ev.is_set():
                 raise ScanCancelledError("Scan cancelled.")
+            with self._jobs_lock:
+                if self._active_scan_job_id != job_id:
+                    raise ScanCancelledError("Scan cancelled.")
             overview = self._commit_scan_results(
                 in_path,
                 output_dir,
@@ -294,19 +384,20 @@ class MarkerEditorManager:
             self._update_job(
                 job_id,
                 status="done",
+                phase="done",
                 pct=100,
                 completed=len(ordered_ids),
                 total=len(ordered_ids),
                 current_file="",
                 eta_sec=0.0,
-                subtitle=f"Found {len(ordered_ids)} file(s)",
+                subtitle=f"Loaded {len(ordered_ids)} {'file' if len(ordered_ids) == 1 else 'files'}",
                 overview=overview,
             )
         except ScanCancelledError:
             self._update_job(
                 job_id,
                 status="cancelled",
-                subtitle="Scan cancelled",
+                subtitle="Scan stopped",
                 error=None,
             )
         except Exception as exc:
@@ -326,7 +417,7 @@ class MarkerEditorManager:
             self._scan_cancel_events[target_id].set()
             job = self.jobs.get(target_id)
             if job and job.get("status") == "running":
-                job["subtitle"] = "Stopping scan..."
+                job["subtitle"] = "Stopping scan\u2026"
             return {"cancelled": True, "job_id": target_id}
 
     def _resolve_scope_entries(
@@ -453,7 +544,7 @@ class MarkerEditorManager:
             in_dir = self.input_dir
             all_entries = [self.entries_by_id[fid] for fid in self.ordered_ids if fid in self.entries_by_id]
 
-        safety = validate_export_safety(
+        safety, plans = _evaluate_export_safety(
             in_dir,
             out_dir_str,
             entries,
@@ -462,6 +553,8 @@ class MarkerEditorManager:
             brainvision_mode=brainvision_mode,
             custom_filename=eff_custom,
             filename_suffix=eff_suffix,
+            check_writable=False,
+            check_existing=False,
         )
         if safety["blocked"]:
             raise ValueError(str(safety.get("block_reason") or "Read-only source protection blocked export."))
@@ -471,18 +564,10 @@ class MarkerEditorManager:
         if not writable:
             raise PermissionError(str(write_err or f"Output folder '{out_path}' is not writable."))
 
-        # Snapshot entries and build export plans before spawning worker.
+        # Reuse pre-computed plans and read-only catalog entries without deep-copying marker lists on the request thread.
         work_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
         pre_skipped: list[dict[str, str]] = []
-        for entry in entries:
-            plan = plan_file_export(
-                entry,
-                out_path,
-                export_format,
-                brainvision_mode=brainvision_mode,
-                custom_filename=eff_custom,
-                filename_suffix=eff_suffix,
-            )
+        for entry, plan in plans:
             if not plan["compatible"]:
                 pre_skipped.append({
                     "file_id": str(entry["file_id"]),
@@ -490,16 +575,16 @@ class MarkerEditorManager:
                     "reason": str(plan["reason"] or "Incompatible format"),
                 })
                 continue
-            entry_snap = dict(entry)
-            entry_snap["markers"] = [dict(m) for m in (entry.get("markers") or [])]
-            work_items.append((entry_snap, plan))
+            work_items.append((entry, plan))
 
         if not work_items:
             reasons = "; ".join(f"{s['filename']}: {s['reason']}" for s in pre_skipped[:3])
             raise ValueError(f"No compatible files to export. {reasons}".strip())
 
-        self.set_output_dir(str(out_path), persist=True)
+        if str(out_path) != self.output_dir:
+            self.set_output_dir(str(out_path), persist=True)
 
+        first_filename = str(work_items[0][0]["filename"])
         with self._jobs_lock:
             job_id = uuid.uuid4().hex[:12]
             cancel_ev = threading.Event()
@@ -512,9 +597,9 @@ class MarkerEditorManager:
                 "pct": 0,
                 "completed": 0,
                 "total": len(work_items),
-                "current_file": work_items[0][0]["filename"],
+                "current_file": first_filename,
                 "eta_sec": None,
-                "subtitle": f"Starting export of {len(work_items)} file(s)...",
+                "subtitle": f"Exporting 1 / {len(work_items)}: {first_filename}",
                 "output_dir": str(out_path),
                 "exported": [],
                 "skipped": pre_skipped,
@@ -536,7 +621,7 @@ class MarkerEditorManager:
             args=(job_id, work_items, pre_skipped, edit_cfg, cancel_ev),
             daemon=True,
         ).start()
-        return {"job_id": job_id}
+        return {"job_id": job_id, "total": len(work_items), "current_file": first_filename}
 
     def _run_export_worker(
         self,
@@ -549,6 +634,7 @@ class MarkerEditorManager:
         """Background batch export worker supporting live progress and clean cancellation."""
         t0 = time.monotonic()
         total = len(work_items)
+        last_pct = 0
         exported: list[dict[str, Any]] = []
         failed: list[dict[str, str]] = []
         written_files: list[str] = []
@@ -560,11 +646,43 @@ class MarkerEditorManager:
 
                 fid = str(entry["file_id"])
                 fname = str(entry["filename"])
+                file_prefix = f"[{idx + 1}/{total}] " if total > 1 else ""
                 self._update_job(
                     job_id,
                     current_file=fname,
-                    subtitle=f"Exporting {idx + 1}/{total}: {fname}",
+                    subtitle=f"Exporting {idx + 1} / {total}: {fname}",
                 )
+
+                def _on_sub_progress(
+                    file_frac: float,
+                    phase_label: str,
+                    *,
+                    _idx: int = idx,
+                    _fname: str = fname,
+                    _prefix: str = file_prefix,
+                ) -> None:
+                    nonlocal last_pct
+                    if cancel_ev.is_set():
+                        return
+                    clamped = max(0.0, min(0.99, float(file_frac)))
+                    overall = (_idx + clamped) / max(1, total)
+                    pct_val = int(round(overall * 100.0))
+                    if overall > 0.0 and pct_val == 0:
+                        pct_val = 1
+                    pct_val = max(last_pct, min(99, pct_val))
+                    last_pct = pct_val
+                    elapsed_now = time.monotonic() - t0
+                    if overall >= 0.15 and elapsed_now >= 1.5:
+                        eta_now: float | None = round(elapsed_now * (1.0 - overall) / overall, 1)
+                    else:
+                        eta_now = None
+                    self._update_job(
+                        job_id,
+                        pct=pct_val,
+                        eta_sec=eta_now,
+                        current_file=_fname,
+                        subtitle=f"{_prefix}{phase_label}",
+                    )
 
                 try:
                     edited_markers, stats = apply_marker_edits(
@@ -580,6 +698,7 @@ class MarkerEditorManager:
                         plan,
                         fallback_sfreq=edit_cfg["fallback_sfreq"],
                         cancel_event=cancel_ev,
+                        progress_cb=_on_sub_progress,
                     )
                     written_files.extend(out_paths)
                     exported.append({
@@ -601,17 +720,19 @@ class MarkerEditorManager:
                 elapsed = max(0.001, time.monotonic() - t0)
                 eta = round((elapsed / done_cnt) * (total - done_cnt), 1) if done_cnt < total else 0.0
                 pct = int(round((done_cnt / max(1, total)) * 100.0))
+                final_pct = max(last_pct, min(99 if done_cnt < total else 100, pct))
+                last_pct = final_pct
                 self._update_job(
                     job_id,
                     completed=done_cnt,
-                    pct=min(99 if done_cnt < total else 100, pct),
+                    pct=final_pct,
                     eta_sec=eta,
                     exported=list(exported),
                     failed=list(failed),
                     written_files=list(written_files),
                 )
 
-            summary = f"Exported {len(exported)}/{total} file(s)"
+            summary = f"Exported {len(exported)} / {total} {'file' if total == 1 else 'files'}"
             if pre_skipped:
                 summary += f" ({len(pre_skipped)} skipped)"
             if failed:
@@ -634,7 +755,7 @@ class MarkerEditorManager:
                 job_id,
                 status="cancelled",
                 current_file="",
-                subtitle=f"Export cancelled ({len(exported)}/{total} completed)",
+                subtitle=f"Export stopped ({len(exported)} / {total} completed)",
                 exported=list(exported),
                 failed=list(failed),
                 written_files=list(written_files),
@@ -657,5 +778,5 @@ class MarkerEditorManager:
             self._export_cancel_events[target_id].set()
             job = self.jobs.get(target_id)
             if job and job.get("status") == "running":
-                job["subtitle"] = "Stopping export..."
+                job["subtitle"] = "Stopping export\u2026"
             return {"cancelled": True, "job_id": target_id}

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import contextlib
 import csv
 import datetime
+import functools
 import importlib.util
 import io
 import math
@@ -12,17 +15,10 @@ from pathlib import Path
 import re
 import shutil
 import threading
+import time
 from typing import Any
 import uuid
 
-# Must precede `import mne` to avoid Numba JIT startup overhead.
-os.environ.setdefault("MNE_USE_NUMBA", "false")
-
-import mne  # noqa: E402
-
-mne.set_log_level("ERROR")
-
-from onera_common.eeg_shared import get_recording_stem, read_raw_eeg  # noqa: E402
 from onera_common.path_safety import (  # noqa: E402
     atomic_write_text,
     check_dir_writable,
@@ -31,7 +27,13 @@ from onera_common.path_safety import (  # noqa: E402
 )
 from onera_common.paths import normalize_user_path  # noqa: E402
 
-from .scanner import is_sleep_stage_marker  # noqa: E402
+from .scanner import (  # noqa: E402
+    _decode_bv_bytes,
+    _get_mne,
+    _get_read_raw_eeg,
+    get_recording_stem,
+    is_sleep_stage_marker,
+)
 
 SUPPORTED_EXPORT_FORMATS = (
     "same_as_input",
@@ -47,15 +49,178 @@ SUPPORTED_EXPORT_FORMATS = (
 _MARKER_EXPORT_FORMATS = frozenset({"vmrk", "markers", "bids_tsv", "mne_csv"})
 _EEG_EXPORT_FORMATS = frozenset({"edf", "bdf", "fif", "brainvision", "vhdr", "set"})
 _COPY_CHUNK_BYTES = 4 * 1024 * 1024
+_MARKER_HEADER_OVERHEAD_BYTES = 350
+_BYTES_PER_MARKER = 40
+_KB_BYTES = 1024
+_MB_BYTES = 1024 * 1024
+_GB_BYTES = 1024 * 1024 * 1024
+
+
+def format_byte_size(num_bytes: int | float) -> str:
+    """Format byte count into ``KB``, ``MB``, or ``GB`` (2 decimals for GB)."""
+    b = max(0.0, float(num_bytes or 0))
+    if b <= 0.0:
+        return "0 KB"
+    if b < _MB_BYTES:
+        kb = max(1, int(round(b / _KB_BYTES)))
+        return "1 MB" if kb >= 1024 else f"{kb} KB"
+    if b < _GB_BYTES:
+        mb = b / _MB_BYTES
+        if mb < 100.0:
+            rounded = round(mb, 1)
+            if rounded >= 100.0:
+                return "100 MB"
+            txt = f"{rounded:.1f}".rstrip("0").rstrip(".")
+            return f"{txt} MB"
+        mb_int = int(round(mb))
+        return "1.00 GB" if mb_int >= 1024 else f"{mb_int} MB"
+    return f"{b / _GB_BYTES:.2f} GB"
+
+
+def format_write_progress_bytes(written_bytes: int, estimated_bytes: int) -> str:
+    """Format ``written / ~estimated`` progress keeping units steady."""
+    written = max(0.0, float(written_bytes or 0))
+    est = max(0.0, float(estimated_bytes or 0))
+    if est >= _GB_BYTES:
+        return f"{written / _GB_BYTES:.2f} / ~{est / _GB_BYTES:.2f} GB"
+    if est >= _MB_BYTES:
+        est_mb = est / _MB_BYTES
+        if est_mb < 100.0:
+            return f"{written / _MB_BYTES:.1f} / ~{est_mb:.1f} MB"
+        return f"{int(round(written / _MB_BYTES))} / ~{int(round(est_mb))} MB"
+    return f"{max(0, int(round(written / _KB_BYTES)))} / ~{max(1, int(round(est / _KB_BYTES)))} KB"
+
+
+def estimate_export_size_bytes(
+    entry: dict[str, Any],
+    export_format: str = "same_as_input",
+    brainvision_mode: str = "vmrk_only",
+    *,
+    edited_marker_count: int | None = None,
+    n_channels: int | None = None,
+    n_times: int | None = None,
+    sfreq: float | None = None,
+) -> int:
+    """Estimate exported byte size for *entry* given target format and marker count."""
+    raw_req = str(export_format or "same_as_input").strip().lower()
+    in_fmt = str(entry.get("format") or "").lower()
+    in_kind = str(entry.get("kind") or "")
+    bv_mode = "full_copy" if str(brainvision_mode or "").strip().lower() == "full_copy" else "vmrk_only"
+
+    if raw_req in ("vmrk_only", "brainvision_full_copy", "brainvision_convert"):
+        eff = raw_req
+    else:
+        req_fmt = _normalize_export_format(raw_req)
+        target = in_fmt if req_fmt == "same_as_input" else req_fmt
+        if target in ("vhdr", "brainvision"):
+            eff = ("brainvision_full_copy" if bv_mode == "full_copy" else "vmrk_only") if in_fmt == "vhdr" else "brainvision_convert"
+        else:
+            eff = target
+
+    mk_cnt = max(0, int(edited_marker_count if edited_marker_count is not None else (entry.get("marker_count") or 0)))
+    mk_bytes = _MARKER_HEADER_OVERHEAD_BYTES + _BYTES_PER_MARKER * mk_cnt
+    if eff in ("vmrk", "vmrk_only", "markers", "bids_tsv", "mne_csv", "txt"):
+        return mk_bytes
+
+    if in_kind != "eeg" or eff == "gdf":
+        return 0
+
+    ch = n_channels if n_channels is not None else entry.get("n_channels")
+    sf = sfreq if sfreq is not None else entry.get("sfreq")
+    dur = entry.get("duration_sec")
+    samples: float | None = None
+    if n_times is not None and n_times > 0:
+        samples = float(n_times)
+    elif dur is not None and sf is not None and float(dur) > 0 and float(sf) > 0:
+        samples = float(dur) * float(sf)
+
+    has_dims = bool(ch is not None and int(ch) > 0 and samples is not None and samples > 0)
+    n_ch = int(ch) if (ch is not None and int(ch) > 0) else 0
+
+    if eff == "edf":
+        return (int(round(n_ch * samples * 2.0)) + 256 * (n_ch + 2)) if has_dims else int(entry.get("eeg_size_bytes") or entry.get("file_size_bytes") or 0)
+    if eff == "bdf":
+        return (int(round(n_ch * samples * 3.0)) + 256 * (n_ch + 2)) if has_dims else int(entry.get("eeg_size_bytes") or entry.get("file_size_bytes") or 0)
+    if eff == "fif":
+        return (int(round(n_ch * samples * 4.0)) + 4096 + 512 * n_ch) if has_dims else int(entry.get("file_size_bytes") or entry.get("eeg_size_bytes") or 0)
+    if eff == "set":
+        return (int(round(n_ch * samples * 4.0)) + 4096) if has_dims else int(entry.get("file_size_bytes") or entry.get("eeg_size_bytes") or 0)
+    if eff == "brainvision_full_copy":
+        eeg_b = int(entry.get("eeg_size_bytes") or 0)
+        if eeg_b <= 0 and has_dims:
+            eeg_b = int(round(n_ch * samples * 2.0))
+        return eeg_b + int(entry.get("file_size_bytes") or 2048) + mk_bytes
+    if eff == "brainvision_convert":
+        eeg_b = int(round(n_ch * samples * 4.0)) if has_dims else int(entry.get("eeg_size_bytes") or entry.get("file_size_bytes") or 0)
+        return eeg_b + 2048 + mk_bytes
+    return 0
 
 
 class ExportCancelledError(Exception):
     """Raised when a batch export job is cancelled cooperatively."""
 
 
+@functools.lru_cache(maxsize=1)
 def _has_eeglabio() -> bool:
     """Return ``True`` when optional ``eeglabio`` package is available for ``.set`` export."""
     return importlib.util.find_spec("eeglabio") is not None
+
+
+def _get_dir_filenames(dir_path: Path, cache: dict[str, frozenset[str]]) -> frozenset[str]:
+    """Return cached lowercase/normcase filenames inside *dir_path* via a single ``os.scandir``."""
+    key = os.path.normcase(os.path.abspath(str(dir_path)))
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        with os.scandir(dir_path) as it:
+            names = frozenset(os.path.normcase(e.name) for e in it)
+    except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
+        names = frozenset()
+    cache[key] = names
+    return names
+
+
+def _normalize_dir_cached(dir_path: Path, dir_cache: dict[str, str]) -> str:
+    """Normalize a directory path once per unique absolute directory path."""
+    key = os.path.normcase(os.path.abspath(str(dir_path)))
+    cached = dir_cache.get(key)
+    if cached is None:
+        cached = normalize_comparable_path(dir_path)
+        dir_cache[key] = cached
+    return cached
+
+
+def _normalize_file_via_dir_cache(file_path: str | Path, dir_cache: dict[str, str]) -> str:
+    """Normalize a file path by caching its parent directory's canonical path."""
+    head, tail = os.path.split(str(file_path))
+    norm_head = _normalize_dir_cached(Path(head or "."), dir_cache)
+    return os.path.join(norm_head, os.path.normcase(tail))
+
+
+def _normalize_output_subdir(
+    out_subdir: Path,
+    out_dir_path: Path,
+    norm_out: str,
+    dir_cache: dict[str, str],
+) -> str:
+    """Normalize an export target subdirectory with minimal filesystem syscalls."""
+    if out_subdir == out_dir_path:
+        return norm_out
+    key = os.path.normcase(os.path.abspath(str(out_subdir)))
+    cached = dir_cache.get(key)
+    if cached is not None:
+        return cached
+    if out_subdir.is_dir():
+        norm = normalize_comparable_path(out_subdir)
+    else:
+        try:
+            rel = out_subdir.relative_to(out_dir_path)
+            norm = os.path.join(norm_out, os.path.normcase(str(rel)))
+        except ValueError:
+            norm = normalize_comparable_path(out_subdir)
+    dir_cache[key] = norm
+    return norm
 
 
 def _normalize_export_format(fmt: str | None) -> str:
@@ -265,6 +430,7 @@ def plan_file_export(
     *,
     custom_filename: str = "",
     filename_suffix: str = "",
+    _src_dir_cache: dict[str, frozenset[str]] | None = None,
 ) -> dict[str, Any]:
     """Compute target format, output path(s), and compatibility status for *entry*."""
     out_root = normalize_user_path(output_dir, ".") if isinstance(output_dir, str) else Path(output_dir)
@@ -333,7 +499,12 @@ def plan_file_export(
             }
         if in_fmt == "vhdr" and bv_mode == "full_copy":
             paired_eeg = entry.get("paired_eeg_path")
-            if not paired_eeg or not Path(paired_eeg).is_file():
+            if paired_eeg and _src_dir_cache is not None:
+                pe_path = Path(paired_eeg)
+                has_paired_eeg = os.path.normcase(pe_path.name) in _get_dir_filenames(pe_path.parent, _src_dir_cache)
+            else:
+                has_paired_eeg = bool(paired_eeg and Path(paired_eeg).is_file())
+            if not has_paired_eeg:
                 return {
                     "compatible": False,
                     "reason": f"Missing paired .eeg binary data file for '{entry['filename']}'; use Marker file only (.vmrk).",
@@ -426,7 +597,7 @@ def plan_file_export(
     }
 
 
-def validate_export_safety(
+def _evaluate_export_safety(
     input_dir: str | Path,
     output_dir: str | Path,
     target_entries: list[dict[str, Any]],
@@ -436,41 +607,50 @@ def validate_export_safety(
     brainvision_mode: str = "vmrk_only",
     custom_filename: str = "",
     filename_suffix: str = "",
-) -> dict[str, Any]:
-    """Enforce read-only source protection and check writability & collisions in ``output_dir``."""
+    check_writable: bool = True,
+    check_existing: bool = True,
+) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """Evaluate read-only source protection, writability, and collisions using cached dir scans."""
     in_dir_path = normalize_user_path(input_dir, ".") if isinstance(input_dir, str) else Path(input_dir)
     out_dir_path = normalize_user_path(output_dir, "") if isinstance(output_dir, str) else Path(output_dir)
 
     if not str(output_dir or "").strip():
-        return {
-            "output_dir": "",
-            "safe_subfolder": str(in_dir_path / "onera_exports"),
-            "blocked": True,
-            "block_reason": "Select a separate output folder before exporting.",
-            "writable": False,
-            "write_error": "Output folder path is empty.",
-            "same_as_input": False,
-            "existing_files": [],
-            "source_file_collisions": [],
-            "incompatible_files": [],
-            "exportable_count": 0,
-            "target_files": [],
-            "needs_confirmation": False,
-            "severity": "danger",
-        }
+        return (
+            {
+                "output_dir": "",
+                "safe_subfolder": str(in_dir_path / "onera_exports"),
+                "blocked": True,
+                "block_reason": "Select a separate output folder before exporting.",
+                "writable": False,
+                "write_error": "Output folder path is empty.",
+                "same_as_input": False,
+                "existing_files": [],
+                "source_file_collisions": [],
+                "incompatible_files": [],
+                "exportable_count": 0,
+                "target_files": [],
+                "needs_confirmation": False,
+                "severity": "danger",
+            },
+            [],
+        )
 
-    norm_in = normalize_comparable_path(in_dir_path)
-    norm_out = normalize_comparable_path(out_dir_path)
+    dir_norm_cache: dict[str, str] = {}
+    src_dir_cache: dict[str, frozenset[str]] = {}
+    out_dir_entries_cache: dict[str, frozenset[str]] = {}
+
+    norm_in = _normalize_dir_cached(in_dir_path, dir_norm_cache)
+    norm_out = _normalize_dir_cached(out_dir_path, dir_norm_cache)
     same_as_input = bool(norm_in and norm_out == norm_in)
     safe_subfolder = str(in_dir_path / "onera_exports") if same_as_input else str(out_dir_path / "onera_exports")
 
-    # Collect all canonical source file paths to prevent any accidental overwrite.
+    # Collect all canonical source file paths using parent-dir caching (1 realpath per folder).
     source_norm_paths: set[str] = set()
     for src in all_source_entries:
         for key in ("path", "paired_vmrk_path", "paired_eeg_path"):
             val = src.get(key)
             if val:
-                source_norm_paths.add(normalize_comparable_path(val))
+                source_norm_paths.add(_normalize_file_via_dir_cache(val, dir_norm_cache))
 
     plans: list[tuple[dict[str, Any], dict[str, Any]]] = []
     incompatible_files: list[dict[str, str]] = []
@@ -489,6 +669,7 @@ def validate_export_safety(
             brainvision_mode=brainvision_mode,
             custom_filename=eff_custom,
             filename_suffix=eff_suffix,
+            _src_dir_cache=src_dir_cache,
         )
         plans.append((entry, plan))
         if not plan["compatible"]:
@@ -498,22 +679,24 @@ def validate_export_safety(
                 "reason": str(plan["reason"] or "Incompatible export format"),
             })
             continue
-        src_parent_norm = normalize_comparable_path(Path(entry["path"]).parent)
+        src_parent_norm = _normalize_dir_cached(Path(entry["path"]).parent, dir_norm_cache)
         for out_p in plan["output_paths"]:
             try:
                 rel_out = out_p.relative_to(out_dir_path).as_posix()
             except ValueError:
                 rel_out = out_p.name
             target_files.append(rel_out)
-            out_norm = normalize_comparable_path(out_p)
-            out_parent_norm = normalize_comparable_path(out_p.parent)
+            out_parent_norm = _normalize_output_subdir(out_p.parent, out_dir_path, norm_out, dir_norm_cache)
+            out_norm = os.path.join(out_parent_norm, os.path.normcase(out_p.name))
             if out_parent_norm == src_parent_norm:
                 same_parent_collision = True
             if out_norm in source_norm_paths:
                 source_file_collisions.append(rel_out)
                 existing_files.append(rel_out)
-            elif out_p.exists():
-                existing_files.append(rel_out)
+            elif check_existing:
+                existing_names = _get_dir_filenames(out_p.parent, out_dir_entries_cache)
+                if os.path.normcase(out_p.name) in existing_names:
+                    existing_files.append(rel_out)
 
     blocked = bool(same_as_input or source_file_collisions or same_parent_collision)
     block_reason: str | None = None
@@ -528,27 +711,60 @@ def validate_export_safety(
             "Choose a separate output folder."
         )
 
-    writable, write_error = check_dir_writable(out_dir_path, create=False)
+    if check_writable:
+        writable, write_error = check_dir_writable(out_dir_path, create=False)
+    else:
+        writable, write_error = True, None
     exportable_count = sum(1 for _, p in plans if p["compatible"])
     needs_confirmation = bool((not blocked) and existing_files)
     severity = "danger" if blocked else ("warn" if existing_files else "ok")
 
-    return {
-        "output_dir": str(out_dir_path),
-        "safe_subfolder": safe_subfolder,
-        "blocked": blocked,
-        "block_reason": block_reason,
-        "writable": writable,
-        "write_error": write_error,
-        "same_as_input": same_as_input,
-        "existing_files": existing_files,
-        "source_file_collisions": source_file_collisions,
-        "incompatible_files": incompatible_files,
-        "exportable_count": exportable_count,
-        "target_files": target_files,
-        "needs_confirmation": needs_confirmation,
-        "severity": severity,
-    }
+    return (
+        {
+            "output_dir": str(out_dir_path),
+            "safe_subfolder": safe_subfolder,
+            "blocked": blocked,
+            "block_reason": block_reason,
+            "writable": writable,
+            "write_error": write_error,
+            "same_as_input": same_as_input,
+            "existing_files": existing_files,
+            "source_file_collisions": source_file_collisions,
+            "incompatible_files": incompatible_files,
+            "exportable_count": exportable_count,
+            "target_files": target_files,
+            "needs_confirmation": needs_confirmation,
+            "severity": severity,
+        },
+        plans,
+    )
+
+
+def validate_export_safety(
+    input_dir: str | Path,
+    output_dir: str | Path,
+    target_entries: list[dict[str, Any]],
+    all_source_entries: list[dict[str, Any]],
+    *,
+    export_format: str = "same_as_input",
+    brainvision_mode: str = "vmrk_only",
+    custom_filename: str = "",
+    filename_suffix: str = "",
+) -> dict[str, Any]:
+    """Enforce read-only source protection and check writability & collisions in ``output_dir``."""
+    safety, _ = _evaluate_export_safety(
+        input_dir,
+        output_dir,
+        target_entries,
+        all_source_entries,
+        export_format=export_format,
+        brainvision_mode=brainvision_mode,
+        custom_filename=custom_filename,
+        filename_suffix=filename_suffix,
+        check_writable=True,
+        check_existing=True,
+    )
+    return safety
 
 
 def _escape_bv_field(text: object) -> str:
@@ -567,7 +783,11 @@ def _resolve_marker_samples(
     len_raw = marker.get("length_samples")
     if not force_sfreq and pos_raw is not None:
         pos = max(1, int(pos_raw))
-        length = max(1, int(len_raw)) if len_raw is not None else 1
+        if len_raw is not None:
+            length = max(1, int(len_raw))
+        else:
+            dur = float(marker.get("duration_sec") or 0.0)
+            length = 1 if dur <= 0.0 else max(1, int(round(dur * eff_sfreq)))
         return pos, length
 
     onset = float(marker.get("onset_sec") or 0.0)
@@ -742,8 +962,9 @@ def _build_mne_annotations(
     sfreq: float | None = None,
     orig_time: datetime.datetime | None = None,
     first_time: float = 0.0,
-) -> mne.Annotations:
+) -> Any:
     """Build an ``mne.Annotations`` instance from normalized marker dicts."""
+    mne = _get_mne()
     eff_sf = float(sfreq) if (sfreq is not None and float(sfreq) > 0) else None
     onsets: list[float] = []
     durations: list[float] = []
@@ -799,29 +1020,40 @@ def serialize_mne_csv(
 
 
 def _rewrite_vhdr_text(vhdr_path: Path, data_filename: str, marker_filename: str) -> str:
-    """Rewrite ``DataFile=`` and ``MarkerFile=`` in a ``.vhdr`` file to target basenames."""
-    raw_text = vhdr_path.read_text(encoding="utf-8", errors="ignore")
+    """Rewrite ``DataFile=``, ``MarkerFile=``, and ``Codepage=UTF-8`` in a ``.vhdr`` file."""
+    raw_text = _decode_bv_bytes(vhdr_path.read_bytes())
     out_lines: list[str] = []
     saw_data = False
     saw_marker = False
+    saw_codepage = False
+    in_comment = False
     for line in raw_text.splitlines():
         stripped = line.strip()
         low = stripped.lower()
-        if low.startswith("datafile="):
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_comment = low == "[comment]"
+            out_lines.append(line)
+            continue
+        if not in_comment and low.startswith("datafile="):
             out_lines.append(f"DataFile={data_filename}")
             saw_data = True
-        elif low.startswith("markerfile="):
+        elif not in_comment and low.startswith("markerfile="):
             out_lines.append(f"MarkerFile={marker_filename}")
             saw_marker = True
+        elif not in_comment and low.startswith("codepage="):
+            out_lines.append("Codepage=UTF-8")
+            saw_codepage = True
         else:
             out_lines.append(line)
-    if not saw_data or not saw_marker:
+    if not saw_data or not saw_marker or not saw_codepage:
         # Insert missing keys right after [Common Infos] if absent.
         patched: list[str] = []
         inserted = False
         for line in out_lines:
             patched.append(line)
             if not inserted and line.strip().lower() == "[common infos]":
+                if not saw_codepage:
+                    patched.append("Codepage=UTF-8")
                 if not saw_data:
                     patched.append(f"DataFile={data_filename}")
                 if not saw_marker:
@@ -831,14 +1063,71 @@ def _rewrite_vhdr_text(vhdr_path: Path, data_filename: str, marker_filename: str
     return "\n".join(out_lines) + "\n"
 
 
+@contextlib.contextmanager
+def _watch_write_progress(
+    watch_path: Path,
+    out_name: str,
+    estimated_bytes: int,
+    progress_cb: Callable[[float, str], None] | None,
+    *,
+    poll_interval: float = 0.25,
+    frac_start: float = 0.50,
+    frac_end: float = 0.95,
+):
+    """Poll *watch_path* size during blocking EEG writes to emit live progress."""
+    if progress_cb is None:
+        yield
+        return
+
+    progress_cb(frac_start, f"Writing {out_name}\u2026")
+    stop_ev = threading.Event()
+    est = max(0, int(estimated_bytes or 0))
+
+    def _poll() -> None:
+        last_written = -1
+        while not stop_ev.wait(poll_interval):
+            try:
+                written = int(os.path.getsize(watch_path))
+            except OSError:
+                continue
+            if written <= 0 or written == last_written:
+                continue
+            last_written = written
+            if est > 0:
+                ratio = min(1.0, written / float(est))
+                frac = frac_start + ratio * (frac_end - frac_start)
+                label = f"Writing {out_name} ({format_write_progress_bytes(written, est)})\u2026"
+            else:
+                frac = frac_start
+                label = f"Writing {out_name} ({format_byte_size(written)})\u2026"
+            progress_cb(frac, label)
+
+    watcher = threading.Thread(target=_poll, daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        stop_ev.set()
+        watcher.join(timeout=1.0)
+
+
 def _copy_file_atomic(
     src_path: Path,
     dst_path: Path,
     *,
     cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Copy *src_path* to a sibling temp file of *dst_path*, returning the temp path."""
     tmp_path = dst_path.parent / f".{dst_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    total_bytes = 0
+    if progress_cb is not None:
+        try:
+            total_bytes = int(os.path.getsize(src_path))
+        except OSError:
+            total_bytes = 0
+    copied = 0
+    last_emit = 0.0
     try:
         with open(src_path, "rb") as src_fh, open(tmp_path, "wb") as dst_fh:
             while True:
@@ -848,6 +1137,14 @@ def _copy_file_atomic(
                 if not chunk:
                     break
                 dst_fh.write(chunk)
+                copied += len(chunk)
+                if progress_cb is not None:
+                    now = time.monotonic()
+                    if now - last_emit >= 0.20:
+                        last_emit = now
+                        progress_cb(copied, total_bytes)
+        if progress_cb is not None and copied > 0:
+            progress_cb(copied, total_bytes)
         return tmp_path
     except ExportCancelledError:
         tmp_path.unlink(missing_ok=True)
@@ -873,6 +1170,7 @@ def export_single_file(
     *,
     fallback_sfreq: float = 500.0,
     cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[float, str], None] | None = None,
 ) -> list[str]:
     """Write edited markers (and waveforms when requested) atomically to planned output path(s).
 
@@ -946,7 +1244,27 @@ def export_single_file(
         tmp_vhdr: Path | None = None
         tmp_vmrk: Path | None = None
         try:
-            tmp_eeg = _copy_file_atomic(src_eeg, eeg_out, cancel_event=cancel_event)
+            if progress_cb is not None:
+                progress_cb(0.05, f"Writing {eeg_out.name}\u2026")
+
+            def _on_copy(copied_bytes: int, total_bytes: int) -> None:
+                if progress_cb is None:
+                    return
+                if total_bytes > 0:
+                    ratio = min(1.0, copied_bytes / float(total_bytes))
+                    frac = 0.05 + ratio * 0.85
+                    lbl = f"Writing {eeg_out.name} ({format_write_progress_bytes(copied_bytes, total_bytes)})\u2026"
+                else:
+                    frac = 0.50
+                    lbl = f"Writing {eeg_out.name} ({format_byte_size(copied_bytes)})\u2026"
+                progress_cb(frac, lbl)
+
+            tmp_eeg = _copy_file_atomic(
+                src_eeg,
+                eeg_out,
+                cancel_event=cancel_event,
+                progress_cb=_on_copy if progress_cb is not None else None,
+            )
             vhdr_text = _rewrite_vhdr_text(src_vhdr, eeg_out.name, vmrk_out.name)
             vmrk_text = serialize_vmrk(
                 edited_markers,
@@ -965,6 +1283,8 @@ def export_single_file(
                 fh.write(vmrk_text)
             _check_cancel(cancel_event)
 
+            if progress_cb is not None:
+                progress_cb(0.97, f"Finalizing {vhdr_out.name}\u2026")
             os.replace(tmp_eeg, eeg_out)
             tmp_eeg = None
             os.replace(tmp_vhdr, vhdr_out)
@@ -982,10 +1302,23 @@ def export_single_file(
                     tp.unlink(missing_ok=True)
 
     # Full EEG recording export / conversion via MNE
+    mne = _get_mne()
+    read_raw_eeg = _get_read_raw_eeg()
     src_path = Path(entry["path"])
-    raw = read_raw_eeg(src_path, preload=True)
+    fname = str(entry.get("filename") or src_path.name)
+    if progress_cb is not None:
+        progress_cb(0.05, f"Loading EEG header: {fname}\u2026")
+    raw = read_raw_eeg(src_path, preload=False)
     try:
         _check_cancel(cancel_event)
+        if progress_cb is not None:
+            progress_cb(0.15, f"Reading EEG signal data: {fname}\u2026")
+        if not getattr(raw, "preload", False):
+            raw.load_data(verbose="ERROR")
+        _check_cancel(cancel_event)
+
+        if progress_cb is not None:
+            progress_cb(0.45, f"Applying edited markers: {fname}\u2026")
         raw_sf = float(raw.info["sfreq"])
         orig_time = raw.info.get("meas_date")
         first_t = float(getattr(raw, "first_time", 0.0) or 0.0)
@@ -998,14 +1331,27 @@ def export_single_file(
         raw.set_annotations(new_ann)
         _check_cancel(cancel_event)
 
+        est_bytes = estimate_export_size_bytes(
+            entry,
+            target_fmt,
+            str(plan.get("brainvision_mode") or "vmrk_only"),
+            edited_marker_count=len(edited_markers),
+            n_channels=int(raw.info["nchan"]),
+            n_times=int(raw.n_times),
+            sfreq=raw_sf,
+        )
+
         if target_fmt in ("edf", "bdf", "set"):
             dst = Path(plan["primary_output"])
             ext = ".fif.gz" if dst.name.lower().endswith(".fif.gz") else dst.suffix
             tmp_path = dst.parent / f".onera_tmp_{uuid.uuid4().hex[:8]}{ext}"
             export_fmt = "eeglab" if target_fmt == "set" else target_fmt
             try:
-                mne.export.export_raw(str(tmp_path), raw, fmt=export_fmt, overwrite=True, verbose="ERROR")
+                with _watch_write_progress(tmp_path, dst.name, est_bytes, progress_cb):
+                    mne.export.export_raw(str(tmp_path), raw, fmt=export_fmt, overwrite=True, verbose="ERROR")
                 _check_cancel(cancel_event)
+                if progress_cb is not None:
+                    progress_cb(0.97, f"Finalizing {dst.name}\u2026")
                 os.replace(tmp_path, dst)
                 return [str(dst)]
             except ExportCancelledError:
@@ -1020,8 +1366,11 @@ def export_single_file(
             ext = ".fif.gz" if dst.name.lower().endswith(".fif.gz") else ".fif"
             tmp_path = dst.parent / f".onera_tmp_{uuid.uuid4().hex[:8]}{ext}"
             try:
-                raw.save(str(tmp_path), overwrite=True, verbose="ERROR")
+                with _watch_write_progress(tmp_path, dst.name, est_bytes, progress_cb):
+                    raw.save(str(tmp_path), overwrite=True, verbose="ERROR")
                 _check_cancel(cancel_event)
+                if progress_cb is not None:
+                    progress_cb(0.97, f"Finalizing {dst.name}\u2026")
                 os.replace(tmp_path, dst)
                 return [str(dst)]
             except ExportCancelledError:
@@ -1041,7 +1390,8 @@ def export_single_file(
                 tmp_vhdr = tmp_dir / vhdr_out.name
                 tmp_vmrk = tmp_dir / vmrk_out.name
                 tmp_eeg = tmp_dir / eeg_out.name
-                mne.export.export_raw(str(tmp_vhdr), raw, fmt="brainvision", overwrite=True, verbose="ERROR")
+                with _watch_write_progress(tmp_eeg, eeg_out.name, est_bytes, progress_cb):
+                    mne.export.export_raw(str(tmp_vhdr), raw, fmt="brainvision", overwrite=True, verbose="ERROR")
                 _check_cancel(cancel_event)
                 vmrk_text = serialize_vmrk(
                     edited_markers,
@@ -1053,6 +1403,8 @@ def export_single_file(
                 with open(tmp_vmrk, "w", encoding="utf-8", newline="") as fh:
                     fh.write(vmrk_text)
                 _check_cancel(cancel_event)
+                if progress_cb is not None:
+                    progress_cb(0.97, f"Finalizing {vhdr_out.name}\u2026")
                 os.replace(tmp_eeg, eeg_out)
                 os.replace(tmp_vhdr, vhdr_out)
                 os.replace(tmp_vmrk, vmrk_out)

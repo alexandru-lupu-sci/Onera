@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for reporting a bug! Please fill in the details below.
-        If reproducing the issue requires sharing restricted participant EEG data, email `alxdrz@proton.me` instead of attaching files publicly.
+        If reproducing the issue requires sharing restricted participant EEG data, email `OneraEEG@proton.me` instead of attaching files publicly.
 
   - type: dropdown
     id: os
@@ -37,6 +37,7 @@ body:
         - Onera Hub
         - Onera SleepScorer
         - Onera Pre-Awakening
+        - Onera MarkerEditor
         - Installer / Updater
     validations:
       required: true

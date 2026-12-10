@@ -270,7 +270,8 @@ class SessionManager:
         if eeg_path.suffix.lower() == ".vhdr":
             vhdr_meta = detect_vhdr_metadata(eeg_path)
             raw_sf_meta = vhdr_meta.get("sfreq")
-            sf_cand = float(raw_sf_meta) if raw_sf_meta else mne_sf  # type: ignore[arg-type]
+            sf_meta = float(raw_sf_meta) if isinstance(raw_sf_meta, (int, float)) else 0.0
+            sf_cand = sf_meta if sf_meta > 0 else (mne_sf if mne_sf > 0 else 500.0)
         else:
             # Guard against corrupted or zero header sampling rates with a 500 Hz fallback.
             sf_cand = mne_sf if mne_sf > 0 else 500.0

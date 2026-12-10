@@ -101,9 +101,9 @@
         <div class="app-card-body">
           <p class="app-card-lead">Score whole-night sleep EEG/PSG recordings.</p>
           <ul class="app-card-bullets">
-            <li>Automated sleep scoring (YASA)</li>
-            <li>Interactive manual sleep scoring</li>
-            <li>Two-scorer consensus</li>
+            <li>Automated YASA scoring with confidence-based review</li>
+            <li>Interactive manual scoring &amp; resumable sessions</li>
+            <li>Two-scorer consensus (Cohen's κ &amp; YASA tie-breaker)</li>
             <li>Formats: <code>.vhdr</code> <code>.edf</code> <code>.bdf</code> <code>.fif</code> <code>.set</code> <code>.gdf</code></li>
           </ul>
         </div>
@@ -141,7 +141,7 @@
             <li>Whole-night sleep statistics &amp; pre-awakening stage breakdowns</li>
             <li>Filtering, interactive artifact rejection &amp; PSD bandpower</li>
             <li>1/f aperiodic, spindles/SO, REM density, complexity, dwPLI² &amp; HRV/EMG/Resp</li>
-            <li>Single-recording &amp; multi-participant Batch QC with APA7 group figures</li>
+            <li>Single-recording &amp; multi-participant Batch QC with APA 7th group figures</li>
             <li>Master <code>.xlsx</code>, Wide <code>.xlsx</code> &amp; individual <code>.csv</code> export</li>
           </ul>
         </div>
@@ -158,11 +158,8 @@
         <div class="app-card-head">
           <div class="app-card-icon is-steel" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 19h16" />
-              <path d="M7 19V7" />
-              <path d="M7 7h6l-1.5 2.5L13 12H7" />
-              <path d="M16 19v-8" />
-              <circle cx="16" cy="9" r="2" />
+              <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
+              <circle cx="12" cy="10" r="3" />
             </svg>
           </div>
           <div class="app-card-meta">
@@ -174,12 +171,12 @@
           </div>
         </div>
         <div class="app-card-body">
-          <p class="app-card-lead">Inspect, edit, rename, and convert EEG &amp; marker files safely.</p>
+          <p class="app-card-lead">Inspect, batch-edit, and convert EEG &amp; marker files safely.</p>
           <ul class="app-card-bullets">
-            <li>Rename or remove individual or multiple marker labels across the entire folder</li>
-            <li>Rename sleep stages (e.g. from "S1" to "N1")</li>
-            <li>Convert to other file formats:<code>.vmrk</code> <code>.Markers</code> <code>_events.tsv</code> <code>_annotations.csv</code></li>
-            <li>Non-destructive export with read-only input. Original data remains intact - Modifications are saved as separate copies</li>
+            <li>Batch-rename or remove event and sleep-stage labels (e.g., S1 → N1)</li>
+            <li>Edit single pins on an interactive 24h clock &amp; hypnogram timeline</li>
+            <li>Convert formats: <code>.vmrk</code> <code>.Markers</code> <code>_events.tsv</code> <code>_annotations.csv</code></li>
+            <li>Read-only input folder — originals stay intact; exports write to separate copies</li>
           </ul>
         </div>
         <div class="app-card-error hidden" data-error-box="markereditor"></div>
@@ -250,18 +247,18 @@
       </div>
       <div class="onera-modal-body">
         <div class="how-item">
-          <div class="how-item-title">What Onera Hub does</div>
-          <p>Lets you launch the programs you need from this project and update them.</p>
+          <div class="how-item-title">Overview</div>
+          <p>Onera Hub launches each Onera desktop application, synchronizes light/night/dark themes across windows, and manages local suite updates.</p>
         </div>
         <div class="how-item">
-          <div class="how-item-title">How to use it</div>
+          <div class="how-item-title">Key actions</div>
           <ol class="how-modes-list">
-            <li>Click <strong>Open in App</strong> for a dedicated window or <strong>Open in Browser</strong> to open the app in the browser, depending on what you prefer.</li>
-            <li>When a new version is available, click <strong>Update Now</strong>—or open <strong>Switch Version</strong> to move to any release or revert to a previous version while keeping your recordings and saved work intact.</li>
+            <li>Click <strong>Open in App</strong> to run a tool in a standalone window, or <strong>Open in Browser</strong> to open it as a local browser tab.</li>
+            <li>Use <strong>Update Now</strong> when a newer release is available, or open <strong>Switch Version</strong> to install another release or revert offline. Updates preserve your recordings, sessions, and <code>.venv</code>.</li>
           </ol>
         </div>
         <div class="how-tip">
-          <strong>Quick tip:</strong> Click <strong>Create Desktop Shortcut</strong> to create an <em>Onera</em> shortcut on your Desktop.
+          <strong>Tip:</strong> Click <strong>Create Desktop Shortcut</strong> in the footer to place an <em>Onera</em> launcher icon on your Desktop.
         </div>
       </div>
       <div class="how-support-footer">
@@ -305,7 +302,7 @@
       </div>
 
       <div class="versions-modal-footer">
-        <span class="versions-footer-note">Your recordings, sessions, and settings are always kept.</span>
+        <span class="versions-footer-note">Your data remains saved.</span>
         <button type="button" id="repair_btn" class="btn btn-sm" title="Reinstall latest files and verify packages">Reinstall / Repair</button>
       </div>
     </div>

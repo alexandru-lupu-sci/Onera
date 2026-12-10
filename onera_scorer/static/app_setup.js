@@ -1075,10 +1075,30 @@
   function scrollToProgressBar() {
     requestAnimationFrame(function () {
       var el = $("progress_section");
-      if (el && typeof el.scrollIntoView === "function") {
+      if (el && !el.classList.contains("hidden") && typeof el.scrollIntoView === "function") {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
     });
+  }
+
+  /**
+   * Scroll to the top of `#workspace_section` with a small comfortable top margin.
+   * @param {"smooth"|"instant"} [behavior="smooth"] Scroll behavior.
+   * @param {number} [topMargin=14] Top breathing room in CSS pixels.
+   */
+  function scrollToWorkspace(behavior, topMargin) {
+    var el = $("workspace_section");
+    if (!el || el.classList.contains("hidden") || state.isFS) return;
+    var margin = typeof topMargin === "number" ? topMargin : 14;
+    var rect = el.getBoundingClientRect();
+    var targetY = Math.max(0, Math.round((window.scrollY || window.pageYOffset || 0) + rect.top - margin));
+    if (typeof window.scrollTo === "function") {
+      try {
+        window.scrollTo({ top: targetY, behavior: behavior || "smooth" });
+      } catch (e) {
+        window.scrollTo(0, targetY);
+      }
+    }
   }
 
   /**
@@ -1193,8 +1213,9 @@
         var es = new EventSource("/api/score/progress/" + encodeURIComponent(jobId));
         state.progressES = es;
 
+        var jobSettled = false;
         function handleJobUpdate(job) {
-          if (!job) return;
+          if (!job || jobSettled) return;
           if (job.title) $("progress_title").textContent = job.title;
           if (typeof job.pct === "number") {
             $("progress_pct").textContent = job.pct + "%";
@@ -1202,14 +1223,21 @@
           }
           if (job.subtitle) $("progress_subtitle").textContent = job.subtitle;
           if (job.status === "done") {
+            jobSettled = true;
             es.close();
             state.progressES = null;
             apiJson("/api/session").then(function (sess) {
               $("progress_card").classList.add("hidden");
               $("progress_section").classList.add("hidden");
               S.applySession(sess);
+              requestAnimationFrame(function () {
+                requestAnimationFrame(function () {
+                  scrollToWorkspace("smooth");
+                });
+              });
             });
           } else if (job.status === "error") {
+            jobSettled = true;
             es.close();
             state.progressES = null;
             $("progress_card").classList.add("hidden");
@@ -1250,10 +1278,64 @@
     return document.fullscreenElement || document.webkitFullscreenElement || null;
   }
 
+  var fsExitSettleCleanup = null;
+  var fsExitSettleRaf = null;
+  var fsExitSettleTimer = null;
+
+  function cleanupFsExitScrollSettle() {
+    if (fsExitSettleRaf !== null) {
+      cancelAnimationFrame(fsExitSettleRaf);
+      fsExitSettleRaf = null;
+    }
+    if (fsExitSettleTimer !== null) {
+      clearTimeout(fsExitSettleTimer);
+      fsExitSettleTimer = null;
+    }
+    if (typeof fsExitSettleCleanup === "function") {
+      var fn = fsExitSettleCleanup;
+      fsExitSettleCleanup = null;
+      fn();
+    }
+  }
+
+  function scheduleFsExitScrollSettle() {
+    cleanupFsExitScrollSettle();
+    var onLayoutEvent = function () {
+      if (state.isFS || getFsEl()) return;
+      if (fsExitSettleRaf !== null) cancelAnimationFrame(fsExitSettleRaf);
+      fsExitSettleRaf = requestAnimationFrame(function () {
+        fsExitSettleRaf = null;
+        if (state.isFS || getFsEl()) return;
+        if (views.hypno) views.hypno.resizeAndDraw();
+        if (views.wave) views.wave.resizeAndDraw();
+        scrollToWorkspace("instant");
+      });
+    };
+    var onUserScroll = function () {
+      cleanupFsExitScrollSettle();
+    };
+    window.addEventListener("resize", onLayoutEvent);
+    document.addEventListener("fullscreenchange", onLayoutEvent);
+    document.addEventListener("webkitfullscreenchange", onLayoutEvent);
+    window.addEventListener("wheel", onUserScroll, { passive: true });
+    window.addEventListener("touchstart", onUserScroll, { passive: true });
+    fsExitSettleCleanup = function () {
+      window.removeEventListener("resize", onLayoutEvent);
+      document.removeEventListener("fullscreenchange", onLayoutEvent);
+      document.removeEventListener("webkitfullscreenchange", onLayoutEvent);
+      window.removeEventListener("wheel", onUserScroll);
+      window.removeEventListener("touchstart", onUserScroll);
+    };
+    fsExitSettleTimer = setTimeout(cleanupFsExitScrollSettle, 500);
+  }
+
   /**
    * Sync `html.onera-fs-active`, button/keybar state, summary/sidebar, and canvas sizes.
    */
   function syncFSUI() {
+    var wasFS = document.documentElement.classList.contains("onera-fs-active");
+    var exitingFS = wasFS && !state.isFS;
+    if (state.isFS) cleanupFsExitScrollSettle();
     document.documentElement.classList.toggle("onera-fs-active", state.isFS);
     var fsBtn = $("onera_fs_btn");
     if (fsBtn) {
@@ -1264,10 +1346,15 @@
     if (kBtn) kBtn.classList.toggle("is-active", state.showKeys);
     $("workspace_toolbar").classList.toggle("onera-fs-show-keys", state.showKeys);
     S.updateSummaryAndSidebar();
+    if (exitingFS) {
+      scrollToWorkspace("instant");
+      scheduleFsExitScrollSettle();
+    }
     // Defer resizeAndDraw by one frame so CSS layout reflow for html.onera-fs-active finishes first.
     requestAnimationFrame(function () {
       if (views.hypno) views.hypno.resizeAndDraw();
       if (views.wave) views.wave.resizeAndDraw();
+      if (exitingFS && !state.isFS) scrollToWorkspace("instant");
     });
   }
 
@@ -1342,6 +1429,7 @@
   S.updateConsensusFilesUI = updateConsensusFilesUI;
   S.handleConsensusFileChange = handleConsensusFileChange;
   S.scrollToProgressBar = scrollToProgressBar;
+  S.scrollToWorkspace = scrollToWorkspace;
   S.startScoring = startScoring;
   S.getFsEl = getFsEl;
   S.syncFSUI = syncFSUI;

@@ -1,6 +1,6 @@
 # Onera EEG Analysis Suite
 
-**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and more! (Interactive ERPs coming soon!)
+**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and **non-destructive EEG/PSG marker inspection, batch editing, and format conversion**! (Interactive ERPs coming soon!)
 Built for researchers and students using EEG; it is very interactive and intuitive - fast reliable sleep scoring and complex analysis now accessible to everyone!
 Using validated peer-reviewed state-of-the-art Python libraries like MNE-Python and YASA.
 Runs locally (100% private) on Windows and macOS with a simple launcher. Open-source and completely free to use!
@@ -39,8 +39,13 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
      - Mean topomap of the entire selected window
      - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparison**.
    - **Master Data Export:** Export one single .csv/.xlsx with all relevant data across the entire night and multiple participants.
+### **Onera MarkerEditor** — Non-destructive marker inspection, batch editing, and format conversion
+- **Header-first multi-format scanning:** Fast pure-Python BrainVision `.vhdr`/`.vmrk` scanning and lazy header-only loading across 10 EEG and marker formats (`.vhdr`, `.edf`, `.bdf`, `.fif`/`.fif.gz`, `.set`, `.gdf`, standalone `.vmrk`, `.Markers`, BIDS `*_events.tsv`, and MNE `*_annotations.csv`) with paired `.vmrk` deduplication.
+- **Dual-axis timeline & hypnogram inspection:** Waveform-free marker timeline displaying elapsed recording time and 24-hour wall-clock axes with an overlaid background sleep hypnogram, supporting label-group and single-instance selection.
+- **Scoped batch & single-instance editing:** Deterministic 4-step edit precedence (instance delete, instance rename, bulk label removal, single-pass bulk rename) across a single file, a selected subset, or an entire folder with draft confirmation, dry-run previews, and undo history.
+- **Read-only source protection & cross-format conversion:** Hard-blocks in-place edits of source directories with automatic `onera_exports` redirection, atomic writes (`4 MiB` chunked copy for BrainVision `full_copy`), and conversion across `.vmrk` (`vmrk_only` default), `.Markers`, BIDS `*_events.tsv`, MNE `*_annotations.csv`, BrainVision, EDF/BDF, FIF, and optional EEGLAB `.set`.
 
-For signal-processing definitions, scoring details and other methodological details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
+For full algorithmic, signal-processing, sleep-scoring, and marker-editing technical details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
 ---
 
@@ -56,7 +61,7 @@ For signal-processing definitions, scoring details and other methodological deta
 
 3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for an easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
-> **Demo Recording Included (`sample_data/`):** Onera comes with a synthetic 2-hour (100 Hz) polysomnography recording ([`sample_data/Demo_Sleep_2h.edf`](sample_data/Demo_Sleep_2h.edf)) and matching pre-scored hypnogram/events file ([`sample_data/Demo_Sleep_2h_scored.Markers`](sample_data/Demo_Sleep_2h_scored.Markers)) — ready to load directly into both **Onera SleepScorer** and **Onera Pre-Awakening** for testing.
+> **Demo Recording Included (`sample_data/`):** Onera comes with a synthetic 2-hour (100 Hz) polysomnography recording ([`sample_data/Demo_Sleep_2h.edf`](sample_data/Demo_Sleep_2h.edf)) and matching pre-scored hypnogram/events file ([`sample_data/Demo_Sleep_2h_scored.Markers`](sample_data/Demo_Sleep_2h_scored.Markers)) — ready to load directly into **Onera SleepScorer**, **Onera Pre-Awakening**, and **Onera MarkerEditor** for testing.
 
 ---
 
@@ -79,6 +84,7 @@ If you prefer to run Onera from a Git clone using [`uv`](https://docs.astral.sh/
    uv run python apps/Onera_Hub.py
    uv run python apps/Onera_SleepScorer.py
    uv run python apps/Onera_PreAwakening.py
+   uv run python apps/Onera_MarkerEditor.py
    ```
 4. To update a source checkout or run the built-in updater CLI:
    ```bash
@@ -106,7 +112,7 @@ Onera also builds on **MNE-Python** and **YASA** for EEG reading, spectral estim
 ## Bugs, Feedback & Feature Requests
 
 - **Bug reports & feature requests:** Please open an issue on [GitHub Issues](https://github.com/alexandru-lupu-sci/Onera/issues) (you can choose the **Bug Report** or **Feature Request** template).
-- **Private inquiries:** For matters that cannot be shared publicly — such as sending restricted participant EEG files to help reproduce a bug, or discussing research collaborations — please email [alxdrz@proton.me](mailto:alxdrz@proton.me).
+- **Private inquiries:** For matters that cannot be shared publicly — such as sending restricted participant EEG files to help reproduce a bug, or discussing research collaborations — please email [OneraEEG@proton.me](mailto:OneraEEG@proton.me).
 
 ---
 

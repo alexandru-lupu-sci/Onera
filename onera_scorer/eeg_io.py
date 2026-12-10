@@ -353,6 +353,23 @@ def _parse_csv_scoring(
                 except Exception:
                     parsed_onsets.append(("none", 0.0))
         ts_vals = [v for k, v in parsed_onsets if k == "ts"]
+        ts_has_tz = any(getattr(v, "tzinfo", None) is not None for v in ts_vals)
+        if ts_has_tz:
+            ts_vals = [
+                v.replace(tzinfo=datetime.timezone.utc) if getattr(v, "tzinfo", None) is None else v  # type: ignore[union-attr]
+                for v in ts_vals
+            ]
+            parsed_onsets = [
+                (
+                    okind,
+                    (
+                        oval.replace(tzinfo=datetime.timezone.utc)  # type: ignore[union-attr]
+                        if okind == "ts" and getattr(oval, "tzinfo", None) is None
+                        else oval
+                    ),
+                )
+                for okind, oval in parsed_onsets
+            ]
         min_ts = min(ts_vals) if ts_vals else None  # type: ignore[type-var]
         # MNE writes orig_time=None annotations relative to 1970-01-01 (rolling to Jan 2 overnight);
         # normalize naive vs aware datetimes to UTC to avoid subtraction TypeError.
@@ -362,12 +379,12 @@ def _parse_csv_scoring(
             and min_ts.month == 1  # type: ignore[union-attr]
             and min_ts.day <= 2  # type: ignore[union-attr]
         )
-        has_tz = any(getattr(v, "tzinfo", None) is not None for v in ts_vals) or (
+        has_tz = ts_has_tz or (
             not is_unix_epoch_orig
             and meas_date is not None
             and getattr(meas_date, "tzinfo", None) is not None
         )
-        if has_tz:
+        if has_tz and not ts_has_tz:
             ts_vals = [
                 v.replace(tzinfo=datetime.timezone.utc) if getattr(v, "tzinfo", None) is None else v  # type: ignore[union-attr]
                 for v in ts_vals
@@ -473,10 +490,12 @@ def _parse_markers_scoring(
             pos = float(parts[2])
         except Exception:
             continue
+        st_canon, has_ma = _parse_stage_and_ma(parts[1])
+        if st_canon is None:
+            continue
         n_rows += 1
         # BrainVision sample positions are 1-indexed.
         ep_idx = int(round((pos - 1.0) / (30.0 * markers_fs)))
-        st_canon, has_ma = _parse_stage_and_ma(parts[1])
         n_oob += _assign_parsed_epoch(stages, ma_indices, ep_idx, st_canon, has_ma, n_epochs)
     if n_rows == 0:
         raise ValueError("No 'Sleep Stage' entries found in the uploaded .Markers/.vmrk file.")

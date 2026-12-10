@@ -48,6 +48,15 @@ API_RELEASE_TAG_URL = f"https://api.github.com/repos/{REPO}/releases/tags/{{tag}
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 BRANCH_ZIP_URL = f"https://github.com/{REPO}/archive/refs/heads/{{branch}}.zip"
 TAG_ZIP_URL = f"https://github.com/{REPO}/archive/refs/tags/{{tag}}.zip"
+_ALLOWED_GITHUB_DOWNLOAD_HOSTS = frozenset(
+    {
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
 APP_DIR = Path(__file__).resolve().parent.parent
 
 BACKUP_DIR_NAME = ".onera_backups"
@@ -330,20 +339,52 @@ def select_release_zip_url(release_payload: dict[str, Any]) -> tuple[str, str]:
     ]
     for asset in zip_assets:
         if asset["name"].lower().startswith("onera-"):
-            return asset["browser_download_url"], asset["name"]
+            return (
+                _safe_github_url(asset["browser_download_url"], allow_download_hosts=True, strict=True),
+                asset["name"],
+            )
     if zip_assets:
-        return zip_assets[0]["browser_download_url"], zip_assets[0]["name"]
+        return (
+            _safe_github_url(zip_assets[0]["browser_download_url"], allow_download_hosts=True, strict=True),
+            zip_assets[0]["name"],
+        )
 
     zipball = release_payload.get("zipball_url")
     if isinstance(zipball, str) and zipball:
-        return zipball, "GitHub source archive"
+        return (
+            _safe_github_url(zipball, allow_download_hosts=True, strict=True),
+            "GitHub source archive",
+        )
     raise UpdaterError("The latest GitHub Release does not provide a downloadable ZIP archive.")
 
 
-def _safe_github_url(raw_url: object) -> str:
-    """Return a validated ``https://github.com/`` URL or fall back to ``RELEASES_URL``."""
-    html_url = str(raw_url or "")
-    return html_url if html_url.startswith("https://github.com/") else RELEASES_URL
+def _safe_github_url(
+    raw_url: object,
+    *,
+    allow_download_hosts: bool = False,
+    strict: bool = False,
+) -> str:
+    """Validate an HTTPS GitHub URL (returning ``RELEASES_URL`` or raising ``UpdaterError`` if ``strict``)."""
+    url = str(raw_url or "").strip()
+    allowed_hosts = _ALLOWED_GITHUB_DOWNLOAD_HOSTS if allow_download_hosts else frozenset({"github.com"})
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except Exception:
+        parsed = None
+    host = (parsed.hostname or "").lower() if parsed is not None else ""
+    is_valid = bool(
+        parsed is not None
+        and parsed.scheme == "https"
+        and host in allowed_hosts
+        and not parsed.username
+        and not parsed.password
+        and parsed.path.startswith("/")
+    )
+    if is_valid:
+        return url
+    if strict:
+        raise UpdaterError(f"Refusing to download update from untrusted URL: {url!r}")
+    return RELEASES_URL
 
 
 def _fetch_github_json(
@@ -563,9 +604,10 @@ def _download_tag_source_archive(
 def download_archive(url: str, dest_path: Path, local_version: str, timeout: float = 60.0) -> None:
     """Stream a ZIP archive from ``url`` into ``dest_path`` (overwriting if present; ``timeout`` in s).
 
-    Raises ``UpdaterError`` on HTTP, network, or filesystem errors.
+    Raises ``UpdaterError`` on untrusted URLs, HTTP, network, or filesystem errors.
     """
-    req = urllib.request.Request(url, headers={"User-Agent": f"Onera-Updater/{local_version}"})
+    safe_url = _safe_github_url(url, allow_download_hosts=True, strict=True)
+    req = urllib.request.Request(safe_url, headers={"User-Agent": f"Onera-Updater/{local_version}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp, dest_path.open("wb") as out:
             shutil.copyfileobj(resp, out)
