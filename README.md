@@ -23,6 +23,9 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
 - **Many supported input and output File Formats:**
   - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
   - **Output:** `.Markers`, `.vmrk`, `.txt` (2-column), `*_events.tsv` (BIDS), `*_annotations.csv` (MNE), `*_hypnogram.csv` (Rich table), `.onera.json` (session sidecar).
+
+
+
 ### **Onera Pre-Awakening** — Analysis of pre-awakening states
 - **Import data:** EEG, markers files and sleep stages files across multiple formats.
 - **Pre-processing & Artifacts:** Set your own filters for the pre-processing (low/high pass, notch, references) and your own rejection criteria for *max EMG amplitude*, *max voltage step*, *max EEG amplitude* and *minimum EEG flatline*. Artifact rejection is automatic, shows before/after PSD and stats for the rejection.
@@ -39,11 +42,13 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
      - Mean topomap of the entire selected window
      - **Time-resolved topography** of selected window size with **pre vs post-stimulus topomap comparison**.
    - **Master Data Export:** Export one single .csv/.xlsx with all relevant data across the entire night and multiple participants.
+
+
+
 ### **Onera MarkerEditor** — Non-destructive marker inspection, batch editing, and format conversion
-- **Header-first multi-format scanning:** Fast pure-Python BrainVision `.vhdr`/`.vmrk` scanning and lazy header-only loading across 10 EEG and marker formats (`.vhdr`, `.edf`, `.bdf`, `.fif`/`.fif.gz`, `.set`, `.gdf`, standalone `.vmrk`, `.Markers`, BIDS `*_events.tsv`, and MNE `*_annotations.csv`) with paired `.vmrk` deduplication.
-- **Dual-axis timeline & hypnogram inspection:** Waveform-free marker timeline displaying elapsed recording time and 24-hour wall-clock axes with an overlaid background sleep hypnogram, supporting label-group and single-instance selection.
-- **Scoped batch & single-instance editing:** Deterministic 4-step edit precedence (instance delete, instance rename, bulk label removal, single-pass bulk rename) across a single file, a selected subset, or an entire folder with draft confirmation, dry-run previews, and undo history.
-- **Read-only source protection & cross-format conversion:** Hard-blocks in-place edits of source directories with automatic `onera_exports` redirection, atomic writes (`4 MiB` chunked copy for BrainVision `full_copy`), and conversion across `.vmrk` (`vmrk_only` default), `.Markers`, BIDS `*_events.tsv`, MNE `*_annotations.csv`, BrainVision, EDF/BDF, FIF, and optional EEGLAB `.set`.
+- **Edit / Remove Markers:** Load one or multiple files and rename the markers (e.g. if mislabeled, or want to convert S1 to N1).
+- **Non-destructive:** The input fulter remains untouched - read-only.
+- **Export / Convert:** Easily apply your edits across multiple files at once and export to the folder of your choice. You can also export to a different format (conversion).
 
 For full algorithmic, signal-processing, sleep-scoring, and marker-editing technical details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
