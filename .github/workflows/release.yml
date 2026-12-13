@@ -97,6 +97,7 @@ jobs:
             onera_prefs.py \
             Windows/Onera.bat \
             macOS/Onera.command \
+            macOS/FIRST_LAUNCH_MACOS.txt \
             assets/onera_icon.ico \
             scripts/update_onera.py \
             pyproject.toml \
@@ -121,6 +122,28 @@ jobs:
           unzip -Z1 "${ZIP_NAME}"
           echo "--- Launcher permissions in ZIP ---"
           unzip -Z "${ZIP_NAME}" 'macOS/*.command' 'Windows/*.bat'
+          python3 - "${ZIP_NAME}" <<'PY'
+          import stat
+          import sys
+          import zipfile
+
+          zip_path = sys.argv[1]
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              names = set(zf.namelist())
+              for req in ("macOS/Onera.command", "macOS/FIRST_LAUNCH_MACOS.txt"):
+                  if req not in names:
+                      raise SystemExit(f"Missing expected file in ZIP: {req}")
+              for info in zf.infolist():
+                  if info.filename.endswith((".command", ".sh")):
+                      mode = stat.S_IMODE(info.external_attr >> 16)
+                      if info.create_system != 3 or (mode & 0o111) != 0o111:
+                          raise SystemExit(
+                              f"ZIP entry {info.filename} lacks Unix executable bits "
+                              f"(create_system={info.create_system}, mode={oct(mode)})"
+                          )
+                      if b"\r" in zf.read(info):
+                          raise SystemExit(f"ZIP entry {info.filename} contains CR/CRLF line endings")
+          PY
 
       - name: Upload release ZIP to GitHub Release
         env:

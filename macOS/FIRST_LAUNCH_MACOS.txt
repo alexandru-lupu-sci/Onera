@@ -1,0 +1,54 @@
+Onera on macOS — First-Launch Guide
+==================================
+
+Why macOS shows a warning on Onera.command
+------------------------------------------
+When you download a ZIP file in a web browser, macOS attaches a "quarantine"
+flag to the extracted files. Because Onera is free, open-source academic
+software without a paid Apple Developer signature, macOS (Sequoia 15 and
+newer) displays:
+
+  "Apple could not verify 'Onera.command' is free of malware..."
+
+with only two buttons: "Move to Trash" and "Done". (On macOS 15+, the older
+Right-click -> Open shortcut no longer bypasses this dialog.)
+
+Click "Done" — NOT "Move to Trash". This check happens only once: as soon as
+Onera.command runs the first time, it clears the quarantine flag from the
+Onera folder so every future double-click opens cleanly.
+
+
+Option 1 — System Settings (easiest on personal Macs)
+-----------------------------------------------------
+1. Double-click Onera.command, then click Done when the warning appears.
+2. Open System Settings (Apple menu -> System Settings) -> Privacy & Security.
+3. Scroll down to the Security section and click Open Anyway, then confirm
+   Open Anyway (using Touch ID or your Mac password).
+
+(On macOS 14 Sonoma and earlier, Right-click Onera.command -> Open -> Open
+still works directly.)
+
+
+Option 2 — Run once via Terminal (fast, and best on university/managed Macs)
+----------------------------------------------------------------------------
+If System Settings is locked or Open Anyway is unavailable, open Terminal
+(press Command + Space, type Terminal, press Return) and use either method:
+
+- Launch once with bash:
+  Type "bash " (including the trailing space), drag Onera.command from Finder
+  into the Terminal window, and press Return. Onera.command will strip the
+  quarantine flag automatically, finish setup, and launch Onera Hub. After
+  that, double-clicking Onera.command in Finder works normally.
+
+- Or clear quarantine on the folder with xattr:
+  Type "xattr -cr " (including the trailing space), drag the whole Onera
+  folder into the Terminal window, and press Return. Then double-click
+  Onera.command normally.
+
+
+Tip for future installs (zero Gatekeeper popup)
+-----------------------------------------------
+Cloning Onera in Terminal avoids browser quarantine altogether, so
+Onera.command opens on the very first double-click:
+
+  git clone https://github.com/alexandru-lupu-sci/Onera.git
