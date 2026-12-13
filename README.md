@@ -56,13 +56,23 @@ For full algorithmic, signal-processing, sleep-scoring, and marker-editing techn
 
 ## Quick Start
 
-1. **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). Before extracting the .zip, if on Windows, make sure to right click on the .zip, go to `Properties` and check the `Unblock` box (because Windows automatically gives a warning when you download a .zip from internet, this will turn off the warning). You can now extract the .zip.
+1. **Get Onera:**
+   - **Download the release archive:** Download the latest `Onera-vx.x.x.zip` from the [GitHub Releases page](https://github.com/alexandru-lupu-sci/Onera/releases) and extract it to a folder of your choice (for example `Documents\Onera`). On **Windows**, right-click the `.zip` -> **Properties** -> check **Unblock** -> **OK** before extracting to avoid SmartScreen warnings.
+   - **Zero-popup alternative on macOS (`git clone`):** Instead of downloading a `.zip` through a browser, you can clone the repository in Terminal:
+     ```bash
+     git clone https://github.com/alexandru-lupu-sci/Onera.git
+     ```
+     Files cloned with `git` do not receive the macOS browser quarantine flag, so `macOS/Onera.command` opens on the first double-click with no Gatekeeper popup.
 
-2. **Installation according to your computer's OS:**
-   - **Windows:** Open the `Windows` folder and double click `Onera.bat`. Wait for the environment to install. (This step can also be used to launch the app once it has been installed).
-   - **macOS:** Open the `macOS` folder, **Right-click** `Onera.command` -> **Open** (first launch only, to clear macOS Gatekeeper), then confirm **Open**.
- 
-    On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local folder inside `Onera`. The process might take some time, please don't close anything - **Onera Hub** - the launcher - will automatically open.
+2. **Launch according to your computer's OS:**
+   - **Windows:** Open the `Windows` folder and double-click `Onera.bat`. *(If you skipped unblocking the `.zip` and see "Windows protected your PC", click **More info** -> **Run anyway** — first launch only; `Onera.bat` unblocks the folder automatically.)*
+   - **macOS:** Open the `macOS` folder and double-click `Onera.command`. If you downloaded the `.zip` in a browser and Gatekeeper blocks the first launch (see [`macOS/FIRST_LAUNCH_MACOS.txt`](macOS/FIRST_LAUNCH_MACOS.txt)):
+     1. Click **Done** *(not Move to Trash)* -> **System Settings -> Privacy & Security** -> **Open Anyway** *(on macOS 14 and earlier, Right-click -> **Open** works directly)*; **or**
+     2. Run once via **Terminal** (`bash <drag Onera.command>` or `xattr -cr <drag Onera folder>`) — especially helpful on university/managed Macs.
+     
+     On its first run, `Onera.command` automatically removes `com.apple.quarantine` from the Onera folder so future double-clicks open cleanly.
+
+   On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local `.venv` folder inside `Onera`. The process might take 1-2 minutes, please don't close anything — **Onera Hub** (the launcher) will automatically open.
 
 3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for an easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
