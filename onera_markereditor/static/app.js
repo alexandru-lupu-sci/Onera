@@ -61,9 +61,8 @@
   var lastCheckboxShiftKey = false;
 
   /* ── Theme & Header ── */
-  function applyTheme(theme, persist, fromHub, animate) {
+  function applyTheme(theme, persist, fromHub) {
     state.theme = C.applyThemeDom(theme, persist, fromHub, {
-      animate: Boolean(animate),
       onThemeApplied: function (applied) {
         state.theme = applied;
         var btn = $("theme_toggle_btn");
@@ -79,6 +78,8 @@
             btn.title = "Theme: Dark (OLED) · Click for Light";
           }
         }
+      },
+      onCanvasThemeChange: function (applied) {
         if (timeline) timeline.setTheme(applied);
         refreshInventoryVisuals();
         refreshInstanceBarVisuals();
@@ -87,7 +88,7 @@
   }
 
   global.__oneraApplyTheme = function (theme) {
-    applyTheme(theme, true, true, true);
+    applyTheme(theme, true, true);
   };
 
   function checkUpdates() {
@@ -2031,7 +2032,7 @@
   /* ── Initialization & Event Binding ── */
   function bindEvents() {
     $("theme_toggle_btn").addEventListener("click", function () {
-      applyTheme(C.nextTheme(state.theme), true, false, true);
+      applyTheme(C.nextTheme(state.theme), true, false);
     });
 
     $("toggle_about_btn").addEventListener("click", function () {
@@ -2388,7 +2389,7 @@
       onEmptyClick: clearTimelineAndInventorySelection
     });
 
-    applyTheme(state.theme, false, true, false);
+    applyTheme(state.theme, false, true);
     bindEvents();
     checkUpdates();
 

@@ -276,6 +276,13 @@
   gap: 12px;
 }
 
+#paths_section,
+#config_section,
+#export_section {
+  border-radius: 10px;
+  border-left: 3.5px solid var(--onera-sky-solid);
+}
+
 .section-header {
   display: flex;
   align-items: center;
@@ -655,6 +662,9 @@
 }
 
 .group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--onera-font-heading);
   font-size: 14px;
   font-weight: 600;
@@ -664,6 +674,16 @@
   border-bottom: 1.5px solid var(--onera-divider);
   padding-bottom: 4px;
   margin-top: 2px;
+}
+
+.group-title::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--onera-sky-solid);
+  flex-shrink: 0;
 }
 
 .section-sub {
@@ -832,6 +852,17 @@
   border: 1px solid var(--onera-border);
   border-radius: 9px;
   overflow: hidden;
+  transition: border-color 180ms ease;
+}
+
+.consensus-mode-card:not(.is-collapsed) {
+  border-left: 2.5px solid var(--onera-sky-border);
+  border-left-color: color-mix(in srgb, var(--onera-sky-solid) 62%, transparent);
+}
+
+.consensus-mode-card:not(.is-collapsed) .consensus-toggle-row,
+.consensus-mode-card:not(.is-collapsed) .consensus-mode-grid {
+  padding-left: 12.5px;
 }
 
 .consensus-toggle-row {

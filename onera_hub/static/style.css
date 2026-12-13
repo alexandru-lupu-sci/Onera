@@ -158,7 +158,8 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.brand-moon-btn.is-moon-lit {
+.brand-moon-btn.is-moon-lit,
+html[data-moon-lit="1"] .brand-moon-btn {
   cursor: pointer;
 }
 
@@ -201,13 +202,15 @@ body {
   fill-opacity: 0.34;
 }
 
-.brand-moon-btn.is-moon-lit .brand-moon-crescent {
+.brand-moon-btn.is-moon-lit .brand-moon-crescent,
+html[data-moon-lit="1"] .brand-moon-btn .brand-moon-crescent {
   transform: rotate(-11deg) scale(1.05);
   filter: drop-shadow(0 0 5px var(--onera-brand-moon-glow));
   transition: transform 460ms cubic-bezier(0.34, 1.56, 0.64, 1), filter 380ms ease;
 }
 
-.brand-moon-btn.is-moon-lit .brand-moon-path {
+.brand-moon-btn.is-moon-lit .brand-moon-path,
+html[data-moon-lit="1"] .brand-moon-btn .brand-moon-path {
   fill: var(--onera-brand-moon-lit-fill);
   stroke: var(--onera-brand-moon-lit);
   fill-opacity: var(--onera-brand-moon-lit-fill-opacity);
@@ -228,19 +231,27 @@ body {
   transform-origin: 0 0;
 }
 
-.brand-moon-btn.is-moon-lit .moon-star {
+.brand-moon-btn.is-moon-lit .moon-star,
+html[data-moon-lit="1"] .brand-moon-btn .moon-star {
   opacity: 1;
   transform: translate(var(--sx), var(--sy)) scale(1) rotate(0deg);
   transition: transform 440ms cubic-bezier(0.22, 1.28, 0.36, 1) var(--in-delay, 0ms), opacity 260ms ease var(--in-delay, 0ms);
 }
 
 .brand-moon-btn.is-moon-lit .moon-star-shape,
+html[data-moon-lit="1"] .brand-moon-btn .moon-star-shape,
 .brand-moon-btn.is-moon-resetting .moon-star-shape {
   animation: onera-moon-twinkle var(--twinkle-dur, 2.5s) ease-in-out var(--twinkle-delay, 0.45s) infinite;
 }
 
 .brand-moon-btn.is-moon-resetting .moon-star-shape {
   animation-play-state: paused;
+}
+
+.brand-moon-btn.is-moon-instant .brand-moon-crescent,
+.brand-moon-btn.is-moon-instant .brand-moon-path,
+.brand-moon-btn.is-moon-instant .moon-star {
+  transition: none !important;
 }
 
 .moon-star-1 { --sx: 19px; --sy: 4.6px; --in-delay: 40ms; --out-delay: 30ms; --twinkle-dur: 2.6s; --twinkle-delay: 0.45s; }
@@ -262,10 +273,12 @@ body {
     transition-duration: 150ms;
     transition-delay: 0ms;
   }
-  .brand-moon-btn.is-moon-lit .brand-moon-crescent {
+  .brand-moon-btn.is-moon-lit .brand-moon-crescent,
+  html[data-moon-lit="1"] .brand-moon-btn .brand-moon-crescent {
     transform: none;
   }
   .brand-moon-btn.is-moon-lit .moon-star-shape,
+  html[data-moon-lit="1"] .brand-moon-btn .moon-star-shape,
   .brand-moon-btn.is-moon-resetting .moon-star-shape {
     animation: none;
   }

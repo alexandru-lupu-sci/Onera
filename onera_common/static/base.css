@@ -17,30 +17,6 @@
   font-display: swap;
 }
 
-@property --onera-slider-fill {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #6d8fb0;
-}
-
-@property --onera-slider-track {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #e1e5ec;
-}
-
-@property --onera-prog-fill-start {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #9cb8d4;
-}
-
-@property --onera-prog-fill-end {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #9cc3ad;
-}
-
 /* Light Theme (Default) */
 :root {
   --onera-font-heading: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -706,50 +682,13 @@ body {
   background: #0b0c0f;
 }
 
-/* Scoped ~480ms theme-switch animation (active only while html.onera-theme-transition is applied). */
-html.onera-theme-transition {
-  transition:
-    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    --onera-slider-fill 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    --onera-slider-track 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    --onera-prog-fill-start 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    --onera-prog-fill-end 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
-}
-
-html.onera-theme-transition :not(.onera-theme-canvas-ghost),
-html.onera-theme-transition :not(.onera-theme-canvas-ghost)::before,
-html.onera-theme-transition :not(.onera-theme-canvas-ghost)::after {
-  transition:
-    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    fill 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    stroke 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    outline-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
-}
-
-html.onera-theme-transition .hub-header::before,
-html.onera-theme-transition .app-header::before {
-  transition: opacity 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
-}
-
-html.onera-theme-transition input[type="range"]::-webkit-slider-thumb {
-  transition:
-    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    border-color 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-    box-shadow 480ms cubic-bezier(0.22, 1, 0.36, 1) 0ms !important;
-}
-
-.onera-theme-canvas-ghost {
-  position: absolute;
-  pointer-events: none;
-  z-index: 5;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  display: block;
+/* Suppress CSS transitions during instant theme swaps so 100+ button/control views repaint in a single frame. */
+html.onera-theme-switching,
+html.onera-theme-switching *,
+html.onera-theme-switching *::before,
+html.onera-theme-switching *::after {
+  transition: none !important;
+  animation-duration: 0s !important;
 }
 
 /* Suppress WebView2's automatic initial focus outline until the user navigates with keyboard Tab. */

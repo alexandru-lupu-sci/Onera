@@ -1,13 +1,15 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-moon-lit="0">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <script>
     (function () {
       var t = "light";
+      var m = false;
       try {
-        var q = new URLSearchParams(window.location.search || "").get("theme");
+        var p = new URLSearchParams(window.location.search || "");
+        var q = p.get("theme");
         if (q === "light" || q === "night" || q === "dark") {
           t = q;
           try { localStorage.setItem("onera-theme-v2", q); } catch (e) {}
@@ -15,9 +17,21 @@
           var s = localStorage.getItem("onera-theme-v2");
           if (s === "light" || s === "night" || s === "dark") t = s;
         }
+        var qm = p.get("moon");
+        if (qm === "1" || qm === "true") {
+          m = true;
+          try { localStorage.setItem("onera-hub-moon-v1", "1"); } catch (e) {}
+        } else if (qm === "0" || qm === "false") {
+          m = false;
+          try { localStorage.setItem("onera-hub-moon-v1", "0"); } catch (e) {}
+        } else {
+          var sm = localStorage.getItem("onera-hub-moon-v1");
+          if (sm === "1" || sm === "true") m = true;
+        }
       } catch (e) {}
       var r = document.documentElement;
       r.dataset.theme = t;
+      r.dataset.moonLit = m ? "1" : "0";
       r.classList.toggle("dark", t === "dark");
       r.classList.toggle("night", t === "night");
     })();
@@ -99,12 +113,12 @@
           </div>
         </div>
         <div class="app-card-body">
-          <p class="app-card-lead">Score whole-night sleep EEG/PSG recordings.</p>
+          <p class="app-card-lead">Score whole-night sleep EEG/PSG recordings</p>
           <ul class="app-card-bullets">
-            <li>Automated YASA scoring with confidence-based review</li>
+            <li>Automated YASA scoring (single or multi-electrode) with confidence-flagged human review</li>
             <li>Interactive manual scoring &amp; resumable sessions</li>
             <li>Two-scorer consensus (Cohen's κ &amp; YASA tie-breaker)</li>
-            <li>Formats: <code>.vhdr</code> <code>.edf</code> <code>.bdf</code> <code>.fif</code> <code>.set</code> <code>.gdf</code></li>
+            <li>Formats: <code>.vhdr</code> <code>BrainVision (.vhdr + .eeg)</code> <code>.edf</code> <code>.bdf</code> <code>.fif</code> <code>.set</code> <code>.gdf</code></li>
           </ul>
         </div>
         <div class="app-card-error hidden" data-error-box="scorer"></div>
@@ -136,11 +150,11 @@
           </div>
         </div>
         <div class="app-card-body">
-          <p class="app-card-lead">Analyze whole-night sleep and EEG activity before awakenings.</p>
+          <p class="app-card-lead">Analyze whole-night sleep and EEG activity before awakenings</p>
           <ul class="app-card-bullets">
             <li>Whole-night sleep statistics &amp; pre-awakening stage breakdowns</li>
-            <li>Filtering, interactive artifact rejection &amp; PSD bandpower</li>
-            <li>1/f aperiodic, spindles/SO, REM density, complexity, dwPLI² &amp; HRV/EMG/Resp</li>
+            <li>Pre-processing &amp; interactive artifact rejection</li>
+            <li>PSD bandpower, spectrograms, hypnograms, topomaps, 1/f aperiodic, spindles/SO, REM density, complexity, dwPLI² &amp; HRV/EMG/Resp — On the selected pre-awakening periods</li>
             <li>Single-recording &amp; multi-participant Batch QC with APA 7th group figures</li>
             <li>Master <code>.xlsx</code>, Wide <code>.xlsx</code> &amp; individual <code>.csv</code> export</li>
           </ul>
@@ -171,12 +185,11 @@
           </div>
         </div>
         <div class="app-card-body">
-          <p class="app-card-lead">Inspect, batch-edit, and convert EEG &amp; marker files safely.</p>
+          <p class="app-card-lead">Inspect and batch-edit markers &amp; sleep stages safely</p>
           <ul class="app-card-bullets">
             <li>Batch-rename or remove event and sleep-stage labels (e.g., S1 → N1)</li>
-            <li>Edit single pins on an interactive 24h clock &amp; hypnogram timeline</li>
             <li>Convert formats: <code>.vmrk</code> <code>.Markers</code> <code>_events.tsv</code> <code>_annotations.csv</code></li>
-            <li>Read-only input folder — originals stay intact; exports write to separate copies</li>
+            <li>Read-only input folder — original data stays intact; exports separate copies</li>
           </ul>
         </div>
         <div class="app-card-error hidden" data-error-box="markereditor"></div>
@@ -248,21 +261,21 @@
       <div class="onera-modal-body">
         <div class="how-item">
           <div class="how-item-title">Overview</div>
-          <p>Onera Hub launches each Onera desktop application, synchronizes light/night/dark themes across windows, and manages local suite updates.</p>
+          <p>Onera Hub is the launcher for the Onera desktop apps and manages updates and versions.</p>
         </div>
         <div class="how-item">
           <div class="how-item-title">Key actions</div>
           <ol class="how-modes-list">
-            <li>Click <strong>Open in App</strong> to run a tool in a standalone window, or <strong>Open in Browser</strong> to open it as a local browser tab.</li>
-            <li>Use <strong>Update Now</strong> when a newer release is available, or open <strong>Switch Version</strong> to install another release or revert offline. Updates preserve your recordings, sessions, and <code>.venv</code>.</li>
+            <li>Click <strong>Open in App</strong> to run a tool in a standalone window, or <strong>Open in Browser</strong> to open it as a local browser tab, depending on your preference.</li>
+            <li>Use <strong>Update Now</strong> when a newer release is available, or open <strong>Switch Version</strong> to switch to a different version or reinstall the current version in case of issues. Updates preserve your recordings.</li>
           </ol>
         </div>
         <div class="how-tip">
-          <strong>Tip:</strong> Click <strong>Create Desktop Shortcut</strong> in the footer to place an <em>Onera</em> launcher icon on your Desktop.
+          <strong>Tip:</strong> Click <strong>Create Desktop Shortcut</strong> to place an <em>Onera</em> shortcut on your Desktop.
         </div>
       </div>
       <div class="how-support-footer">
-        Onera is free, open-source (BSD-3-Clause), and 100% local &amp; private.<br />
+        Onera is free, open-source (GPLv3), and 100% local &amp; private.<br />
         Found a bug or have a suggestion? Use <a href="https://github.com/alexandru-lupu-sci/Onera/issues" data-external="1" target="_blank" rel="noopener">Report Issue ↗</a>.
       </div>
     </div>

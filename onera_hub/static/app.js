@@ -11,10 +11,17 @@
   var eventSource = null;
   var reconnectTimer = null;
   var latestState = null;
-  var hasHydratedState = false;
   var themeSyncInFlight = false;
   var themeSyncSent = null;
   var themeSyncQueued = null;
+  var MOON_STORAGE_KEY = "onera-hub-moon-v1";
+  var currentMoonLit = false;
+  var moonResetTimer = null;
+  var moonInstantRaf1 = 0;
+  var moonInstantRaf2 = 0;
+  var moonSyncInFlight = false;
+  var moonSyncSent = null;
+  var moonSyncQueued = null;
 
   var THEME_ICONS = {
     light: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>',
@@ -26,12 +33,10 @@
    * Apply the active theme and update `#theme_toggle_btn` to display the next theme option.
    * @param {"light"|"night"|"dark"} theme Target theme identifier.
    * @param {boolean} persist Whether to persist the selection to localStorage.
-   * @param {boolean} [animate] Whether to run the ~480ms theme transition.
    */
-  function applyTheme(theme, persist, animate) {
+  function applyTheme(theme, persist) {
     // Pass fromHub=true so Hub does not echo its own theme change back through pywebview.
     currentTheme = C.applyThemeDom(theme, persist, true, {
-      animate: Boolean(animate),
       onThemeApplied: function (applied) {
         currentTheme = applied;
         var btn = $("theme_toggle_btn");
@@ -471,11 +476,13 @@
   function renderState(state) {
     if (!state) return;
     latestState = state;
-    var isInitialHydration = !hasHydratedState;
-    hasHydratedState = true;
     // Adopt theme changes initiated inside open child app windows (skip stale echoes while Hub sync is in flight).
     if (!themeSyncInFlight && !themeSyncQueued && state.theme && state.theme !== currentTheme) {
-      applyTheme(state.theme, true, !isInitialHydration);
+      applyTheme(state.theme, true);
+    }
+    if (!moonSyncInFlight && moonSyncQueued === null && typeof state.moon_lit === "boolean" && state.moon_lit !== currentMoonLit) {
+      moonSyncSent = state.moon_lit;
+      applyMoonLit(state.moon_lit, { persistLocal: true, animate: false });
     }
     renderApps(state);
     renderUpdatePanel(state);
@@ -633,35 +640,174 @@
   }
 
   /**
+   * Resolve initial moon lit state from `?moon=` URL param, `localStorage`, or `<html data-moon-lit>`.
+   * @returns {boolean}
+   */
+  function detectInitialMoonLit() {
+    try {
+      var qm = new URLSearchParams(window.location.search || "").get("moon");
+      if (qm === "1" || qm === "true") {
+        try { localStorage.setItem(MOON_STORAGE_KEY, "1"); } catch (e) {}
+        return true;
+      }
+      if (qm === "0" || qm === "false") {
+        try { localStorage.setItem(MOON_STORAGE_KEY, "0"); } catch (e) {}
+        return false;
+      }
+      var saved = localStorage.getItem(MOON_STORAGE_KEY);
+      if (saved === "1" || saved === "true") return true;
+      if (saved === "0" || saved === "false") return false;
+    } catch (e) {}
+    return document.documentElement.dataset.moonLit === "1";
+  }
+
+  /**
+   * Cancel any pending double-rAF cleanup for `.is-moon-instant` and remove it from `moonBtn`.
+   * @param {HTMLElement} moonBtn Crescent moon button element.
+   */
+  function cancelMoonInstantCleanup(moonBtn) {
+    if (moonInstantRaf1 && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(moonInstantRaf1);
+    }
+    moonInstantRaf1 = 0;
+    if (moonInstantRaf2 && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(moonInstantRaf2);
+    }
+    moonInstantRaf2 = 0;
+    if (moonBtn) moonBtn.classList.remove("is-moon-instant");
+  }
+
+  /**
+   * Apply the crescent-moon lit state to `<html data-moon-lit>` and `#brand_moon_btn`.
+   * @param {boolean} lit Target lit state.
+   * @param {{persistLocal?: boolean, animate?: boolean}} [opts] Options.
+   */
+  function applyMoonLit(lit, opts) {
+    var cfg = opts || {};
+    var next = Boolean(lit);
+    var animate = cfg.animate !== false;
+    var persistLocal = Boolean(cfg.persistLocal);
+
+    if (moonResetTimer) {
+      clearTimeout(moonResetTimer);
+      moonResetTimer = null;
+    }
+
+    currentMoonLit = next;
+    document.documentElement.dataset.moonLit = next ? "1" : "0";
+
+    var moonBtn = $("brand_moon_btn");
+    if (moonBtn) {
+      var wasInstant = moonBtn.classList.contains("is-moon-instant");
+      cancelMoonInstantCleanup(moonBtn);
+      if (!animate) {
+        moonBtn.classList.add("is-moon-instant");
+      } else if (wasInstant) {
+        // Flush styles before re-enabling transitions so user clicks animate smoothly.
+        void moonBtn.getBoundingClientRect();
+      }
+
+      moonBtn.setAttribute("aria-pressed", next ? "true" : "false");
+
+      if (next) {
+        moonBtn.classList.remove("is-moon-resetting");
+        moonBtn.classList.add("is-moon-lit");
+      } else {
+        moonBtn.classList.remove("is-moon-lit");
+        if (animate) {
+          moonBtn.classList.add("is-moon-resetting");
+          moonResetTimer = setTimeout(function () {
+            moonResetTimer = null;
+            moonBtn.classList.remove("is-moon-resetting");
+          }, 400);
+        } else {
+          moonBtn.classList.remove("is-moon-resetting");
+        }
+      }
+
+      if (!animate) {
+        if (typeof window.requestAnimationFrame === "function") {
+          moonInstantRaf1 = window.requestAnimationFrame(function () {
+            moonInstantRaf1 = 0;
+            moonInstantRaf2 = window.requestAnimationFrame(function () {
+              moonInstantRaf2 = 0;
+              moonBtn.classList.remove("is-moon-instant");
+            });
+          });
+        } else {
+          moonBtn.classList.remove("is-moon-instant");
+        }
+      }
+    }
+
+    if (persistLocal) {
+      try { localStorage.setItem(MOON_STORAGE_KEY, next ? "1" : "0"); } catch (e) {}
+      try {
+        if (window.history && typeof window.history.replaceState === "function") {
+          var url = new URL(window.location.href);
+          if (url.searchParams.has("moon")) {
+            url.searchParams.set("moon", next ? "1" : "0");
+            window.history.replaceState(null, "", url.toString());
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  /**
+   * Flush a serialized `POST /api/hub/moon` update, coalescing rapid intermediate clicks.
+   * @param {boolean} target Target moon lit state.
+   */
+  function flushHubMoon(target) {
+    if (target === moonSyncSent) {
+      moonSyncInFlight = false;
+      return;
+    }
+    moonSyncInFlight = true;
+    moonSyncSent = target;
+    apiJson("/api/hub/moon", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ moon_lit: Boolean(target) })
+    }).catch(function () {
+      moonSyncSent = null;
+    }).finally(function () {
+      moonSyncInFlight = false;
+      if (moonSyncQueued !== null) {
+        var next = moonSyncQueued;
+        moonSyncQueued = null;
+        if (next !== moonSyncSent) {
+          flushHubMoon(next);
+        }
+      }
+    });
+  }
+
+  /**
+   * Queue a moon state update for `POST /api/hub/moon` without racing on rapid clicks.
+   * @param {boolean} target Target moon lit state.
+   */
+  function syncHubMoon(target) {
+    if (moonSyncInFlight) {
+      moonSyncQueued = Boolean(target);
+      return;
+    }
+    flushHubMoon(Boolean(target));
+  }
+
+  /**
    * Bind the minimalist moon easter egg toggle on `#brand_moon_btn`.
    */
   function bindBrandMoonEasterEgg() {
     var moonBtn = $("brand_moon_btn");
     if (!moonBtn) return;
 
-    var isLit = false;
-    var resetTimer = null;
+    applyMoonLit(detectInitialMoonLit(), { persistLocal: false, animate: false });
 
     moonBtn.addEventListener("click", function () {
-      if (resetTimer) {
-        clearTimeout(resetTimer);
-        resetTimer = null;
-      }
-
-      isLit = !isLit;
-      moonBtn.setAttribute("aria-pressed", isLit ? "true" : "false");
-
-      if (isLit) {
-        moonBtn.classList.remove("is-moon-resetting");
-        moonBtn.classList.add("is-moon-lit");
-      } else {
-        moonBtn.classList.remove("is-moon-lit");
-        moonBtn.classList.add("is-moon-resetting");
-        resetTimer = setTimeout(function () {
-          resetTimer = null;
-          moonBtn.classList.remove("is-moon-resetting");
-        }, 400);
-      }
+      var next = !currentMoonLit;
+      applyMoonLit(next, { persistLocal: true, animate: true });
+      syncHubMoon(next);
     });
   }
 
@@ -669,11 +815,11 @@
    * Initialize theme, bind all DOM/keyboard/external-link listeners, hydrate state, and start SSE.
    */
   function init() {
-    applyTheme(C.detectInitialTheme(), false, false);
+    applyTheme(C.detectInitialTheme(), false);
 
     $("theme_toggle_btn").addEventListener("click", function () {
       var next = C.nextTheme(currentTheme);
-      applyTheme(next, true, true);
+      applyTheme(next, true);
       syncHubTheme(next);
     });
 

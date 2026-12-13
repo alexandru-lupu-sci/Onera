@@ -139,7 +139,7 @@ def _run_browser_fallback(
     if callable(publish_fn):
         publish_fn()
     if open_browser:
-        browser_url = url if "?" in url else f"{url}?theme={hub_manager.theme}"
+        browser_url = hub_manager.build_hub_url(url)
         webbrowser.open(browser_url)
         print(f"Onera Hub opened in browser at {url}", flush=True)
     else:
@@ -205,7 +205,7 @@ def _resolve_hub_window_geometry(
     work_area: tuple[int, int] | None,
     *,
     default_width: int = 1100,
-    default_height: int = 660,
+    default_height: int = 700,
     min_width: int = 680,
     min_height: int = 560,
     margin: int = 24,
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
 
     initial_theme = hub_manager.theme
     bg_color = theme_background_color(initial_theme)
-    hub_window_url = f"{url}?theme={initial_theme}"
+    hub_window_url = hub_manager.build_hub_url(url)
     reveal_cancel: Callable[[], None] | None = None
 
     try:

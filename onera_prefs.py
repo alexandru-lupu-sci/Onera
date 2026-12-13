@@ -60,6 +60,40 @@ def get_pref(
     return default
 
 
+def get_bool_pref(
+    section: str,
+    key: str,
+    default: bool = False,
+    *,
+    prefs_path: Path = PREFS_FILE,
+) -> bool:
+    """Return a boolean preference value safely.
+
+    Args:
+        section: Top-level section name (e.g., ``"hub"``).
+        key: Preference key within ``section``.
+        default: Fallback value returned when missing or unparseable.
+        prefs_path: Path to the JSON preferences file.
+
+    Returns:
+        Parsed boolean preference value, or ``default``.
+    """
+    data = load_prefs(prefs_path)
+    sec = data.get(section)
+    if not isinstance(sec, dict):
+        return default
+    val = sec.get(key)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        cleaned = val.strip().lower()
+        if cleaned in ("1", "true", "yes", "on"):
+            return True
+        if cleaned in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
 def set_prefs(
     section: str,
     updates: dict[str, Any],

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
-from onera_prefs import get_pref, set_prefs
+from onera_prefs import get_bool_pref, get_pref, set_prefs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ICON_PATH = REPO_ROOT / "assets" / "onera_icon.ico"
@@ -135,6 +135,16 @@ def save_theme(theme: str) -> None:
     if cleaned not in VALID_THEMES:
         cleaned = "light"
     set_prefs("hub", {"theme": cleaned})
+
+
+def load_saved_moon_lit() -> bool:
+    """Load the persisted Hub moon Easter egg state from ``.onera_prefs.json``."""
+    return get_bool_pref("hub", "moon_lit", False)
+
+
+def save_moon_lit(lit: bool) -> None:
+    """Persist the Hub moon Easter egg state into shared ``.onera_prefs.json``."""
+    set_prefs("hub", {"moon_lit": bool(lit)})
 
 
 def theme_background_color(theme: str | None = None) -> str:

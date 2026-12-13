@@ -39,6 +39,12 @@ class ThemeRequest(BaseModel):
     theme: str = "light"
 
 
+class MoonRequest(BaseModel):
+    """Request payload for ``POST /api/hub/moon`` (``moon_lit`` boolean state)."""
+
+    moon_lit: bool = False
+
+
 class UpdateStartRequest(BaseModel):
     """Request payload for ``POST /api/update/start`` (reinstall/sync, optional ``branch`` or ``version`` tag)."""
 
@@ -164,6 +170,12 @@ def set_theme(req: ThemeRequest) -> dict[str, Any]:
     if cleaned not in VALID_THEMES:
         raise HTTPException(status_code=400, detail="Theme must be light, night, or dark")
     return hub_manager.set_theme(cleaned)
+
+
+@app.post("/api/hub/moon")
+def set_moon_lit(req: MoonRequest) -> dict[str, bool]:
+    """``POST /api/hub/moon``: persist and broadcast the Hub crescent-moon Easter egg state."""
+    return hub_manager.set_moon_lit(req.moon_lit)
 
 
 @app.post("/api/update/check")

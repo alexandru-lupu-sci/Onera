@@ -105,8 +105,8 @@
       bodyEl.innerHTML =
         "<div class='how-item'>" +
           "<div class='how-item-title'>Overview</div>" +
-          "<p>YASA has scored every 30-second epoch, and epochs below your confidence threshold are flagged on the hypnogram for visual review." + resumedAuto + "</p>" +
-          "<p>YASA predicts five stages (<code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>) only—tag brief 3–14 s micro-arousals manually with <strong>+ MA</strong> or <code>G</code>.</p>" +
+          "<p>YASA has scored every 30-second epoch, and epochs below your confidence threshold are flagged on the hypnogram for manual review." + resumedAuto + "</p>" +
+          "<p>YASA predicts five stages (<code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>) only — tag micro-arousals manually with <strong>+ MA</strong> button or <code>G</code> key.</p>" +
         "</div>" +
         "<div class='how-item'>" +
           "<div class='how-item-title'>Workflow &amp; controls</div>" +

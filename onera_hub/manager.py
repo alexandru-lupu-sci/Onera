@@ -33,7 +33,9 @@ from onera_common.paths import (
     ICON_PATH,
     REPO_ROOT,
     VALID_THEMES,
+    load_saved_moon_lit,
     load_saved_theme,
+    save_moon_lit,
     save_theme,
     theme_background_color,
 )
@@ -511,6 +513,7 @@ class HubManager:
         }
         self._theme: str = load_saved_theme()
         self._theme_seq: int = 0
+        self._moon_lit: bool = load_saved_moon_lit()
         self._native_mode: bool = True
         self._shutting_down: bool = False
         self._hub_hidden: bool = False
@@ -668,13 +671,15 @@ class HubManager:
             native_mode = self._native_mode
             hub_url = self._hub_url
             theme = self._theme
+            moon_lit = self._moon_lit
 
         if native_mode and win is not None and not prefer_browser:
             threading.Thread(target=self._show_and_focus_hub, args=(win,), daemon=True).start()
             return {"ok": True, "action": "shown"}
 
         if hub_url:
-            target_url = hub_url if "?" in hub_url else f"{hub_url}?theme={theme}"
+            moon = "1" if moon_lit else "0"
+            target_url = hub_url if "?" in hub_url else f"{hub_url}?theme={theme}&moon={moon}"
             threading.Thread(target=webbrowser.open, args=(target_url,), daemon=True).start()
         return {"ok": True, "action": "opened_browser"}
 
@@ -683,6 +688,31 @@ class HubManager:
         """Return the active theme identifier (``"light"``, ``"night"``, or ``"dark"``)."""
         with self._lock:
             return self._theme
+
+    @property
+    def moon_lit(self) -> bool:
+        """Return whether the Hub crescent-moon Easter egg is lit."""
+        with self._lock:
+            return self._moon_lit
+
+    def build_hub_url(self, base_url: str | None = None) -> str:
+        """Build the Hub launch URL carrying initial theme and moon state query parameters."""
+        with self._lock:
+            url = self._hub_url if base_url is None else base_url
+            theme = self._theme
+            moon = "1" if self._moon_lit else "0"
+        if not url:
+            return ""
+        return url if "?" in url else f"{url}?theme={theme}&moon={moon}"
+
+    def set_moon_lit(self, lit: bool) -> dict[str, bool]:
+        """Persist and broadcast the Hub crescent-moon Easter egg state."""
+        cleaned = bool(lit)
+        with self._lock:
+            self._moon_lit = cleaned
+            save_moon_lit(cleaned)
+        self._broadcast_state()
+        return {"moon_lit": cleaned}
 
     def set_theme(self, theme: str, source_app_id: str | None = None) -> dict[str, Any]:
         """Validate, persist, and propagate a theme update across Hub and child windows.
@@ -757,6 +787,7 @@ class HubManager:
             return {
                 "version": read_local_version(self.repo_root),
                 "theme": self._theme,
+                "moon_lit": self._moon_lit,
                 "native_mode": self._native_mode,
                 "os_name": os.name,
                 "platform": sys.platform,

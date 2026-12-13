@@ -5,7 +5,7 @@ Built for researchers and students using EEG; it is very interactive and intuiti
 Using validated peer-reviewed state-of-the-art Python libraries like MNE-Python and YASA.
 Runs locally (100% private) on Windows and macOS with a simple launcher. Open-source and completely free to use!
 
-[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.13%2B-3776AB.svg)](https://www.python.org/)
 <!-- [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
 
@@ -137,4 +137,4 @@ ORCID: [0009-0005-3320-7467](https://orcid.org/0009-0005-3320-7467) · GitHub: [
 
 ## License
 
-Released under the [BSD 3-Clause License](LICENSE).
+Copyright (c) 2026 Alexandru Lupu. Released under the [GNU General Public License v3.0 (GPLv3)](LICENSE).

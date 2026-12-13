@@ -203,9 +203,8 @@
   };
 
   /** Apply `"light"`, `"night"`, or `"dark"` theme to DOM and all registered charts. */
-  function applyTheme(theme, persist, fromHub, animate) {
+  function applyTheme(theme, persist, fromHub) {
     PA.currentTheme = C.applyThemeDom(theme, persist, fromHub, {
-      animate: Boolean(animate),
       onThemeApplied: function (applied) {
         PA.currentTheme = applied;
         var tBtn = $("theme_toggle_btn");
@@ -221,6 +220,8 @@
             tBtn.title = "Theme: Dark (OLED) · Click for Light";
           }
         }
+      },
+      onCanvasThemeChange: function (applied) {
         Object.keys(charts).forEach(function (k) {
           if (charts[k] && charts[k].setTheme) charts[k].setTheme(applied);
         });
@@ -230,7 +231,7 @@
 
   /** Hub-invocable theme bridge used by the parent pywebview shell. */
   global.__oneraApplyTheme = function (theme) {
-    applyTheme(theme, true, true, true);
+    applyTheme(theme, true, true);
   };
 
 
@@ -277,7 +278,7 @@
 
   /** Advance and persist to the next theme in the Hub rotation. */
   function cycleTheme() {
-    applyTheme(C.nextTheme(PA.currentTheme), true, false, true);
+    applyTheme(C.nextTheme(PA.currentTheme), true, false);
   }
 
 

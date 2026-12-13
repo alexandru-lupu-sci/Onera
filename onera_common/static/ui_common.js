@@ -5,14 +5,14 @@
 
   var THEME_ORDER = ["light", "night", "dark"];
   var THEME_STORAGE_KEY = "onera-theme-v2";
-  var THEME_TRANSITION_MS = 480;
-  var THEME_TRANSITION_CLASS = "onera-theme-transition";
-  var CANVAS_GHOST_CLASS = "onera-theme-canvas-ghost";
+  var THEME_SWITCHING_CLASS = "onera-theme-switching";
 
-  var themeTransitionTimer = null;
-  var themeTransitionRaf = 0;
-  var themeTransitionSeq = 0;
-  var activeCanvasGhosts = [];
+  var themeSwitchRaf1 = 0;
+  var themeSwitchRaf2 = 0;
+  var themeCanvasRaf = 0;
+  var pendingCanvasTheme = null;
+  var pendingCanvasCallback = null;
+  var hasNotifiedCanvasOnce = false;
 
   var bridgeThemeInFlight = false;
   var bridgeThemeSent = null;
@@ -153,118 +153,50 @@
   }
 
   /**
-   * Cancel any in-flight canvas ghost animations and remove ghost elements from DOM.
+   * Cancel any pending double-rAF cleanup for `onera-theme-switching` from a rapid prior click.
    */
-  function cleanupCanvasGhosts() {
-    for (var i = 0; i < activeCanvasGhosts.length; i++) {
-      var rec = activeCanvasGhosts[i];
-      if (rec.anim) {
-        try { rec.anim.cancel(); } catch (e) {}
-        rec.anim = null;
-      }
-      if (rec.ghost && rec.ghost.parentNode) {
-        try { rec.ghost.parentNode.removeChild(rec.ghost); } catch (e) {}
-      }
+  function cancelThemeSwitchCleanup() {
+    if (themeSwitchRaf1 && typeof global.cancelAnimationFrame === "function") {
+      global.cancelAnimationFrame(themeSwitchRaf1);
     }
-    activeCanvasGhosts = [];
+    themeSwitchRaf1 = 0;
+    if (themeSwitchRaf2 && typeof global.cancelAnimationFrame === "function") {
+      global.cancelAnimationFrame(themeSwitchRaf2);
+    }
+    themeSwitchRaf2 = 0;
   }
 
   /**
-   * Snapshot currently visible canvases into overlay ghost canvases before theme flip/redraw.
-   * Composites any mid-fade active ghost on top so rapid spam-clicks crossfade seamlessly.
-   * @returns {Array<{source: HTMLCanvasElement, ghost: HTMLCanvasElement, anim: Animation|null}>}
+   * Coalesce canvas/chart theme redraw notifications to at most once per animation frame.
+   * @param {"light"|"night"|"dark"} theme Target theme identifier.
+   * @param {function(string): void} callback Canvas theme-change callback.
    */
-  function snapshotVisibleCanvases() {
-    var prevGhostByCanvas = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-    for (var g = 0; g < activeCanvasGhosts.length; g++) {
-      var prevRec = activeCanvasGhosts[g];
-      if (prevGhostByCanvas && prevRec.ghost && prevRec.source) {
-        var op = 0;
-        try {
-          op = parseFloat(global.getComputedStyle(prevRec.ghost).opacity);
-        } catch (e) {
-          op = 0;
+  function scheduleCanvasThemeNotify(theme, callback) {
+    pendingCanvasTheme = theme;
+    pendingCanvasCallback = callback;
+    if (typeof global.requestAnimationFrame === "function") {
+      if (themeCanvasRaf && typeof global.cancelAnimationFrame === "function") {
+        global.cancelAnimationFrame(themeCanvasRaf);
+      }
+      themeCanvasRaf = global.requestAnimationFrame(function () {
+        themeCanvasRaf = 0;
+        var cb = pendingCanvasCallback;
+        var targetTheme = pendingCanvasTheme;
+        pendingCanvasCallback = null;
+        pendingCanvasTheme = null;
+        if (typeof cb === "function") {
+          cb(targetTheme);
         }
-        if (isFinite(op) && op > 0.01) {
-          prevGhostByCanvas.set(prevRec.source, { ghost: prevRec.ghost, opacity: op });
-        }
-      }
-      if (prevRec.anim) {
-        try { prevRec.anim.cancel(); } catch (e) {}
-        prevRec.anim = null;
-      }
-      if (prevRec.ghost && prevRec.ghost.parentNode) {
-        try { prevRec.ghost.parentNode.removeChild(prevRec.ghost); } catch (e) {}
+      });
+    } else {
+      var cb = pendingCanvasCallback;
+      var targetTheme = pendingCanvasTheme;
+      pendingCanvasCallback = null;
+      pendingCanvasTheme = null;
+      if (typeof cb === "function") {
+        cb(targetTheme);
       }
     }
-    activeCanvasGhosts = [];
-
-    var canvases = document.querySelectorAll("canvas:not(." + CANVAS_GHOST_CLASS + ")");
-    var vh = global.innerHeight || document.documentElement.clientHeight || 1200;
-    for (var i = 0; i < canvases.length; i++) {
-      var c = canvases[i];
-      if (!c || c.width <= 0 || c.height <= 0 || c.offsetWidth <= 0 || c.offsetHeight <= 0) continue;
-      var parent = c.parentElement;
-      if (!parent) continue;
-      var parentPos = "";
-      try {
-        parentPos = global.getComputedStyle(parent).position;
-      } catch (e) {
-        parentPos = "";
-      }
-      if (!parentPos || parentPos === "static") continue;
-
-      var rect = c.getBoundingClientRect();
-      if (rect.bottom < -100 || rect.top > vh + 100) continue;
-
-      var ghost = document.createElement("canvas");
-      ghost.className = CANVAS_GHOST_CLASS;
-      ghost.setAttribute("aria-hidden", "true");
-      ghost.width = c.width;
-      ghost.height = c.height;
-      ghost.style.left = c.offsetLeft + "px";
-      ghost.style.top = c.offsetTop + "px";
-      ghost.style.width = c.offsetWidth + "px";
-      ghost.style.height = c.offsetHeight + "px";
-      ghost.style.opacity = "1";
-
-      try {
-        var gctx = ghost.getContext("2d");
-        if (!gctx) continue;
-        gctx.drawImage(c, 0, 0);
-        if (prevGhostByCanvas && prevGhostByCanvas.has(c)) {
-          var prevInfo = prevGhostByCanvas.get(c);
-          gctx.save();
-          gctx.globalAlpha = Math.max(0, Math.min(1, prevInfo.opacity));
-          gctx.drawImage(prevInfo.ghost, 0, 0, ghost.width, ghost.height);
-          gctx.restore();
-        }
-      } catch (e) {
-        continue;
-      }
-
-      parent.appendChild(ghost);
-      activeCanvasGhosts.push({ source: c, ghost: ghost, anim: null });
-    }
-    return activeCanvasGhosts;
-  }
-
-  /**
-   * Clean up transition class and canvas ghosts once the active transition sequence finishes.
-   * @param {number} seq Monotonic transition sequence ID.
-   */
-  function finishThemeTransition(seq) {
-    if (seq !== themeTransitionSeq) return;
-    if (themeTransitionTimer) {
-      clearTimeout(themeTransitionTimer);
-      themeTransitionTimer = null;
-    }
-    if (themeTransitionRaf) {
-      cancelAnimationFrame(themeTransitionRaf);
-      themeTransitionRaf = 0;
-    }
-    document.documentElement.classList.remove(THEME_TRANSITION_CLASS);
-    cleanupCanvasGhosts();
   }
 
   /**
@@ -321,97 +253,51 @@
   }
 
   /**
-   * Apply a theme to `<html>` (`data-theme` and `.dark`/`.night` classes) and optionally persist/animate it.
+   * Apply a theme to `<html>` (`data-theme` and `.dark`/`.night` classes) in a single frame
+   * without CSS transition storms, and optionally persist/sync and redraw canvases.
    * @param {string} theme Target theme identifier.
    * @param {boolean} [persist] Save to localStorage and notify Hub pywebview bridge.
    * @param {boolean} [fromHub] True when pushed from Hub to prevent pywebview echo loops.
-   * @param {{animate?: boolean, onThemeApplied?: function(string): void}} [opts] Transition & callback options.
+   * @param {{onThemeApplied?: function(string): void, onCanvasThemeChange?: function(string): void}} [opts] Callbacks.
    * @returns {"light"|"night"|"dark"} Normalized applied theme.
    */
   function applyThemeDom(theme, persist, fromHub, opts) {
     var cfg = opts || {};
     var norm = normalizeTheme(theme);
     var root = document.documentElement;
-    var changed = root.dataset.theme !== norm;
+    var changed = root.dataset.theme !== norm ||
+      root.classList.contains("dark") !== (norm === "dark") ||
+      root.classList.contains("night") !== (norm === "night");
 
-    if (Boolean(cfg.animate) && changed) {
-      themeTransitionSeq += 1;
-      var seq = themeTransitionSeq;
-      if (themeTransitionTimer) {
-        clearTimeout(themeTransitionTimer);
-        themeTransitionTimer = null;
-      }
-      if (themeTransitionRaf) {
-        cancelAnimationFrame(themeTransitionRaf);
-        themeTransitionRaf = 0;
-      }
+    if (changed) {
+      cancelThemeSwitchCleanup();
+      root.classList.add(THEME_SWITCHING_CLASS);
+    }
 
-      var ghosts = snapshotVisibleCanvases();
+    root.dataset.theme = norm;
+    root.classList.toggle("dark", norm === "dark");
+    root.classList.toggle("night", norm === "night");
 
-      // Force synchronous style resolution before flipping theme so CSS transitions have a committed start state.
-      // Keep the class in place if already mid-transition so CSS retargets smoothly from live interpolated values.
-      if (!root.classList.contains(THEME_TRANSITION_CLASS)) {
-        root.classList.add(THEME_TRANSITION_CLASS);
-        void root.offsetWidth;
-      }
+    if (typeof cfg.onThemeApplied === "function") {
+      cfg.onThemeApplied(norm);
+    }
 
-      root.dataset.theme = norm;
-      root.classList.toggle("dark", norm === "dark");
-      root.classList.toggle("night", norm === "night");
+    if (typeof cfg.onCanvasThemeChange === "function" && (changed || !hasNotifiedCanvasOnce || themeCanvasRaf !== 0)) {
+      hasNotifiedCanvasOnce = true;
+      scheduleCanvasThemeNotify(norm, cfg.onCanvasThemeChange);
+    }
 
-      if (typeof cfg.onThemeApplied === "function") {
-        cfg.onThemeApplied(norm);
-      }
-
-      // Register ghost fade rAF after onThemeApplied so canvas redraw rAFs execute first on frame 1.
-      if (ghosts.length) {
-        themeTransitionRaf = requestAnimationFrame(function () {
-          themeTransitionRaf = 0;
-          if (seq !== themeTransitionSeq) return;
-          for (var i = 0; i < ghosts.length; i++) {
-            var rec = ghosts[i];
-            if (!rec.ghost || !rec.ghost.parentNode) continue;
-            if (typeof rec.ghost.animate === "function") {
-              try {
-                rec.anim = rec.ghost.animate(
-                  [{ opacity: 1 }, { opacity: 0 }],
-                  { duration: THEME_TRANSITION_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
-                );
-              } catch (e) {
-                rec.ghost.style.opacity = "0";
-              }
-            } else {
-              rec.ghost.style.transition = "opacity " + THEME_TRANSITION_MS + "ms cubic-bezier(0.22, 1, 0.36, 1)";
-              void rec.ghost.offsetWidth;
-              rec.ghost.style.opacity = "0";
-            }
-          }
+    if (changed) {
+      if (typeof global.requestAnimationFrame === "function") {
+        themeSwitchRaf1 = global.requestAnimationFrame(function () {
+          themeSwitchRaf1 = 0;
+          themeSwitchRaf2 = global.requestAnimationFrame(function () {
+            themeSwitchRaf2 = 0;
+            root.classList.remove(THEME_SWITCHING_CLASS);
+          });
         });
-      }
-
-      themeTransitionTimer = setTimeout(function () {
-        finishThemeTransition(seq);
-      }, THEME_TRANSITION_MS + 60);
-    } else {
-      if (changed) {
-        themeTransitionSeq += 1;
-        if (themeTransitionTimer) {
-          clearTimeout(themeTransitionTimer);
-          themeTransitionTimer = null;
-        }
-        if (themeTransitionRaf) {
-          cancelAnimationFrame(themeTransitionRaf);
-          themeTransitionRaf = 0;
-        }
-        root.classList.remove(THEME_TRANSITION_CLASS);
-        cleanupCanvasGhosts();
-      }
-      root.dataset.theme = norm;
-      root.classList.toggle("dark", norm === "dark");
-      root.classList.toggle("night", norm === "night");
-
-      if (typeof cfg.onThemeApplied === "function") {
-        cfg.onThemeApplied(norm);
+      } else {
+        root.classList.remove(THEME_SWITCHING_CLASS);
       }
     }
 

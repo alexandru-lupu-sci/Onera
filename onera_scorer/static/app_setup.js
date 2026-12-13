@@ -54,11 +54,9 @@
    * @param {string} theme Target theme identifier.
    * @param {boolean} [persist] Persist to localStorage and notify Hub pywebview.
    * @param {boolean} [fromHub] True when pushed from Hub to avoid pywebview echo loops.
-   * @param {boolean} [animate] True to run the ~480ms cross-theme animation.
    */
-  function applyTheme(theme, persist, fromHub, animate) {
+  function applyTheme(theme, persist, fromHub) {
     S.currentTheme = C.applyThemeDom(theme, persist, fromHub, {
-      animate: Boolean(animate),
       onThemeApplied: function (applied) {
         S.currentTheme = applied;
         var tBtn = $("theme_toggle_btn");
@@ -74,6 +72,8 @@
             tBtn.title = "Theme: Dark (OLED) · Click for Light";
           }
         }
+      },
+      onCanvasThemeChange: function (applied) {
         if (views.hypno) views.hypno.setTheme(applied);
         if (views.wave) views.wave.setTheme(applied);
       }
@@ -85,14 +85,14 @@
    * @param {string} theme Target theme identifier.
    */
   global.__oneraApplyTheme = function (theme) {
-    applyTheme(theme, true, true, true);
+    applyTheme(theme, true, true);
   };
 
   /**
    * Advance to the next theme in cycle and persist the choice.
    */
   function cycleTheme() {
-    applyTheme(C.nextTheme(S.currentTheme), true, false, true);
+    applyTheme(C.nextTheme(S.currentTheme), true, false);
   }
 
   /**

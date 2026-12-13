@@ -34,7 +34,7 @@ keywords:
   - event markers
   - marker editing
   - format conversion
-license: BSD-3-Clause
+license: GPL-3.0-only
 repository-code: "https://github.com/alexandru-lupu-sci/Onera"
 version: "1.0.0"
 date-released: "2026-12-11"
