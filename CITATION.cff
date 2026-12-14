@@ -36,5 +36,13 @@ keywords:
   - format conversion
 license: GPL-3.0-only
 repository-code: "https://github.com/alexandru-lupu-sci/Onera"
+doi: "10.5281/zenodo.25213522"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25213521"
+    description: "Zenodo Concept DOI representing all versions of Onera"
+  - type: doi
+    value: "10.5281/zenodo.25213522"
+    description: "Zenodo archive DOI for Onera v1.0.0"
 version: "1.0.0"
 date-released: "2026-12-14"

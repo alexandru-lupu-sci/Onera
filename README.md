@@ -7,7 +7,7 @@ Runs locally (100% private) on Windows and macOS with a simple launcher. Open-so
 
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.13%2B-3776AB.svg)](https://www.python.org/)
-<!-- [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25213521.svg)](https://doi.org/10.5281/zenodo.25213521)
 
 ---
 
@@ -113,9 +113,12 @@ If you prefer to run Onera from a Git clone using [`uv`](https://docs.astral.sh/
 
 ## Citation
 
-If you use Onera in your research, please cite the software using the metadata in [CITATION.cff](CITATION.cff) (or the Zenodo Concept DOI once minted):
+If you use Onera in your research, please cite it using the metadata in [CITATION.cff](CITATION.cff) or the Zenodo DOIs below (use the **Version `v1.0.0` DOI** to cite this exact release, or the **Concept DOI** to cite Onera across all versions):
 
-> Lupu, A. (2026). *Onera: Interactive Sleep EEG Analysis Suite* (Version 1.0.0) [Computer software]. https://github.com/alexandru-lupu-sci/Onera
+> Lupu, A. (2026). *Onera: Interactive Sleep EEG Analysis Suite* (Version 1.0.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.25213522
+
+- **Concept DOI (cite all versions):** [10.5281/zenodo.25213521](https://doi.org/10.5281/zenodo.25213521)
+- **Version `v1.0.0` DOI:** [10.5281/zenodo.25213522](https://doi.org/10.5281/zenodo.25213522)
 
 Onera also builds on **MNE-Python** and **YASA** for EEG reading, spectral estimation, topographic mapping, and automated sleep staging. If you use those features in published work, please cite them as well:
 
