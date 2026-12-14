@@ -1,4 +1,4 @@
-"""FastAPI HTTP and SSE application routes for Onera PreAwakening.
+"""FastAPI HTTP and SSE application routes for Onera Pre-Awakening.
 
 Exports module-level ``app``, ``manager`` (:class:`PreAwakeningManager`), and
 ``lifecycle`` (:class:`LifecycleManager`). Synchronous ``def`` routes run in AnyIO's
@@ -37,7 +37,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 APP_VERSION = get_local_version()
 _get_cached_update_check = make_cached_update_checker(APP_VERSION)
 
-app = FastAPI(title="Onera PreAwakening", version=APP_VERSION)
+app = FastAPI(title="Onera Pre-Awakening", version=APP_VERSION)
 mount_shared_static(app)
 register_dialog_routes(app)
 # Disable browser caching on local frontend static assets; tie lifecycle idle shutdown to active DSP jobs.

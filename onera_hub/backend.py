@@ -21,10 +21,13 @@ from onera_common.server import (
     no_cache_index_response,
 )
 
+from onera_common.updates import get_local_version
+
 from .manager import HubManager, ICON_PATH, REPO_ROOT, VALID_THEMES
 from .shortcuts import create_desktop_shortcut
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+APP_VERSION = get_local_version()
 
 
 class LaunchRequest(BaseModel):
@@ -74,7 +77,7 @@ class ReopenHubRequest(BaseModel):
 hub_manager = HubManager(REPO_ROOT)
 lifecycle = LifecycleManager(has_active_jobs_cb=hub_manager.should_keep_alive)
 
-app = FastAPI(title="Onera Hub")
+app = FastAPI(title="Onera Hub", version=APP_VERSION)
 mount_shared_static(app)
 app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 

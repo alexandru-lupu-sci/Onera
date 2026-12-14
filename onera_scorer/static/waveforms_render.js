@@ -62,9 +62,9 @@
         bg: "#000000", text: "#9da4b0", label: "#d4d8de", axis: "#686f7a",
         border: "#1f2228", dragBorder: "#6a8eb3",
         zero: "#16181d", delta: "rgba(224, 165, 76, 0.42)",
-        grid5s: "#16181d", epBound: "rgba(180,192,208,0.42)",
-        // OLED black dark mode draws epoch boundaries over the trace as well so faint transitions remain visible.
-        epBoundOverlay: "rgba(180,192,208,0.26)",
+        grid5s: "#16181d", epBound: "rgba(204,214,228,0.58)",
+        epBoundHalo: "rgba(0,0,0,0.70)",
+        epBoundOverlay: "rgba(204,214,228,0.58)",
         hlBg: "rgba(106,142,179,0.04)", dragBg: "rgba(106,142,179,0.14)",
         epHi: "#7ea4cc", epMuted: "rgba(132,139,150,0.78)",
         rmBg: "rgba(132,139,150,0.14)", rmBgHot: "rgba(173,97,104,0.22)",
@@ -96,9 +96,10 @@
         bg: "#0a0f17", text: "#a3b0c2", label: "#e8edf5", axis: "#758398",
         border: "#222e42", dragBorder: "#6ea4de",
         zero: "rgba(148, 168, 196, 0.16)", delta: "rgba(224, 165, 76, 0.42)",
-        grid5s: "rgba(136, 172, 218, 0.10)", epBound: "rgba(163, 176, 194, 0.36)",
-        epBoundOverlay: null,
-        hlBg: "rgba(110, 164, 222, 0.06)", dragBg: "rgba(110, 164, 222, 0.16)",
+        grid5s: "rgba(136, 172, 218, 0.10)", epBound: "rgba(206, 218, 234, 0.58)",
+        epBoundHalo: "rgba(10, 15, 23, 0.70)",
+        epBoundOverlay: "rgba(206, 218, 234, 0.58)",
+        hlBg: "rgba(148, 168, 196, 0.025)", dragBg: "rgba(110, 164, 222, 0.16)",
         epHi: "#6ea4de", epMuted: "rgba(117, 131, 152, 0.85)",
         rmBg: "rgba(148, 168, 196, 0.12)", rmBgHot: "rgba(224, 99, 112, 0.22)",
         rmStroke: "#a3b0c2", rmStrokeHot: "#e06370",
@@ -129,8 +130,9 @@
         bg: "#ffffff", text: "#2c3440", label: "#1e242c", axis: "#5e6775",
         border: "#c5ccd6", dragBorder: "#4a6f94",
         zero: "rgba(140,148,160,0.40)", delta: "rgba(180, 118, 28, 0.44)",
-        grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(44,52,64,0.38)",
-        epBoundOverlay: null,
+        grid5s: "rgba(140,148,160,0.30)", epBound: "rgba(30,41,59,0.62)",
+        epBoundHalo: "rgba(255,255,255,0.68)",
+        epBoundOverlay: "rgba(30,41,59,0.64)",
         hlBg: "rgba(74,111,148,0.045)", dragBg: "rgba(74,111,148,0.10)",
         epHi: "#4a6f94", epMuted: "rgba(94,103,117,0.85)",
         rmBg: "rgba(140,148,160,0.14)", rmBgHot: "rgba(196,107,112,0.18)",
@@ -202,6 +204,7 @@
     return String(b);
   }
 
+  var DEFAULT_AMP_SCALE_UV = 50;
   var EOG_MIN_AMP_UV = 100;
 
   /** Return true when `ch` represents an EOG channel (by classified type or standard EOG name). */
@@ -218,7 +221,7 @@
 
   /**
    * Resolve effective half-scale amplitude (uV or native units) for channel `ch`.
-   * EEG scales freely with `ampScale`; EOG enforces a fixed ±100 uV minimum floor;
+   * EEG uses fixed `ampScale` (defaulting to ±50 uV); EOG uses `ampScale` with a fixed ±100 uV minimum floor;
    * EMG/ECG/resp/misc stay on their channel auto ylim.
    */
   function resolveEffectiveYlim(ch, ampScale, dataYlim) {
@@ -226,12 +229,12 @@
       ? Number(dataYlim)
       : ((ch && isFinite(ch.ylim) && ch.ylim > 0) ? Number(ch.ylim) : 100);
     if (!ch) return autoYl;
+    var fixedAmp = (isFinite(ampScale) && ampScale > 0) ? Number(ampScale) : DEFAULT_AMP_SCALE_UV;
     if (isEogChannel(ch)) {
-      var baseEog = (ampScale > 0) ? Number(ampScale) : autoYl;
-      return Math.max(baseEog, EOG_MIN_AMP_UV);
+      return Math.max(fixedAmp, EOG_MIN_AMP_UV);
     }
     if (ch.type === "eeg") {
-      return (ampScale > 0) ? Number(ampScale) : autoYl;
+      return fixedAmp;
     }
     return autoYl;
   }
@@ -447,7 +450,7 @@
    * @param {number} tileW - Tile width in CSS px.
    * @param {number} targetW_dev - Tile width in physical device pixels.
    * @param {Object} wt - Waveform theme palette from `getWaveTheme`.
-   * @param {number} ampScale - Override EEG/EOG half-scale (`uV`), or `<= 0` to use channel auto ylim.
+   * @param {number} ampScale - Fixed EEG/EOG half-scale (`uV`, defaulting to `50` uV; EOG floored at `100` uV).
    */
   function bakeChannelIntoTile(tctx, item, layout, winKey, tileW, targetW_dev, wt, ampScale) {
     var chIdx = item.idx;
@@ -1010,7 +1013,7 @@
 
     var epBnd0 = Math.ceil(Math.max(0, tStart) / 30.0) * 30.0;
     ctx.strokeStyle = wt.epBound;
-    ctx.lineWidth = 1.0;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     for (var eb = epBnd0; eb <= tEnd + 1e-6; eb += 30.0) {
       var ebx = snapHalf(toLX(eb));
@@ -1404,6 +1407,7 @@
     fmtClk: fmtClk,
     fmtAxisSec: fmtAxisSec,
     fmtScaleTick: fmtScaleTick,
+    DEFAULT_AMP_SCALE_UV: DEFAULT_AMP_SCALE_UV,
     EOG_MIN_AMP_UV: EOG_MIN_AMP_UV,
     isEogChannel: isEogChannel,
     resolveEffectiveYlim: resolveEffectiveYlim,

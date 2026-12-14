@@ -976,7 +976,7 @@
   }
 
   /**
-   * Refresh both consensus file slots, highlight `#run_consensus_btn` when ready, and show unreadable/mismatch warnings.
+   * Refresh both consensus file slots and show unreadable/mismatch warnings.
    */
   function updateConsensusFilesUI() {
     var s1In = $("cons_s1_file_input");
@@ -988,11 +988,6 @@
 
     renderConsensusFileSlot(1, f1 || null, m1);
     renderConsensusFileSlot(2, f2 || null, m2);
-
-    var runBtn = $("run_consensus_btn");
-    if (runBtn) {
-      runBtn.classList.toggle("btn-sage", Boolean(f1 && f2));
-    }
 
     var noteEl = $("cons_validation_note");
     if (!noteEl) return;

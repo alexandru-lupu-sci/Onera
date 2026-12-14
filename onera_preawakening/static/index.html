@@ -68,7 +68,7 @@
             <div class="about-card-head">
               <span class="about-card-title">Single Recording &amp; Batch Study</span>
             </div>
-            <p>Inspect one night with <code>Single Awakening</code>, <code>Mean (All)</code>, or <code>By Condition</code> views and stack panels via <strong>Pin All</strong>, or switch to <strong>Batch Export</strong> for cohort QC drill-down, participant-first <strong>Group Figures</strong>, and Wide <code>.xlsx</code> tables.</p>
+            <p>Inspect one night with <code>Single Awakening</code> or switch to <strong>Batch Export</strong> for applying the analysis to multiple participants and generating <strong>Group Figures</strong>, and combined <code>.xlsx</code> tables.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
@@ -166,7 +166,7 @@
             <div class="field grow">
               <label class="field-label" for="data_dir_input">Raw Data Path (.vhdr, .edf, .bdf, .fif, .set, .gdf):</label>
               <div class="onera-path-row">
-                <input id="data_dir_input" type="text" class="text-input" value="" placeholder="C:\path\to\raw_eeg_data" />
+                <input id="data_dir_input" type="text" class="text-input" value="" placeholder="Path to raw EEG/PSG folder" />
                 <button type="button" id="browse_data_dir_btn" class="btn onera-browse-btn" data-browse-target="data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
               </div>
             </div>
@@ -1602,7 +1602,7 @@
                 <div class="field grow">
                   <label class="field-label" for="export_dir_input">Output Directory:</label>
                   <div class="onera-path-row">
-                    <input id="export_dir_input" type="text" class="text-input" placeholder="C:\" />
+                    <input id="export_dir_input" type="text" class="text-input" placeholder="Path to output folder" />
                     <button type="button" id="browse_export_dir_btn" class="btn onera-browse-btn" data-browse-target="export_dir_input" data-browse-title="Select Export Output Directory">Browse</button>
                   </div>
                 </div>
@@ -1644,7 +1644,7 @@
             <div class="field grow">
               <label class="field-label" for="study_data_dir_input">Raw Data Directory:</label>
               <div class="onera-path-row">
-                <input id="study_data_dir_input" type="text" class="text-input" placeholder="C:\path\to\raw_eeg_data" />
+                <input id="study_data_dir_input" type="text" class="text-input" placeholder="Path to raw EEG/PSG folder" />
                 <button type="button" id="browse_study_data_dir_btn" class="btn onera-browse-btn" data-browse-target="study_data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
               </div>
             </div>
@@ -1765,7 +1765,7 @@
         <div class="section-body">
           <div id="study_matrix_summary_pills" class="meta-pills-row"></div>
           <div class="onera-callout is-info">
-            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect waveforms or adjust channels/artifact criteria for that recording alone, and click <strong>Apply &amp; Return to Batch</strong> to recalculate in the background.
+            Click any <strong>Awakening chip</strong> (e.g., <code>A#2</code>) or recording row to open it in the full interactive workspace, inspect its PSDs and plots or adjust channels/artifact criteria for that recording alone, and click <strong>Apply &amp; Return to Batch</strong> to recalculate in the background.
           </div>
           <div id="study_matrix_wrap" class="batch-table-scroll"></div>
         </div>
@@ -2086,7 +2086,7 @@
             <div class="field grow">
               <label class="field-label" for="study_export_dir_input">Output Directory:</label>
               <div class="onera-path-row">
-                <input id="study_export_dir_input" type="text" class="text-input" placeholder="C:\" />
+                <input id="study_export_dir_input" type="text" class="text-input" placeholder="Path to output folder" />
                 <button type="button" id="browse_study_export_dir_btn" class="btn onera-browse-btn" data-browse-target="study_export_dir_input" data-browse-title="Select Batch Export Output Directory">Browse</button>
               </div>
             </div>

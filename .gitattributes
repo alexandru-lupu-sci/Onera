@@ -1,5 +1,7 @@
-# Ensure cross-platform launcher scripts keep their required line endings
+# Ensure cross-platform launcher scripts and first-launch guides keep their required line endings
 *.bat text eol=crlf
 *.cmd text eol=crlf
+Windows/*.txt text eol=crlf
 *.command text eol=lf
 *.sh text eol=lf
+macOS/*.txt text eol=lf

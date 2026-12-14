@@ -28,6 +28,7 @@
     var payload = null;
     var isArt = new Uint8Array(0);
     var kindByEp = {};
+    var radByEp = {};
 
     var padL = 58, padR = 10, padT = 8, padB = 20, maRailH = 9;
     var yMin = -0.45, yMax = 4.50;
@@ -319,6 +320,15 @@
       if (tip && tipVisible) { tip.style.display = "none"; tipVisible = false; }
     }
 
+    /** Clear stale epoch hover halo/tooltip if the hovered epoch is no longer visible or selected. */
+    function clearStaleEpochHover() {
+      if (hoverKind === "epoch" && kindByEp[hoverIdx] === undefined && (!st || !st.selSet || !st.selSet.has(hoverIdx))) {
+        hoverKind = null;
+        hoverIdx = -1;
+        hideTip();
+      }
+    }
+
     /** Measure and position the floating HTML tooltip at `(cx, cy)` inside plot bounds `m`. */
     function showTip(htmlStr, cx, cy, m) {
       if (!tip) return;
@@ -599,10 +609,10 @@
         }
       }
 
-      if (hoverKind === "epoch" && hoverIdx >= 0 && hoverIdx < visIdx.length) {
-        var hOrig = visIdx[hoverIdx];
+      if (hoverKind === "epoch" && hoverIdx >= 0 && hoverIdx < payload.nEp && (kindByEp[hoverIdx] !== undefined || st.selSet.has(hoverIdx))) {
+        var hOrig = hoverIdx;
         var hx = toX(hOrig + 1), hy = toY(sY[hOrig]);
-        var hRad = st.selSet.has(hOrig) ? 5.0 : (visR[hoverIdx] || 3.5);
+        var hRad = st.selSet.has(hOrig) ? 5.0 : (radByEp[hOrig] || 3.5);
         ctx.strokeStyle = th.hoverHalo;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -887,11 +897,11 @@
       });
     }
 
-    /** Hit-test plot pointer coordinates `(cx, cy)` against events (12 px) then epochs (14 px). */
+    /** Hit-test plot pointer coordinates `(cx, cy)` against events (12 px) then visible/selected epochs (14 px). */
     function hitTest(cx, cy, m) {
-      if (!payload || !st) return { kind: null, idx: -1 };
+      if (!payload || !st) return { kind: null, idx: -1, visPos: -1 };
       if (cx < padL - 8 || cx > padL + m.plotW + 8 || cy < padT - 8 || cy > padT + m.plotH + 8) {
-        return { kind: null, idx: -1 };
+        return { kind: null, idx: -1, visPos: -1 };
       }
       if (st.showEvents && payload.mEv.length) {
         var evTopY = Math.max(m.stageTop + 4, yToPx(4.35, m));
@@ -903,10 +913,10 @@
             var d = Math.hypot(cx - xToPx(mxv, m), cy - evTopY);
             if (d < bestEvD) { bestEvD = d; bestEv = mi; }
           }
-          if (bestEv >= 0) return { kind: "event", idx: bestEv };
+          if (bestEv >= 0) return { kind: "event", idx: bestEv, visPos: -1 };
         }
       }
-      var bestEp = -1, bestEpD = 14;
+      var bestOrig = -1, bestVisPos = -1, bestEpD = 14;
       var visIdx = payload.visIdx, sY = payload.stageY;
       var hitStart = lowerBound(visIdx, Math.floor(st.x0) - 2);
       for (var vi = hitStart; vi < visIdx.length; vi++) {
@@ -914,10 +924,17 @@
         if (ep1 > st.x1 + 1) break;
         if (ep1 < st.x0 - 1) continue;
         var d2 = Math.hypot(cx - xToPx(ep1, m), cy - yToPx(sY[origIdx], m));
-        if (d2 < bestEpD) { bestEpD = d2; bestEp = vi; }
+        if (d2 < bestEpD) { bestEpD = d2; bestOrig = origIdx; bestVisPos = vi; }
       }
-      if (bestEp >= 0) return { kind: "epoch", idx: bestEp };
-      return { kind: null, idx: -1 };
+      st.selSet.forEach(function (selI) {
+        if (selI < 0 || selI >= payload.nEp) return;
+        var ep1s = selI + 1;
+        if (ep1s < st.x0 - 1 || ep1s > st.x1 + 1) return;
+        var ds = Math.hypot(cx - xToPx(ep1s, m), cy - yToPx(sY[selI], m));
+        if (ds < bestEpD) { bestEpD = ds; bestOrig = selI; bestVisPos = -1; }
+      });
+      if (bestOrig >= 0) return { kind: "epoch", idx: bestOrig, visPos: bestVisPos };
+      return { kind: null, idx: -1, visPos: -1 };
     }
 
     /** Convert a pointer event's client coordinates to canvas-local CSS pixels. */
@@ -1079,7 +1096,9 @@
         if (hit.kind === "event") {
           showTip(payload.mEv[hit.idx][2], pt.x, pt.y, m);
         } else if (hit.kind === "epoch") {
-          showTip(payload.visHover[hit.idx], pt.x, pt.y, m);
+          var tipHtml = (payload.allHover && payload.allHover[hit.idx]) || (hit.visPos >= 0 ? payload.visHover[hit.visPos] : "");
+          if (tipHtml) showTip(tipHtml, pt.x, pt.y, m);
+          else hideTip();
         } else {
           hideTip();
         }
@@ -1101,7 +1120,7 @@
 
         if (!wasMoved) {
           if (hit.kind === "epoch") {
-            var clickedOrig = payload.visIdx[hit.idx];
+            var clickedOrig = hit.idx;
             var isAdditive = Boolean(e.ctrlKey || e.metaKey);
             if (isAdditive) {
               if (st.selSet.has(clickedOrig)) st.selSet.delete(clickedOrig);
@@ -1190,6 +1209,7 @@
       payload.visKind = derived.visKind;
       payload.visR = derived.visR;
       payload.visHover = derived.visHover;
+      payload.allHover = derived.allHover || null;
       payload.lblIdx = derived.lblIdx;
       payload.lblEd = derived.lblEd;
       isArt = new Uint8Array(payload.nEp);
@@ -1198,8 +1218,10 @@
         if (idx >= 0 && idx < payload.nEp) isArt[idx] = 1;
       }
       kindByEp = {};
+      radByEp = {};
       for (var ki = 0; ki < payload.visIdx.length; ki++) {
         kindByEp[payload.visIdx[ki]] = payload.visKind[ki];
+        radByEp[payload.visIdx[ki]] = payload.visR[ki];
       }
       if (payload.isManual || derived.hasUns) {
         padL = 60;
@@ -1303,6 +1325,7 @@
         if (!payload || !st) return;
         applyDerived(derived);
         st.selSet = new Set(selEps || []);
+        clearStaleEpochHover();
         var startedAnim = ensureVisible ? animateEnsureVisible(activeEp) : false;
         if (!startedAnim) scheduleDraw();
       },
@@ -1311,6 +1334,7 @@
       setSelection: function (activeEp, selEps, ensureVisible) {
         if (!payload || !st) return;
         st.selSet = new Set(selEps || []);
+        clearStaleEpochHover();
         var startedAnim = ensureVisible ? animateEnsureVisible(activeEp) : false;
         if (!startedAnim) scheduleDraw();
       },
@@ -1322,6 +1346,7 @@
         var ep = Math.max(0, Math.min(mx, Math.round(Number(epIdx) || 0)));
         stopPanAnim();
         st.selSet = new Set([ep]);
+        clearStaleEpochHover();
         var span = st.x1 - st.x0;
         var sx1 = ep + 1;
         var padX = Math.min(Math.max(1.0, span * 0.08), span * 0.4);

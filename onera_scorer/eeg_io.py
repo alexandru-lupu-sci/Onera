@@ -1422,13 +1422,16 @@ def prepare_display_waveforms(
     ch_names: list[str] | None = None,
     on_channel_done=None,
 ) -> tuple[np.ndarray, float, int, list[str], list[float]]:
-    """Zero-phase SOS display filtering and percentile auto-scaling at ``sfreq`` (Hz).
+    """Zero-phase SOS display filtering and scale metadata preparation at ``sfreq`` (Hz).
 
     Scales bioelectric leads (``eeg``/``eog``/``emg``/``ecg``) from Volts by ``1e6``
     to ``float32`` µV while keeping ``resp``/``misc`` in median-centered native units.
     Applies ``sosfiltfilt`` when ``n_s > 30``: 4th-order Butterworth for EEG/EOG
     (``0.3–min(35, nyq-1)`` Hz), ECG (``0.5–min(35, nyq-1)`` Hz or 0.5 Hz HPF),
     and EMG (``10–min(70, nyq-1)`` Hz); 2nd-order for Resp (``0.1–min(2, 0.45*nyq)`` Hz).
+    EEG and EOG receive fixed display defaults (``50.0`` and ``100.0`` µV; encoded
+    with ``>= 300`` µV headroom downstream), while auxiliary modalities
+    (``emg``/``ecg``/``resp``/``misc``) use strided percentile auto-scaling.
 
     Returns:
         Tuple ``(w_uv [float32], sfreq [Hz], ep_samps [samples/30s], types_list, ylims [µV or raw])``.
@@ -1496,31 +1499,30 @@ def prepare_display_waveforms(
         w_uv[ci] = ch64.astype(np.float32, copy=False)
         del raw64, ch64
 
-        if n_s > 0:
-            abs_s = np.abs(w_uv[ci, ::stride])
-            fin_abs = abs_s[np.isfinite(abs_s)]
-        else:
-            fin_abs = np.empty(0, dtype=np.float32)
-
-        # Strided percentile auto-scaling keeps transient electrode-pop artifacts from flattening normal traces.
-        if ctype == "emg":
-            p88 = float(np.percentile(fin_abs, 88)) if fin_abs.size > 0 else 15.0
-            ylims.append(max(15.0, min(40.0, p88 * 1.3)))
-        elif ctype == "ecg":
-            p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 200.0
-            ylims.append(max(100.0, min(5000.0, p99 * 1.3)))
-        elif ctype == "resp":
-            p98 = float(np.percentile(fin_abs, 98)) if fin_abs.size > 0 else 0.0
-            ylims.append(max(1e-9, p98 * 1.35) if p98 > 0.0 else 1.0)
-        elif ctype not in ("eeg", "eog"):
-            p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 0.0
-            ylims.append(max(1e-9, p99 * 1.3) if p99 > 0.0 else 1.0)
+        if ctype == "eeg":
+            ylims.append(50.0)
         elif ctype == "eog":
-            p92 = float(np.percentile(fin_abs, 92)) if fin_abs.size > 0 else 100.0
-            ylims.append(max(100.0, min(150.0, p92 * 1.25)))
+            ylims.append(100.0)
         else:
-            p92 = float(np.percentile(fin_abs, 92)) if fin_abs.size > 0 else 50.0
-            ylims.append(max(50.0, min(85.0, p92 * 1.25)))
+            if n_s > 0:
+                abs_s = np.abs(w_uv[ci, ::stride])
+                fin_abs = abs_s[np.isfinite(abs_s)]
+            else:
+                fin_abs = np.empty(0, dtype=np.float32)
+
+            # Strided percentile auto-scaling keeps transient electrode-pop artifacts from flattening auxiliary traces.
+            if ctype == "emg":
+                p88 = float(np.percentile(fin_abs, 88)) if fin_abs.size > 0 else 15.0
+                ylims.append(max(15.0, min(40.0, p88 * 1.3)))
+            elif ctype == "ecg":
+                p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 200.0
+                ylims.append(max(100.0, min(5000.0, p99 * 1.3)))
+            elif ctype == "resp":
+                p98 = float(np.percentile(fin_abs, 98)) if fin_abs.size > 0 else 0.0
+                ylims.append(max(1e-9, p98 * 1.35) if p98 > 0.0 else 1.0)
+            else:
+                p99 = float(np.percentile(fin_abs, 99)) if fin_abs.size > 0 else 0.0
+                ylims.append(max(1e-9, p99 * 1.3) if p99 > 0.0 else 1.0)
 
         if on_channel_done is not None:
             cname = ch_names[ci] if ch_names and ci < len(ch_names) else f"Ch {ci + 1}"

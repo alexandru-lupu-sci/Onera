@@ -1,6 +1,6 @@
 # Onera EEG Analysis Suite
 
-**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing and artifacts rejection, and **non-destructive EEG/PSG marker inspection, batch editing, and format conversion**! (Interactive ERPs coming soon!)
+**Onera** is a **fast and interactive** desktop suite for a wide variety of **EEG analysis**. Featuring **automated / manual sleep staging**, analysis of **Pre-Awakening states** including hypnograms / power spectral analysis (PSD) / spectrograms / automated pre-processing & artifact rejection, and **non-destructive EEG/PSG marker inspection, batch editing, and format conversion**! (Interactive ERPs coming soon!)
 Built for researchers and students using EEG; it is very interactive and intuitive - fast reliable sleep scoring and complex analysis now accessible to everyone!
 Using validated peer-reviewed state-of-the-art Python libraries like MNE-Python and YASA.
 Runs locally (100% private) on Windows and macOS with a simple launcher. Open-source and completely free to use!
@@ -13,12 +13,12 @@ Runs locally (100% private) on Windows and macOS with a simple launcher. Open-so
 
 ## What's Included
 
-Launching Onera opens **Onera Hub**, a central launcher where you can open all available tools in its own desktop window or in your web browser, create a Desktop shortcut, and update the suite when a new version is released.
+Launching Onera opens **Onera Hub**, a central launcher where you can open each tool in its own desktop window or in your web browser, create a Desktop shortcut, and update the suite when a new version is released.
 
 ### **Onera SleepScorer** — Interactive & intuitive automated/manual sleep scoring matching or surpassing top sleep scorers
 - **Automated Sleep Scoring** with *YASA's machine learning model* adapted to be interactive with **Human-in-the-Process capability**. Set the confidence threshold for YASA; all epochs falling under it will be flagged for you to review and manually edit if needed.
   - **Multiple Electrode Consensus:** Similar to researchers comparing their scored night, ask YASA to compare its results across multiple electrodes.
-- **Two-Scorer Consensus:** Upload two sleep scored files, you and colleague made, of the same night, quickly compare differences and edit the file! You can check YASA's probabilities too as a 3rd opinion.
+- **Two-Scorer Consensus:** Upload two sleep-scored files of the same night (for example, scored by you and a colleague) to quickly compare differences and resolve them! You can also run YASA's probabilities as a 3rd opinion.
 - **Manual Sleep Scoring**: Score nights manually in a fast and interactive way - progressively creating the hypnogram of the night.
 - **Many supported input and output File Formats:**
   - **Input:** EEG/PSG (`.vhdr`, `.edf`, `.bdf`, `.fif`, `.fif.gz`, `.set`, `.gdf`); Scoring & Events (`.Markers`, `.vmrk`, `.tsv`, `.csv`, `.txt`, `.onera.json`)
@@ -27,15 +27,15 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
 
 
 ### **Onera Pre-Awakening** — Analysis of pre-awakening states
-- **Import data:** EEG, markers files and sleep stages files across multiple formats.
+- **Import data:** EEG, marker files, and sleep-stage files across multiple formats.
 - **Pre-processing & Artifacts:** Set your own filters for the pre-processing (low/high pass, notch, references) and your own rejection criteria for *max EMG amplitude*, *max voltage step*, *max EEG amplitude* and *minimum EEG flatline*. Artifact rejection is automatic, shows before/after PSD and stats for the rejection.
 - **Main capabilities:** 
-  - Choose the window you want to analyse (default: 10min before each selected Marker (e.g. awakening marker)).
+  - Choose the window you want to analyze (default: 10 min before each selected marker, e.g., awakening marker).
   - **Sleep Stages data**: Table with how many epochs spent in each sleep stage in each window. Export to .csv/.xlsx.
-  - **Hypnograms:** Edit displayed markers, exportable image as PNG.
-   - **Time-Frequency Spectrograms**: Choose which electrodes (incl. mean across electrodes), STFT window size, max displayed frequency and colormaps. Exportable as PNG.
-   - **Night Macro-Architecture Data:** Total sleep time, Time in bed, Sleep efficiency, Fragmentation index, Time to first sleep epoch, % of each sleep stage across night...
-   - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical EEG (SWA, Spindles) or Classic EEG frequency bands. **Aperiodic 1/f Decomposition**. Table and image exportable.
+  - **Hypnograms:** Edit displayed markers, exportable as PNG/SVG.
+  - **Time-Frequency Spectrograms**: Choose which electrodes (incl. mean across electrodes), STFT window size, max displayed frequency and colormaps. Exportable as PNG/SVG.
+  - **Night Macro-Architecture Data:** Total sleep time, Time in bed, Sleep efficiency, Fragmentation index, Time to first sleep epoch, % of each sleep stage across night...
+  - **Spectral Power Analysis PSD:** In **Absolute (μV²)** or **Relative (%)** metrics. Mean/median epoch aggregation. Clinical Sleep (SWA, Spindles) or Standard EEG frequency bands. **Aperiodic 1/f Decomposition**. Table and image exportable (PNG/SVG).
    - **Time-Course Trajectory:** Bandpower Evolution, Arousal & Depth Ratios.
    - **Hemispheric Asymmetry & Anterior-Posterior Gradients**
    - **Scalp Topography (Topomaps):** 
@@ -47,7 +47,7 @@ Launching Onera opens **Onera Hub**, a central launcher where you can open all a
 
 ### **Onera MarkerEditor** — Non-destructive marker inspection, batch editing, and format conversion
 - **Edit / Remove Markers:** Load one or multiple files and rename the markers (e.g. if mislabeled, or want to convert S1 to N1).
-- **Non-destructive:** The input fulter remains untouched - read-only.
+- **Non-destructive:** The input folder remains untouched — read-only.
 - **Export / Convert:** Easily apply your edits across multiple files at once and export to the folder of your choice. You can also export to a different format (conversion).
 
 For full algorithmic, signal-processing, sleep-scoring, and marker-editing technical details, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
@@ -65,7 +65,7 @@ For full algorithmic, signal-processing, sleep-scoring, and marker-editing techn
      Files cloned with `git` do not receive the macOS browser quarantine flag, so `macOS/Onera.command` opens on the first double-click with no Gatekeeper popup.
 
 2. **Launch according to your computer's OS:**
-   - **Windows:** Open the `Windows` folder and double-click `Onera.bat`. *(If you skipped unblocking the `.zip` and see "Windows protected your PC", click **More info** -> **Run anyway** — first launch only; `Onera.bat` unblocks the folder automatically.)*
+   - **Windows:** Open the `Windows` folder and double-click `Onera.bat`. *(If you skipped unblocking the `.zip` and see "Windows protected your PC", click **More info** -> **Run anyway** — first launch only; `Onera.bat` unblocks the folder automatically. See [`Windows/FIRST_LAUNCH_WINDOWS.txt`](Windows/FIRST_LAUNCH_WINDOWS.txt).)*
    - **macOS:** Open the `macOS` folder and double-click `Onera.command`. If you downloaded the `.zip` in a browser and Gatekeeper blocks the first launch (see [`macOS/FIRST_LAUNCH_MACOS.txt`](macOS/FIRST_LAUNCH_MACOS.txt)):
      1. Click **Done** *(not Move to Trash)* -> **System Settings -> Privacy & Security** -> **Open Anyway** *(on macOS 14 and earlier, Right-click -> **Open** works directly)*; **or**
      2. Run once via **Terminal** (`bash <drag Onera.command>` or `xattr -cr <drag Onera folder>`) — especially helpful on university/managed Macs.
@@ -74,7 +74,7 @@ For full algorithmic, signal-processing, sleep-scoring, and marker-editing techn
 
    On the first launch, the program automatically downloads Python (if needed) and installs Onera's scientific dependencies via `uv` into a local `.venv` folder inside `Onera`. The process might take 1-2 minutes, please don't close anything — **Onera Hub** (the launcher) will automatically open.
 
-3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for an easier one-click access, or click **Update Now** whenever a new release is available. Enjoy!
+3. **Start analyzing:** You are all set! From **Onera Hub**, launch the program you want in a standalone desktop window or in your browser. You can also click **Create Desktop Shortcut** inside the Hub for easy one-click access, or click **Update Now** whenever a new release is available. Enjoy!
 
 > **Demo Recording Included (`sample_data/`):** Onera comes with a synthetic 2-hour (100 Hz) polysomnography recording ([`sample_data/Demo_Sleep_2h.edf`](sample_data/Demo_Sleep_2h.edf)) and matching pre-scored hypnogram/events file ([`sample_data/Demo_Sleep_2h_scored.Markers`](sample_data/Demo_Sleep_2h_scored.Markers)) — ready to load directly into **Onera SleepScorer**, **Onera Pre-Awakening**, and **Onera MarkerEditor** for testing.
 

@@ -1,0 +1,52 @@
+Onera on Windows — First-Launch Guide
+====================================
+
+Why Windows SmartScreen may show a warning on Onera.bat
+------------------------------------------------------
+When you download a ZIP file in a web browser, Windows attaches a hidden
+"Mark-of-the-Web" (Zone.Identifier) tag to the extracted files. Because Onera
+is free, open-source academic software without a paid code-signing certificate,
+Windows Defender SmartScreen may display:
+
+  "Windows protected your PC"
+
+This check happens only once: on its first run, Onera.bat automatically removes
+the Mark-of-the-Web from the Onera folder so every future launch opens cleanly.
+
+
+Option 1 — Run anyway (fastest if you already extracted the ZIP)
+----------------------------------------------------------------
+1. Open the Windows folder and double-click Onera.bat.
+2. When "Windows protected your PC" appears, click "More info", then click
+   "Run anyway".
+3. First-time setup downloads uv, Python 3.13, and Onera's scientific libraries
+   into a local .venv folder (takes 1-2 minutes), then opens Onera Hub
+   automatically. Please do not close the setup window while it finishes.
+
+
+Option 2 — Unblock the ZIP before extracting (no SmartScreen popup)
+-------------------------------------------------------------------
+1. Right-click Onera-v1.0.0.zip -> Properties.
+2. At the bottom of the General tab, check "Unblock" -> click OK.
+3. Extract the ZIP and double-click Windows\Onera.bat.
+
+
+Option 3 — Unblock via PowerShell (helpful on university/managed PCs)
+---------------------------------------------------------------------
+1. Open the extracted Onera folder in File Explorer.
+2. Right-click inside the folder -> Open in Terminal (or open PowerShell in
+   the Onera folder) and run:
+
+     Get-ChildItem -Recurse | Unblock-File
+
+3. Double-click Windows\Onera.bat.
+
+
+Tip for future installs & quick access
+--------------------------------------
+- Cloning Onera via Git avoids the browser Mark-of-the-Web altogether:
+
+    git clone https://github.com/alexandru-lupu-sci/Onera.git
+
+- Once Onera Hub opens, click "Create Desktop Shortcut" in the bottom-left
+  footer to place a one-click Onera shortcut on your Desktop.

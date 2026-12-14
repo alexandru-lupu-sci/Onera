@@ -33,10 +33,17 @@ jobs:
             --exclude='__pycache__/' \
             --exclude='*.py[cod]' \
             --exclude='.pytest_cache/' \
+            --exclude='.ruff_cache/' \
+            --exclude='.mypy_cache/' \
             --exclude='.onera_sessions/' \
             --exclude='.onera_prefs.json' \
+            --exclude='.onera_prefs_*.tmp' \
+            --exclude='.onera_write_probe_*.tmp' \
+            --exclude='.onera_tmp_*' \
+            --exclude='.onera_bv_tmp_*' \
             --exclude='.onera_backups/' \
             --exclude='*.onera.json' \
+            --exclude='onera_exports/' \
             --exclude='Downloads/' \
             --exclude='GEMINI.md' \
             --exclude='*.log' \
@@ -47,20 +54,30 @@ jobs:
             --exclude='Onera-*.zip' \
             ./ "${STAGE_DIR}/"
 
-          # Enforce required line endings and +x bits on launchers inside the ZIP
+          # Enforce required line endings and +x bits on launchers and first-launch guides inside the ZIP
           python3 - "${STAGE_DIR}" <<'PY'
-          import os
           import stat
           import sys
           from pathlib import Path
 
           stage = Path(sys.argv[1])
-          for bat in stage.rglob("*.bat"):
-              raw = bat.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-              bat.write_bytes(raw)
-          for cmd in list(stage.rglob("*.command")) + list(stage.rglob("*.sh")):
-              raw = cmd.read_bytes().replace(b"\r\n", b"\n")
-              cmd.write_bytes(raw)
+          crlf_targets = list(stage.rglob("*.bat")) + list(stage.rglob("*.cmd"))
+          win_dir = stage / "Windows"
+          if win_dir.is_dir():
+              crlf_targets.extend(win_dir.glob("*.txt"))
+          for path in crlf_targets:
+              raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+              path.write_bytes(raw)
+
+          lf_exec_targets = list(stage.rglob("*.command")) + list(stage.rglob("*.sh"))
+          lf_text_targets = list(lf_exec_targets)
+          mac_dir = stage / "macOS"
+          if mac_dir.is_dir():
+              lf_text_targets.extend(mac_dir.glob("*.txt"))
+          for path in lf_text_targets:
+              raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+              path.write_bytes(raw)
+          for cmd in lf_exec_targets:
               cmd.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
           PY
 
@@ -72,6 +89,7 @@ jobs:
             apps/Onera_MarkerEditor.py \
             onera_common/__init__.py \
             onera_common/dialog_picker.py \
+            onera_common/path_safety.py \
             onera_common/paths.py \
             onera_common/server.py \
             onera_common/updates.py \
@@ -96,6 +114,7 @@ jobs:
             onera_preawakening/backend.py \
             onera_prefs.py \
             Windows/Onera.bat \
+            Windows/FIRST_LAUNCH_WINDOWS.txt \
             macOS/Onera.command \
             macOS/FIRST_LAUNCH_MACOS.txt \
             assets/onera_icon.ico \
@@ -121,28 +140,76 @@ jobs:
           echo "Built ${ZIP_NAME}:"
           unzip -Z1 "${ZIP_NAME}"
           echo "--- Launcher permissions in ZIP ---"
-          unzip -Z "${ZIP_NAME}" 'macOS/*.command' 'Windows/*.bat'
-          python3 - "${ZIP_NAME}" <<'PY'
+          unzip -Z "${ZIP_NAME}" 'macOS/*.command' 'macOS/*.txt' 'Windows/*.bat' 'Windows/*.txt'
+          python3 - "${ZIP_NAME}" "${TAG}" <<'PY'
+          import re
           import stat
           import sys
+          import tomllib
           import zipfile
 
           zip_path = sys.argv[1]
+          tag_version = sys.argv[2].strip().lstrip("vV")
+          forbidden_prefixes = (
+              ".git/",
+              ".github/",
+              ".venv/",
+              "__pycache__/",
+              ".pytest_cache/",
+              ".ruff_cache/",
+              ".mypy_cache/",
+              ".onera_sessions/",
+              ".onera_backups/",
+              "Downloads/",
+              ".vscode/",
+              "onera_exports/",
+          )
+          forbidden_names = {".onera_prefs.json", "GEMINI.md", ".DS_Store", "Thumbs.db", "desktop.ini"}
+
           with zipfile.ZipFile(zip_path, "r") as zf:
               names = set(zf.namelist())
-              for req in ("macOS/Onera.command", "macOS/FIRST_LAUNCH_MACOS.txt"):
+              for req in (
+                  "macOS/Onera.command",
+                  "macOS/FIRST_LAUNCH_MACOS.txt",
+                  "Windows/Onera.bat",
+                  "Windows/FIRST_LAUNCH_WINDOWS.txt",
+              ):
                   if req not in names:
                       raise SystemExit(f"Missing expected file in ZIP: {req}")
+
               for info in zf.infolist():
-                  if info.filename.endswith((".command", ".sh")):
+                  fn = info.filename
+                  if any(fn.startswith(pref) or f"/{pref}" in fn for pref in forbidden_prefixes):
+                      raise SystemExit(f"Forbidden directory entry in ZIP: {fn}")
+                  if fn.rsplit("/", 1)[-1] in forbidden_names:
+                      raise SystemExit(f"Forbidden file in ZIP: {fn}")
+
+                  if fn.endswith((".command", ".sh")):
                       mode = stat.S_IMODE(info.external_attr >> 16)
                       if info.create_system != 3 or (mode & 0o111) != 0o111:
                           raise SystemExit(
-                              f"ZIP entry {info.filename} lacks Unix executable bits "
+                              f"ZIP entry {fn} lacks Unix executable bits "
                               f"(create_system={info.create_system}, mode={oct(mode)})"
                           )
                       if b"\r" in zf.read(info):
-                          raise SystemExit(f"ZIP entry {info.filename} contains CR/CRLF line endings")
+                          raise SystemExit(f"ZIP entry {fn} contains CR/CRLF line endings")
+                  elif fn.startswith("macOS/") and fn.endswith(".txt"):
+                      if b"\r" in zf.read(info):
+                          raise SystemExit(f"ZIP entry {fn} contains CR/CRLF line endings")
+                  elif fn.endswith((".bat", ".cmd")) or (fn.startswith("Windows/") and fn.endswith(".txt")):
+                      raw = zf.read(info)
+                      stripped = raw.replace(b"\r\n", b"")
+                      if b"\n" in stripped or b"\r" in stripped:
+                          raise SystemExit(f"ZIP entry {fn} does not use pure CRLF line endings")
+
+              pyproj_ver = tomllib.loads(zf.read("pyproject.toml").decode("utf-8"))["project"]["version"]
+              if pyproj_ver != tag_version:
+                  raise SystemExit(f"pyproject.toml version {pyproj_ver!r} != tag {tag_version!r}")
+              cff_text = zf.read("CITATION.cff").decode("utf-8")
+              cff_match = re.search(r'(?m)^version:\s*["\']?([^"\'\r\n]+)["\']?', cff_text)
+              cff_ver = cff_match.group(1).strip() if cff_match else ""
+              if cff_ver != tag_version:
+                  raise SystemExit(f"CITATION.cff version {cff_ver!r} != tag {tag_version!r}")
           PY
 
       - name: Upload release ZIP to GitHub Release

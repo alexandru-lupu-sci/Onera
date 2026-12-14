@@ -51,35 +51,35 @@
       </div>
       <div id="header_features" class="about-panel hidden">
         <p class="about-lead">
-          Score 30-second sleep EEG/PSG epochs using YASA automated staging with targeted manual review, full manual scoring or two-scorer consensus
+          Score 30-second sleep EEG/PSG epochs using YASA automated staging with targeted manual review, full manual scoring, or two-scorer consensus.
         </p>
         <div class="about-grid">
           <div class="about-card">
             <div class="about-card-head">
               <span class="about-card-title">Import Formats</span>
             </div>
-            <p>Importing <code>.vhdr</code>, <code>BrainVision (.eeg + .vhdr)</code> <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, and <code>.gdf</code> recordings alongside companion <code>.vmrk</code>, BIDS <code>_events.tsv</code>, or embedded events.</p>
+            <p>Import BrainVision (<code>.vhdr</code>), <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, and <code>.gdf</code> recordings alongside companion <code>.vmrk</code>, BIDS <code>_events.tsv</code>, or embedded events.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
               <span class="about-card-title">Three Scoring Modes</span>
             </div>
-            <p><strong>Automated:</strong> Automated scoring (YASA)with human review of flagged epochs falling below the adjustable confidence threshold.</p>
+            <p><strong>Automated:</strong> Automated scoring (YASA) with human review of flagged epochs falling below the adjustable confidence threshold.</p>
             <p><strong>Manual:</strong> Interactive manual scoring with live visual representation of hypnogram.</p>
-            <p><strong>Two-Scorer Consensus:</strong> Two-Scorer Consensus with unweighted Cohen's κ, visual representation of differences and optional automated tie-breaker.</p>
+            <p><strong>Two-Scorer Consensus:</strong> Compare two scored nights with unweighted Cohen's κ, visual disagreement highlights, and an optional automated YASA tie-breaker.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
               <span class="about-card-title">Waveform &amp; Hypnogram Workspace</span>
             </div>
-            <p>Interactive hypnogram and Waveform, keyboard shortcuts for scoring, <code>75 µV</code> N3 slow-wave guides, waveform ruler, Auto-Advance to flagged epochs.</p>
+            <p>Interactive hypnogram and waveforms, keyboard shortcuts for scoring, <code>75 µV</code> N3 slow-wave guides, a waveform caliper ruler, and Auto-Advance to flagged epochs.</p>
           </div>
           <div class="about-card">
             <div class="about-card-head">
               <span class="about-card-title">Exports, Sidecars &amp; Downstream Stats</span>
             </div>
             <p><strong>Exports:</strong> AASM or R&amp;K outputs across <code>.Markers</code>, <code>.vmrk</code>, BIDS <code>_events.tsv</code>, MNE <code>_annotations.csv</code>, <code>_hypnogram.csv</code> or numeric <code>.txt</code>.</p>
-            <p><strong>Hypnogram images:</strong> 300 DPI .png / vector .svg APA 7th.</p>
+            <p><strong>Hypnogram images:</strong> 300 DPI PNG and vector SVG (including APA 7th style).</p>
           </div>
         </div>
         <div class="about-footer">
@@ -99,14 +99,14 @@
         <div class="field grow">
           <label class="field-label" for="data_dir_input">📂 <strong> Import:</strong> Raw EEG/PSG Data Path (.vhdr, .edf, .bdf, .fif, .set, .gdf):</label>
           <div class="onera-path-row">
-            <input id="data_dir_input" type="text" class="text-input" value="" placeholder="/path/to/raw_eeg_data" />
+            <input id="data_dir_input" type="text" class="text-input" value="" placeholder="Path to raw EEG/PSG folder" />
             <button type="button" id="browse_data_dir_btn" class="btn onera-browse-btn" data-browse-target="data_dir_input" data-browse-title="Select Raw EEG/PSG Data Folder">Browse</button>
           </div>
         </div>
         <div class="field grow">
           <label class="field-label" for="output_dir_input">📂 <strong> Export:</strong> Directory to save Scored Files:</label>
           <div class="onera-path-row">
-            <input id="output_dir_input" type="text" class="text-input" value="" placeholder="/path/to/scored_outputs" />
+            <input id="output_dir_input" type="text" class="text-input" value="" placeholder="Path to scored outputs folder" />
             <button type="button" id="browse_output_dir_btn" class="btn onera-browse-btn" data-browse-target="output_dir_input" data-browse-title="Select Output Directory">Browse</button>
           </div>
         </div>
@@ -242,7 +242,7 @@
               </div>
               <label class="check-label">
                 <input type="checkbox" id="exclude_forced_wake_chk" checked />
-                Not flag Wake epochs from previously selected Overrides & Ignore Intervals
+                Exclude Wake Overrides &amp; Ignore Intervals from flags
               </label>
             </div>
             <button type="button" id="run_auto_btn" class="btn btn-sage mode-action-btn">▶ Run Automated Sleep Scoring</button>
@@ -253,7 +253,7 @@
             <div class="mode-card-body">
               <div class="section-sub">Manual Scoring</div>
               <p class="mode-card-desc">
-                Manually Score 30s epochs using the Waveform Display Montage configured above.
+                Manually score 30s epochs using the Waveform Display Montage configured above.
               </p>
             </div>
             <button type="button" id="start_manual_btn" class="btn btn-sage mode-action-btn">▶ Start Manual Sleep Scoring</button>
@@ -321,7 +321,7 @@
                       </span>
                     </div>
                     <div class="field">
-                      <label class="field-label" for="cons_s1_label_input">Give a name ("Scorer 1" by default if nothing chosen):</label>
+                      <label class="field-label" for="cons_s1_label_input">Scorer 1 Name (defaults to "Scorer 1"):</label>
                       <input id="cons_s1_label_input" type="text" class="text-input" value="" placeholder="Scorer 1" maxlength="32" />
                     </div>
                   </div>
@@ -340,7 +340,7 @@
                       </span>
                     </div>
                     <div class="field">
-                      <label class="field-label" for="cons_s2_label_input">Give a name ("Scorer 2" by default if nothing chosen):</label>
+                      <label class="field-label" for="cons_s2_label_input">Scorer 2 Name (defaults to "Scorer 2"):</label>
                       <input id="cons_s2_label_input" type="text" class="text-input" value="" placeholder="Scorer 2" maxlength="32" />
                     </div>
                   </div>
@@ -360,7 +360,7 @@
                         Auto-resolve differences with YASA (≥ Confidence Threshold)
                       </label>
                     </div>
-                    <button type="button" id="run_consensus_btn" class="btn mode-action-btn">▶ Run Consensus Comparison</button>
+                    <button type="button" id="run_consensus_btn" class="btn btn-sage mode-action-btn">▶ Run Consensus Comparison</button>
                   </div>
                 </div>
                 <div id="cons_validation_note" class="cons-validation-note hidden" role="status"></div>
@@ -474,10 +474,9 @@
             </select>
             <div id="onera_wave_title" class="wave-title">30s Pre-Filtered Waveforms</div>
             <div class="wave-controls">
-              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG traces (Keys: ↑/↓ · EOG floored at ±100 µV · EMG/ECG/misc stay auto-scaled)">
-                <option value="0">Amp: Auto</option>
+              <select id="onera_amp_scale" class="onera-ctrl-sel" title="Amplitude scale for EEG traces (Keys: ↑/↓ · Default ±50 µV · EOG floored at ±100 µV · EMG/ECG/misc stay auto-scaled)">
                 <option value="35">±35 µV</option>
-                <option value="50">±50 µV</option>
+                <option value="50" selected>±50 µV</option>
                 <option value="75">±75 µV</option>
                 <option value="100">±100 µV</option>
                 <option value="150">±150 µV</option>
@@ -635,7 +634,7 @@
           <ul class="how-modes-list">
             <li><strong>START Marker:</strong> Marks every 30-second epoch whose midpoint precedes this marker as <strong>Wake</strong> (<code>W</code>). Leave as <em>(None)</em> if you don't want to use this feature.</li>
             <li><strong>Ignore Pair (Start → Stop):</strong> Marks every epoch whose midpoint falls between two markers as <strong>Wake</strong> (useful for nocturnal awakenings, dream reports, or sensor adjustments). Use <strong>+ Add Pair</strong> and <strong>− Remove Pair</strong> to define multiple intervals.</li>
-            <li><strong>Exclude forced Wake overrides from flags</strong> <em>(under Automated Scoring)</em>: Keeps overridden Wake epochs out of your flagged epochs to review.</li>
+            <li><strong>Exclude Wake Overrides &amp; Ignore Intervals from flags</strong> <em>(under Automated Scoring)</em>: Keeps overridden Wake epochs out of your flagged epochs to review.</li>
           </ul>
         </div>
 
@@ -643,7 +642,7 @@
           <div class="how-item-title">2. Channels &amp; Referencing</div>
           <p>These controls define which signals YASA reads for automated staging and which channels appear in the waveform viewer. Defaults are inferred automatically from header channel names.</p>
           <ul class="how-modes-list">
-            <li><strong>EEG Reference Channels:</strong> Subtracts the mean of the selected reference electrodes (typically mastoids such as <code>M1</code>/<code>M2</code> or <code>A1</code>/<code>A2</code>) from <strong>EEG channels only</strong>, leaving EOG and EMG untouched. When EEG channel names already include a hyphen (e.g., pre-referenced <code>C4-M1</code> or bipolar <code>F4-C4</code> / <code>Fpz-Cz</code>), Onera leaves this fiels blank by default to avoid double-referencing (clear it manually if your EEG was already referenced without hyphens).</li>
+            <li><strong>EEG Reference Channels:</strong> Subtracts the mean of the selected reference electrodes (typically mastoids such as <code>M1</code>/<code>M2</code> or <code>A1</code>/<code>A2</code>) from <strong>EEG channels only</strong>, leaving EOG and EMG untouched. When EEG channel names already include a hyphen (e.g., pre-referenced <code>C4-M1</code> or bipolar <code>F4-C4</code> / <code>Fpz-Cz</code>), Onera leaves this field blank by default to avoid double-referencing (clear it manually if your EEG was already referenced without hyphens).</li>
             <li><strong>Automated (YASA) Scoring Inputs (Primary EEG, EOG, EMG):</strong> Only <strong>Primary EEG Channel</strong> is required; adding optional <strong>EOG</strong> and <strong>EMG</strong> channels improves discrimination among <strong>Wake</strong>, <strong>N1</strong>, and <strong>REM</strong>.</li>
             <li><strong>Waveform Display Montage:</strong> Controls which traces are drawn during visual scoring and review across all three scoring modes without altering the automated YASA scoring inputs.</li>
             <li><strong>Sampling Rate (Hz)</strong> <em>(under Import)</em>: Auto-detected from the recording header; only adjust it if external or non-<code>.vhdr</code> marker sample positions were recorded at a different sampling rate.</li>
@@ -667,7 +666,7 @@
             <li><strong>Micro-Arousals (+MA):</strong> YASA predicts stages (<code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>) only and does not score micro-arousals. Tag <code>+MA</code> manually using the <strong>+ MA</strong> button or the <code>G</code> key.</li>
           </ul>
           <div class="how-subnote">
-            <strong>Why 60% is the default threshold:</strong> Across five candidate stages, <code>60%</code> means one stage holds a clear majority over alternatives. Because full-night YASA confidence typically averages around ~86%, a <code>60%</code> threshold isolates genuinely ambiguous transitions, noisy epochs, and borderline N1. Don't treat it as a 95% confidence level; setting it to <code>90–95%</code> flags most of the night even on already high-confidence epochs.
+            <strong>Why 60% is the default threshold:</strong> Across five candidate stages, <code>60%</code> means one stage holds a clear majority over alternatives. Because full-night YASA confidence typically averages around 86%, a <code>60%</code> threshold isolates genuinely ambiguous transitions, noisy epochs, and borderline N1. Don't treat it as a 95% confidence level; setting it to <code>90–95%</code> flags most of the night even on already high-confidence epochs.
           </div>
         </div>
 
@@ -675,9 +674,9 @@
           <div class="how-item-title">5. All Four Scoring Modes</div>
           <ul class="how-modes-list">
             <li><strong>Automated Scoring (YASA):</strong> Scores the full recording and queues epochs below your confidence threshold for targeted human review.</li>
-            <li><strong>Manual Scoring:</strong> Opens an unpopulated 30-second grid with your <strong>Waveform Display Montage</strong> so you can stage every epoch manually via toolbar buttons or shortcuts and passes automatically to the next epoch.</li>
+            <li><strong>Manual Scoring:</strong> Opens an unpopulated 30-second grid with your <strong>Waveform Display Montage</strong> so you can stage every epoch manually via toolbar buttons or shortcuts, automatically advancing to the next epoch.</li>
             <li><strong>Resume Session / Edit Scored File:</strong> Reloads a saved scoring (auto-detected from the output directory or loaded from <code>.Markers</code>, <code>.vmrk</code>, <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.json</code>). Choose <strong>Manual scoring (Resume)</strong> to edit saved stages directly, or <strong>Automated scoring with YASA (Resume)</strong> to overlay saved edits onto YASA probabilities and flags (click <strong>Restore saved YASA channels</strong> to match the original setup).</li>
-            <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Aligns two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), reports unweighted Cohen's κ, and flags disagreements for adjudication (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes include <strong><code>+MA</code> differences</strong>, <strong>YASA as 3rd opinion</strong>, and <strong>Auto-resolve ties with YASA</strong> above your Confidence Threshold.</li>
+            <li><strong>Two-Scorer Consensus Mode</strong> <em>(expandable panel at the bottom)</em>: Aligns two independent scorings (<strong>Scorer 1</strong> and <strong>Scorer 2</strong>), reports unweighted Cohen's κ, and flags disagreements for adjudication (unresolved epochs default to <strong>Scorer 1</strong> on export). Optional checkboxes include <strong>Flag <code>+MA</code> differences</strong>, <strong>Run YASA as 3rd opinion</strong>, and <strong>Auto-resolve differences with YASA</strong> (at or above your Confidence Threshold).</li>
           </ul>
         </div>
       </div>

@@ -1,7 +1,4 @@
 @echo off
-:: Onera Windows launcher: bootstraps uv and .venv on first run, then starts Onera Hub.
-:: Clear Windows Zone.Identifier Mark-of-the-Web on downloaded ZIP extracts so scripts/binaries aren't blocked.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0..' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions','.onera_backups','Downloads' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File" >nul 2>nul
 setlocal
 chcp 65001 >nul 2>&1
 set "PYTHONUTF8=1"
@@ -13,6 +10,9 @@ if errorlevel 1 (
     echo [ERROR] Could not switch to the Onera folder.
     goto :fail
 )
+
+:: Clear Windows Zone.Identifier Mark-of-the-Web on downloaded ZIP extracts so scripts/binaries aren't blocked.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "if ((Get-Item -LiteralPath ($env:ONERA_ROOT + '\Windows\Onera.bat') -Stream Zone.Identifier -ErrorAction SilentlyContinue) -or (Get-Item -LiteralPath ($env:ONERA_ROOT + '\apps\Onera_Hub.py') -Stream Zone.Identifier -ErrorAction SilentlyContinue) -or (Get-Item -LiteralPath ($env:ONERA_ROOT + '\pyproject.toml') -Stream Zone.Identifier -ErrorAction SilentlyContinue)) { Get-ChildItem -LiteralPath $env:ONERA_ROOT -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '.venv','.git','.onera_sessions','.onera_backups','Downloads' } | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue } else { $_ } } | Unblock-File }" >nul 2>nul
 
 if exist "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" (
     start "" /D "%ONERA_ROOT%" /B "%ONERA_ROOT%\.venv\Scripts\pythonw.exe" "%ONERA_ROOT%\apps\Onera_Hub.py" %*

@@ -43,83 +43,134 @@
     var bodyEl = $("scoring_how_body");
     if (!titleEl || !bodyEl) return;
     var sess = state.session;
-    var waveDisplayLine =
-      "<li><strong>Waveforms &amp; Layout:</strong> Traces stay at the recording's native sampling rate with zero-phase clinical bandpass filters (no notch filter). Scale EEG from <code>Auto</code> or <code>±35</code>–<code>±200 µV</code> with <code>↑</code> / <code>↓</code> (EOG stays floored at <code>±100 µV</code> so eye movements never clip), switch <strong>30s / 60s / 90s</strong> windows or <strong>1 Col / 2 Col</strong> layout, toggle <strong>75 µV Guide</strong> for <code>±37.5 µV</code> AASM N3 slow-wave lines on EEG leads, drag horizontally to pan, and manage rows with <strong>+ Channel</strong>, row <code>×</code>, or left-grip drag.</li>";
-    var waveRulerLine =
-      "<li><strong>Caliper Ruler:</strong> Toggle <strong>Ruler</strong> (or <code>Alt</code> + Drag for a quick measurement; <code>Esc</code> clears) to open the 3× magnifier and read <code>Δt</code> (s), frequency (Hz), peak-to-peak (<code>PTP</code>), and <code>ΔV</code> (µV). In Ruler mode, endpoints snap to nearby trace peaks and troughs automatically—hold <code>Alt</code> for free aim or <code>Shift</code> for fine precision.</li>";
+    var fsBullet =
+      "<li><strong>Enter Full Screen first:</strong> Click <strong>⛶ Full Screen</strong> in the top toolbar for a larger view of both the hypnogram and waveforms. Press <code>Esc</code> anytime to exit.</li>";
+    var hypnoMoveSelectBullet =
+      "<li><strong>Move, zoom, and select:</strong> Scroll to zoom in or out, and drag to move left or right (double-click or click <strong>Full Night</strong> to reset). Click any epoch dot to view its signal in the waveform below.</li>";
+    var hypnoMultiSelectBullet =
+      "<li><strong>Select multiple epochs:</strong> Hold <code>Shift</code> and drag a selection box over several epochs (or click <strong>Box Select</strong>), or hold <code>Ctrl</code> (<code>Cmd</code> on macOS) and click epochs one by one. Press <code>X</code> to unselect.</li>";
+    var sharedShortcutBullets =
+      "<li><strong>Navigation &amp; editing:</strong> <code>←</code> / <code>→</code> = Previous / Next epoch · <code>X</code> = Unselect · <code>Backspace</code> or <code>Ctrl+Z</code> (<code>Cmd+Z</code> on macOS) = Revert last edit.</li>" +
+      "<li><strong>Waveform &amp; selection:</strong> <code>↑</code> / <code>↓</code> = Amplitude scale · <code>Alt</code> + Drag (<code>Option</code> + Drag on macOS) = Quick Ruler · <code>Shift</code> + Drag = Selection box · <code>Ctrl</code> + Click (<code>Cmd</code> + Click on macOS) = Multi-select.</li>";
+    var waveformToolsSection =
+      "<div class='how-item'>" +
+        "<div class='how-item-title'>4. Waveform Tools</div>" +
+        "<ul class='how-modes-list'>" +
+          "<li><strong>Amplitude Scale (<code>↑</code> / <code>↓</code>):</strong> Changes the vertical scale of EEG traces (<code>±35</code> to <code>±200 µV</code>, default <code>±50 µV</code>). Press <code>↑</code> to make waves taller and <code>↓</code> to make them smaller.</li>" +
+          "<li><strong>75 µV Guide:</strong> Displays dashed reference lines at <code>±37.5 µV</code> (75 µV peak-to-peak) on EEG channels to help check slow waves for N3.</li>" +
+          "<li><strong>Ruler:</strong> Click <strong>Ruler</strong> and drag across a wave to measure duration (s), frequency (Hz), and amplitude (µV) with a zoom loupe. Endpoints snap to nearby peaks and troughs (hold <code>Shift</code> for fine control, or <code>Alt</code> / <code>Option</code> to turn off snapping). You can also hold <code>Alt</code> (<code>Option</code> on macOS) and drag directly on the waveform for a quick measurement. Press <code>Esc</code> to clear it.</li>" +
+        "</ul>" +
+      "</div>";
+    var finishTip =
+      "<div class='how-tip'><strong>When finished:</strong> Exit Full Screen (<code>Esc</code>) and scroll down to <strong>Export</strong> to save your scored file.</div>";
+
     if (sess && sess.is_manual_mode) {
       var resumeNameStr = sess.resumed_from ? (sess.resumed_from.filename || sess.resumed_from) : "";
-      var manualOverview = resumeNameStr
-        ? ("<p>Saved stages from <code>" + escHtml(resumeNameStr) + "</code> are loaded onto the 30-second timeline for visual review and editing.</p>")
-        : "<p>The recording is divided into 30-second epochs (<code>LightsOff</code> and <code>Ignore</code> intervals pre-filled as <code>W</code>, remaining epochs <code>UNS</code>) ready for visual staging.</p>";
+      var manualIntro = resumeNameStr
+        ? ("<p>Saved scores from <code>" + escHtml(resumeNameStr) + "</code> are loaded onto the 30-second timeline. Now you can review or edit any epoch.</p>")
+        : "<p>The entire night is split into 30-second epochs, ready for manual scoring (any selected START marker or Ignore intervals are pre-filled as <code>W</code>, and the rest start as <code>UNS</code>).</p>";
       titleEl.textContent = "Manual Sleep Scoring";
       bodyEl.innerHTML =
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Overview</div>" +
-          manualOverview +
-          "<p>Tag 3–14 s micro-arousals on any epoch with <strong>+ MA</strong> or <code>G</code> (<code>S4</code> is available from the top toolbar for R&amp;K staging).</p>" +
+          "<div class='how-item-title'>1. Getting Started</div>" +
+          manualIntro +
+          "<ul class='how-modes-list'>" +
+            fsBullet +
+          "</ul>" +
         "</div>" +
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Workflow &amp; controls</div>" +
-          "<ol class='how-modes-list'>" +
-            "<li>Click any epoch on the hypnogram, step epoch-by-epoch with <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong> (<code>←</code> / <code>→</code>), or jump to unscored (<code>UNS</code>) epochs with <strong>◀ Prev Unscored</strong> / <strong>▶ Next Unscored</strong>.</li>" +
-            waveDisplayLine +
-            waveRulerLine +
-            "<li>Assign stages via toolbar buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA; <code>S4</code> is toolbar-only). With <strong>Auto-Advance</strong> checked, assigning a single epoch's stage moves to the next epoch automatically; toggling <strong>+ MA</strong> (<code>G</code>) or batch-editing multiple epochs never auto-advances.</li>" +
-            "<li>Open <strong>Export</strong> below when staging is complete.</li>" +
-          "</ol>" +
+          "<div class='how-item-title'>2. Navigating the Hypnogram</div>" +
+          "<ul class='how-modes-list'>" +
+            hypnoMoveSelectBullet +
+            "<li><strong>Unscored epochs (<code>UNS</code>):</strong> All epochs are visible on the hypnogram right away. Unscored epochs sit on the bottom row until you assign a stage, and you can jump between them with <strong>◀ Prev Unscored</strong> / <strong>▶ Next Unscored</strong>.</li>" +
+            "<li><strong>Move left or right:</strong> Press <code>←</code> / <code>→</code> (or click <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong>) to step through neighboring epochs one by one.</li>" +
+            hypnoMultiSelectBullet +
+          "</ul>" +
         "</div>" +
-        "<div class='how-tip'><strong>Tip:</strong> Batch-stage multiple epochs using <strong>Box Select</strong>, <code>Shift</code> + Drag, or <code>Ctrl/Cmd</code> + Click on the hypnogram (<code>X</code> clears selection), and use <strong>↩️ Revert</strong> (<code>Backspace</code> / <code>Ctrl/Cmd+Z</code>) to undo.</div>";
+        "<div class='how-item'>" +
+          "<div class='how-item-title'>3. Scoring &amp; Keyboard Shortcuts</div>" +
+          "<p>You can score epochs with the stage buttons in the top bar, or use keyboard shortcuts (recommended for faster scoring). In Full Screen mode, click <strong>⌨ Keys</strong> to show or hide the shortcut legend at any time.</p>" +
+          "<ul class='how-modes-list'>" +
+            "<li><strong>Auto-Advance:</strong> Once you score a single epoch, Onera automatically moves to the next epoch (uncheck <strong>Auto-Advance</strong> to stay in place). Adding <strong>+ MA</strong> or scoring multiple epochs at once does not jump ahead.</li>" +
+            "<li><strong>Stages:</strong> <code>0</code> = W · <code>1</code> = N1 · <code>2</code> = N2 · <code>3</code> = N3 · <code>5</code> = REM · <code>F</code> = ART · <code>G</code> = + MA <em>(<code>S4</code> is on the top bar for R&amp;K)</em>.</li>" +
+            sharedShortcutBullets +
+          "</ul>" +
+        "</div>" +
+        waveformToolsSection +
+        finishTip;
     } else if (sess && sess.is_consensus_mode) {
       var cons = sess.consensus || {};
       var s1Lbl = escHtml(cons.scorer1_label || "Scorer 1");
       var s2Lbl = escHtml(cons.scorer2_label || "Scorer 2");
       var yasaConsensusNote = "";
       if (cons.auto_resolve_yasa) {
-        yasaConsensusNote = " Because <strong>Auto-resolve ties with YASA</strong> is enabled, stage conflicts where YASA matches one scorer at or above the Confidence Threshold are settled automatically (agreed epochs are never overridden), and YASA probabilities appear in the right sidebar.";
+        yasaConsensusNote = " Disagreements where YASA matched one scorer at or above your confidence threshold were resolved automatically, and YASA's probabilities are shown on the right.";
       } else if (sess.has_yasa) {
-        yasaConsensusNote = " Because <strong>YASA 3rd opinion</strong> is enabled, YASA probabilities appear in the right sidebar for reference without overriding agreed epochs.";
+        yasaConsensusNote = " YASA's probabilities are shown on the right as a third opinion.";
       }
       titleEl.textContent = "Two-Scorer Consensus";
       bodyEl.innerHTML =
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Overview</div>" +
-          "<p><strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> are aligned epoch-by-epoch, reporting unweighted <strong>Cohen's κ</strong> and <strong>% agreement</strong> across jointly scored epochs (<code>UNS</code> excluded; <code>ART</code> included). Only disagreements are flagged for adjudication" + (cons.flag_ma_diffs ? ", including <code>+MA</code> differences." : ".") + yasaConsensusNote + "</p>" +
-          "<p>Imported <code>+MA</code> flags merge across both scorers (" + s1Lbl + " ∪ " + s2Lbl + "); <code>+MA</code> mismatches are queued " + (cons.flag_ma_diffs ? "because <strong>Flag +MA differences</strong> is enabled." : "only if <strong>Flag +MA differences</strong> was enabled.") + " On the hypnogram, <strong>" + s2Lbl + "</strong>'s stage appears as a dashed ghost trace wherever it differs from the current consensus stage.</p>" +
+          "<div class='how-item-title'>1. Getting Started</div>" +
+          "<p><strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> have been compared epoch by epoch, with agreement (%) and Cohen's κ shown on the right. Epochs where they disagree are flagged for manual review" + (cons.flag_ma_diffs ? ", including <code>+MA</code> differences." : ".") + yasaConsensusNote + "</p>" +
+          "<ul class='how-modes-list'>" +
+            fsBullet +
+          "</ul>" +
         "</div>" +
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Workflow &amp; controls</div>" +
-          "<ol class='how-modes-list'>" +
-            "<li>Jump between disagreements with <strong>◀ Prev Flag</strong> / <strong>▶ Next Flag</strong>, or step epoch-by-epoch with <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong> (<code>←</code> / <code>→</code>). By default, only flagged, resolved, <code>ART</code>, and <code>+MA</code> epochs show clickable dots on the hypnogram; check <strong>Show All Epochs</strong> to reveal and select agreed epochs too.</li>" +
-            waveDisplayLine +
-            waveRulerLine +
-            "<li>Review both scorers' labels in the right sidebar" + (sess.has_yasa ? " alongside YASA's probabilities" : "") + ", then click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong>—or press a stage key (<code>0</code>–<code>3</code>, <code>5</code>, <code>F</code>, <code>G</code>; <code>S4</code> on toolbar)—to settle the epoch. With <strong>Auto-Advance</strong> checked, resolving a single epoch jumps to the next unresolved disagreement; toggling <strong>+ MA</strong> (<code>G</code>) or batch-editing multiple epochs never auto-advances.</li>" +
-            "<li>Open <strong>Export</strong> below when adjudication is complete.</li>" +
-          "</ol>" +
+          "<div class='how-item-title'>2. Navigating the Hypnogram</div>" +
+          "<ul class='how-modes-list'>" +
+            hypnoMoveSelectBullet +
+            "<li><strong>Disagreements (red):</strong> Red dots mark epochs where <strong>" + s1Lbl + "</strong> and <strong>" + s2Lbl + "</strong> disagreed, and <strong>" + s2Lbl + "</strong>'s stage appears as a dashed line wherever it differs. The panel on the right shows both scorers' labels" + (sess.has_yasa ? " alongside YASA's probabilities" : "") + ".</li>" +
+            "<li><strong>Move left or right:</strong> Press <code>←</code> / <code>→</code> (or click <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong>) to step through neighboring epochs, or use <strong>◀ Prev Flag</strong> / <strong>▶ Next Flag</strong> to jump between disagreements. You do not need to enable <strong>Show All Epochs</strong> to move left or right.</li>" +
+            "<li><strong>Show All Epochs:</strong> Only disagreed and edited epochs show clickable dots by default. Check <strong>Show All Epochs</strong> to display and click agreed epochs on the hypnogram too.</li>" +
+            hypnoMultiSelectBullet +
+          "</ul>" +
         "</div>" +
-        "<div class='how-tip'><strong>Tip:</strong> Unresolved disagreements default to <strong>" + s1Lbl + "</strong> on export. Batch-resolve epochs with <strong>Box Select</strong>, <code>Shift</code> + Drag, or <code>Ctrl/Cmd</code> + Click on the hypnogram (<code>X</code> clears selection), and use <strong>↩️ Revert</strong> (<code>Backspace</code> / <code>Ctrl/Cmd+Z</code>) to undo.</div>";
+        "<div class='how-item'>" +
+          "<div class='how-item-title'>3. Scoring &amp; Keyboard Shortcuts</div>" +
+          "<p>To settle an epoch, click <strong>Accept " + s1Lbl + "</strong> or <strong>Accept " + s2Lbl + "</strong> on the right, use the stage buttons in the top bar, or use keyboard shortcuts (recommended for faster review). In Full Screen mode, click <strong>⌨ Keys</strong> to show or hide the shortcut legend at any time.</p>" +
+          "<ul class='how-modes-list'>" +
+            "<li><strong>Auto-Advance:</strong> Once you settle a single epoch, Onera automatically jumps to the next unresolved disagreement (uncheck <strong>Auto-Advance</strong> to stay in place). Adding <strong>+ MA</strong> or editing multiple epochs at once does not jump ahead.</li>" +
+            "<li><strong>Stages:</strong> <code>0</code> = W · <code>1</code> = N1 · <code>2</code> = N2 · <code>3</code> = N3 · <code>5</code> = REM · <code>F</code> = ART · <code>G</code> = + MA <em>(<code>S4</code> is on the top bar for R&amp;K)</em>.</li>" +
+            sharedShortcutBullets +
+          "</ul>" +
+        "</div>" +
+        waveformToolsSection +
+        "<div class='how-tip'><strong>When finished:</strong> Unresolved disagreements default to <strong>" + s1Lbl + "</strong> on export. Exit Full Screen (<code>Esc</code>) and scroll down to <strong>Export</strong> to save your scored file.</div>";
     } else {
       var resumedAutoName = (sess && sess.resumed_from) ? (sess.resumed_from.filename || sess.resumed_from) : "";
-      var resumedAuto = resumedAutoName ? (" Saved edits from <code>" + escHtml(resumedAutoName) + "</code> are overlaid onto YASA's predictions.") : "";
+      var resumedAuto = resumedAutoName ? (" Saved edits from <code>" + escHtml(resumedAutoName) + "</code> are loaded on top of YASA's scores.") : "";
       titleEl.textContent = "Automated Sleep Scoring (YASA)";
       bodyEl.innerHTML =
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Overview</div>" +
-          "<p>YASA has scored every 30-second epoch, and epochs below your confidence threshold are flagged on the hypnogram for manual review." + resumedAuto + "</p>" +
-          "<p>YASA predicts five stages (<code>W</code>, <code>N1</code>, <code>N2</code>, <code>N3</code>, <code>REM</code>) only — tag micro-arousals manually with <strong>+ MA</strong> button or <code>G</code> key.</p>" +
+          "<div class='how-item-title'>1. Getting Started</div>" +
+          "<p>YASA has scored the entire night into 30-second epochs. Now it is time for a manual review." + resumedAuto + "</p>" +
+          "<ul class='how-modes-list'>" +
+            fsBullet +
+          "</ul>" +
         "</div>" +
         "<div class='how-item'>" +
-          "<div class='how-item-title'>Workflow &amp; controls</div>" +
-          "<ol class='how-modes-list'>" +
-            "<li>Step through flagged epochs with <strong>◀ Prev Flag</strong> / <strong>▶ Next Flag</strong>, or move epoch-by-epoch with <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong> (<code>←</code> / <code>→</code>). By default, only flagged, edited, <code>ART</code>, and <code>+MA</code> epochs show clickable dots on the hypnogram; check <strong>Show All Epochs</strong> to reveal and select high-confidence epochs too, or toggle <strong>Confidence %</strong> to overlay YASA's confidence trace.</li>" +
-            "<li>Inspect YASA's per-stage probabilities in the right sidebar alongside the <strong>Diagnostic</strong> reason tags (<code>Transition</code>, <code>Narrow Margin</code>, <code>Low Agreement</code>, <code>N1 Uncertainty</code>, <code>Forced Wake</code>) in the summary bar (and in the sidebar in <strong>⛶ Full Screen</strong>).</li>" +
-            waveDisplayLine +
-            waveRulerLine +
-            "<li>Override stages with the toolbar buttons or keys (<code>0</code>=W, <code>1</code>=N1, <code>2</code>=N2, <code>3</code>=N3, <code>5</code>=REM, <code>F</code>=ART, <code>G</code>=+MA; <code>S4</code> is toolbar-only). With <strong>Auto-Advance</strong> checked, assigning a single epoch's stage jumps to the next unedited flagged epoch; toggling <strong>+ MA</strong> (<code>G</code>) or batch-editing multiple epochs never auto-advances.</li>" +
-            "<li>Open <strong>Export</strong> below when review is complete.</li>" +
-          "</ol>" +
+          "<div class='how-item-title'>2. Navigating the Hypnogram</div>" +
+          "<ul class='how-modes-list'>" +
+            hypnoMoveSelectBullet +
+            "<li><strong>Flagged epochs (red):</strong> Red dots mark epochs where YASA's confidence fell below your selected threshold. The panel on the right shows YASA's stage probabilities for the selected epoch.</li>" +
+            "<li><strong>Move left or right:</strong> Press <code>←</code> / <code>→</code> (or click <strong>◀ Prev Ep</strong> / <strong>▶ Next Ep</strong>) to step through neighboring epochs. You do not need to enable <strong>Show All Epochs</strong> to do this.</li>" +
+            "<li><strong>Show All Epochs:</strong> Only flagged and edited epochs show clickable dots by default. Check <strong>Show All Epochs</strong> to display and click unflagged epochs on the hypnogram too.</li>" +
+            hypnoMultiSelectBullet +
+          "</ul>" +
         "</div>" +
-        "<div class='how-tip'><strong>Tip:</strong> Batch-stage multiple epochs using <strong>Box Select</strong>, <code>Shift</code> + Drag, or <code>Ctrl/Cmd</code> + Click on the hypnogram (<code>X</code> clears selection), and use <strong>↩️ Revert</strong> (<code>Backspace</code> / <code>Ctrl/Cmd+Z</code>) to undo.</div>";
+        "<div class='how-item'>" +
+          "<div class='how-item-title'>3. Scoring &amp; Keyboard Shortcuts</div>" +
+          "<p>You can score epochs with the stage buttons in the top bar, or use keyboard shortcuts (recommended for faster review). In Full Screen mode, click <strong>⌨ Keys</strong> to show or hide the shortcut legend at any time.</p>" +
+          "<ul class='how-modes-list'>" +
+            "<li><strong>Auto-Advance:</strong> Once you score a single epoch, Onera automatically jumps to the next flagged epoch (uncheck <strong>Auto-Advance</strong> to stay in place). Adding <strong>+ MA</strong> or scoring multiple epochs at once does not jump ahead.</li>" +
+            "<li><strong>Stages:</strong> <code>0</code> = W · <code>1</code> = N1 · <code>2</code> = N2 · <code>3</code> = N3 · <code>5</code> = REM · <code>F</code> = ART · <code>G</code> = + MA <em>(YASA does not score micro-arousals, so tag them manually if needed; <code>S4</code> is on the top bar for R&amp;K)</em>.</li>" +
+            sharedShortcutBullets +
+          "</ul>" +
+        "</div>" +
+        waveformToolsSection +
+        finishTip;
     }
   }
 
@@ -141,18 +192,18 @@
       onSelectEpochs: function (evt) {
         if (!state.session) return;
         var mx = Math.max(0, state.session.n_ep - 1);
-        // Restrict clicks/box-selects to visible markers when Show All is off so hidden normal epochs aren't selected.
+        var curSet = new Set(state.selectedEps);
+        // Restrict clicks/box-selects to visible markers (plus currently selected epochs) when Show All is off so hidden normal epochs aren't selected.
         var validSet = state.session.is_manual_mode || state.showAll
           ? null
           : new Set(state.session.epochs.final_stage.reduce(function (acc, st, idx) {
-              if (state.session.epochs.is_flagged[idx] || state.session.epochs.is_manual_edit[idx] || state.session.epochs.has_ma[idx] || st === "ART") acc.push(idx);
+              if (state.session.epochs.is_flagged[idx] || state.session.epochs.is_manual_edit[idx] || state.session.epochs.has_ma[idx] || st === "ART" || curSet.has(idx)) acc.push(idx);
               return acc;
             }, []));
         var idxs = (evt.epochs || []).filter(function (i) {
           return i >= 0 && i <= mx && (!validSet || validSet.has(i));
         });
         if (!idxs.length) return;
-        var curSet = new Set(state.selectedEps);
         if (evt.type === "click" && idxs.length === 1) {
           var ep = idxs[0];
           if (evt.additive) {
@@ -449,10 +500,10 @@
       if (!state.session) return;
       state.showAll = $("chk_show_all").checked;
       if (!state.showAll) {
-        // Prune hidden normal epochs from selection so shortcuts cannot silently edit them.
+        // Keep the active epoch selected (if currently selected) while pruning other hidden normal epochs.
         var ep = state.session.epochs;
         state.selectedEps = state.selectedEps.filter(function (i) {
-          return ep.is_flagged[i] || ep.is_manual_edit[i] || ep.final_stage[i] === "ART" || ep.has_ma[i];
+          return i === state.activeEp || ep.is_flagged[i] || ep.is_manual_edit[i] || ep.final_stage[i] === "ART" || ep.has_ma[i];
         });
       }
       views.hypno.updateState(S.computeHypnoDerived(), state.activeEp, state.selectedEps, false);

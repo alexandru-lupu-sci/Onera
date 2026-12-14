@@ -55,30 +55,38 @@
       </div>
 
       <div id="about_panel" class="about-panel hidden">
+        <p class="about-lead">
+          View, rename, delete, and convert event or sleep-stage markers across one file or an entire study folder, without ever modifying your original files.
+        </p>
         <div class="about-grid">
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Read-Only &amp; 10 Supported Formats</span></div>
-            <p>MarkerEditor reads headers and markers from <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, <code>.gdf</code>, <code>.vmrk</code>, <code>.Markers</code>, BIDS <code>_events.tsv</code>, and MNE <code>_annotations.csv</code> without loading full waveforms into RAM. Your input folder stays strictly read-only; exports always write to a separate folder (or <code>onera_exports</code>).</p>
+            <div class="about-card-head"><span class="about-card-title">1. Scan Your Folder (Read-Only)</span></div>
+            <p>Select your <strong>Input Folder</strong> and click <strong>Scan Folder</strong>. MarkerEditor reads only marker data. It never edits your source files &mdash; they remain completely untouched.</p>
+            <p><strong>Supported formats:</strong> <code>.vhdr</code>, <code>.edf</code>, <code>.bdf</code>, <code>.fif</code>/<code>.fif.gz</code>, <code>.set</code>, <code>.gdf</code>, <code>.vmrk</code>, <code>.Markers</code>, BIDS <code>_events.tsv</code>, and MNE <code>_annotations.csv</code>.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Files vs. Checked Scope</span></div>
-            <p>Click any file row to inspect its timeline. The checkboxes control which files receive bulk edits and get exported. Switch scope between <strong>Active File</strong>, <strong>Selected</strong> (use <code>Shift+Click</code> for ranges, or <strong>All</strong>, <strong>None</strong>, and <strong>Invert</strong>), and <strong>All</strong>.</p>
+            <div class="about-card-head"><span class="about-card-title">2. Choose Which Files to Edit</span></div>
+            <p>Click any file in the list to inspect its timeline. Use the scope bar (<strong>Active File</strong> / <strong>Selected</strong> / <strong>All</strong>) and file checkboxes to choose which files receive bulk edits and get exported.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Timeline, 24h Clock &amp; Hypnogram</span></div>
-            <p>Scroll to zoom and drag to pan across elapsed time and 24h clock time, which appears automatically when a recording has a start timestamp. Recordings with scored sleep stages (<code>W</code>, <code>N1</code>&ndash;<code>N3</code>, <code>REM</code>) show a toggleable background <strong>Hypnogram</strong> behind the event pins.</p>
+            <div class="about-card-head"><span class="about-card-title">3. Inspect the Timeline</span></div>
+            <p>Scroll to zoom in or out and drag in the top timeline panel to inspect how markers are distributed across the selected recording.</p>
+            <p>If a file includes scored sleep stages (<code>W</code>, <code>N1</code>, &hellip;), toggle <strong>Hypnogram</strong> to view them.</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Bulk Inventory vs. Single-Pin Edits</span></div>
-            <p>In <strong>Marker Inventory</strong>, <strong>Count</strong> shows <code>active file / checked files</code> (for example, <code>0 / 985</code> means 0 in the active file out of 985 across checked files). Type a new label and click <strong>Validate</strong> (<code>Enter</code>) to rename across checked files (reusing an existing label merges them), or click <strong>Remove</strong>. Click any pin or stage segment on the timeline to edit or delete that single occurrence, and use <strong>Undo</strong> (<code>Ctrl+Z</code>) to revert up to 60 steps.</p>
+            <div class="about-card-head"><span class="about-card-title">4. Edit Markers (Bulk or Single)</span></div>
+            <p><strong>Bulk edits:</strong> In <strong>Marker Inventory</strong>, <strong>Count</strong> shows <code>this file / checked files</code>. Type a new name and click <strong>Validate</strong> (<code>Enter</code>) to rename across the selected files, or click <strong>Remove</strong> to remove that marker or sleep stage from the selected recordings.</p>
+            <p><strong>Single edits:</strong> Click any marker or stage on the timeline to edit or delete just that one event. Use <strong>Undo</strong> (<code>Ctrl+Z</code> / <code>Cmd+Z</code>) to step back (up to 60 edits).</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">BrainVision Sidecars vs. Full Copy</span></div>
-            <p>For <code>.vhdr</code> recordings, <strong>Marker sidecars only</strong> (on by default) writes just the edited <code>.vmrk</code> files in kilobytes, which is fast when pointing downstream tools such as Pre-Awakening&rsquo;s <em>Markers / Scoring Path</em> to the output folder. Uncheck it to copy the full <code>.vhdr</code> + <code>.vmrk</code> + <code>.eeg</code> triplet with updated header links so the output folder opens standalone.</p>
+            <div class="about-card-head"><span class="about-card-title">5. Export &amp; Convert Formats</span></div>
+            <p>Pick a separate <strong>Output Folder</strong> where you want to save the new files (or click <strong>Use &ldquo;onera_exports&rdquo; subfolder</strong>), choose an <strong>Export Format</strong>, and click <strong>Export Copy to Output Folder</strong>.</p>
+            <p>Keep <strong>Same as Input</strong> to preserve each file&rsquo;s format (except read-only <code>.gdf</code>), export any file to <code>.vmrk</code>, <code>.Markers</code>, <code>_events.tsv</code>, or <code>_annotations.csv</code>, or convert EEG recordings to <strong>BrainVision</strong>, <strong>EDF</strong>, or <strong>FIF</strong> (marker-only files are skipped for recording formats).</p>
           </div>
           <div class="about-card">
-            <div class="about-card-head"><span class="about-card-title">Format Conversion Rules</span></div>
-            <p>Choose <strong>Same as Input</strong> to keep each file&rsquo;s original format (all formats except read-only <code>.gdf</code>), or export any input to <code>.vmrk</code>, <code>.Markers</code>, BIDS <code>_events.tsv</code>, or MNE <code>_annotations.csv</code>. Full waveform conversions with embedded markers (<strong>BrainVision</strong>, <strong>EDF</strong>, and <strong>FIF</strong>) apply only to EEG recordings; standalone marker files are skipped automatically.</p>
+            <div class="about-card-head"><span class="about-card-title">6. BrainVision: Marker-Only vs. Full Copy</span></div>
+            <p>For <code>.vhdr</code> recordings, <strong>Marker sidecars only</strong> is checked by default. It saves only the small edited <code>.vmrk</code> marker files instead of copying large <code>.eeg</code> files, and works directly with Onera Pre-Awakening&rsquo;s <em>Markers / Scoring Path</em>.</p>
+            <p>Uncheck it if you need a full standalone copy (<code>.vhdr</code> + <code>.vmrk</code> + <code>.eeg</code>) in the output folder.</p>
           </div>
         </div>
       </div>
@@ -213,7 +221,7 @@
             </div>
             <div class="inventory-controls">
               <input id="label_filter_input" type="text" class="text-input text-input-sm" placeholder="Filter labels..." aria-label="Filter marker labels" />
-              <button type="button" id="undo_btn" class="btn btn-sm" disabled title="Undo last edit (Ctrl+Z)">Undo</button>
+              <button type="button" id="undo_btn" class="btn btn-sm" disabled title="Undo last edit (Ctrl+Z / Cmd+Z)">Undo</button>
               <button type="button" id="reset_edits_btn" class="btn btn-sm" disabled>Reset All Changes</button>
             </div>
           </div>

@@ -13,6 +13,7 @@
   var fmtClk = R.fmtClk;
   var fmtScaleTick = R.fmtScaleTick;
   var isEogChannel = R.isEogChannel;
+  var DEFAULT_AMP_SCALE_UV = R.DEFAULT_AMP_SCALE_UV || 50;
   var resolveEffectiveYlim = R.resolveEffectiveYlim;
   var fmtRulerAmp = R.fmtRulerAmp;
   var fillRoundRect = R.fillRoundRect;
@@ -45,7 +46,6 @@
     var w60 = document.getElementById("onera_win_60");
     var w90 = document.getElementById("onera_win_90");
     var ampSel = document.getElementById("onera_amp_scale");
-    var ampAutoOpt = ampSel ? ampSel.querySelector('option[value="0"]') : null;
     var addSel = document.getElementById("onera_add_ch_select");
     var titleEl = document.getElementById("onera_wave_title");
 
@@ -97,7 +97,7 @@
       chs: [],
       cols: 1,
       winSec: 30,
-      ampScale: 0,
+      ampScale: DEFAULT_AMP_SCALE_UV,
       viewStartSec: 0,
       hlEp: 0,
       hoverRemove: -1,
@@ -194,9 +194,9 @@
       return null;
     }
 
-    /** Apply a new EEG/EOG half-scale (`nv` uV, `0` = Auto), stretch-preview immediately, and rebake crisply after 75 ms. */
+    /** Apply a new EEG/EOG half-scale (`nv` uV), stretch-preview immediately, and rebake crisply after 75 ms. */
     function triggerAmpScaleChange(nv) {
-      st.ampScale = nv;
+      st.ampScale = (isFinite(nv) && nv > 0) ? Number(nv) : DEFAULT_AMP_SCALE_UV;
       saveSessionView();
       cancelPrebake();
       cancelWinRefine();
@@ -449,66 +449,23 @@
       };
     }
 
-    /** Return auto half-scale (`ylim`, defaulting to 100) for `chObj`, checking active then visible cached epochs. */
-    function getChannelAutoYlim(chObj, activeEp, k0, k1) {
-      if (!chObj) return 100;
-      var ent = epochCache.get(epochCacheKey(chObj.name, activeEp));
-      if (ent && isFinite(ent.ylim) && ent.ylim > 0) return Number(ent.ylim);
-      for (var ep = k0; ep <= k1; ep++) {
-        if (ep === activeEp) continue;
-        ent = epochCache.get(epochCacheKey(chObj.name, ep));
-        if (ent && isFinite(ent.ylim) && ent.ylim > 0) return Number(ent.ylim);
-      }
-      return (isFinite(chObj.ylim) && chObj.ylim > 0) ? Number(chObj.ylim) : 100;
-    }
-
-    /** Compute the median auto half-scale (`uV`) across visible EEG (or fallback EOG) channels, or `null`. */
-    function getActiveAutoEegYlim() {
-      if (!sessionMeta || !st.chs || !st.chs.length) return null;
-      var nEp = sessionMeta.nEp || 1;
-      var activeEp = Math.max(0, Math.min(nEp - 1, st.hlEp));
-      var vs = winAnim ? winAnim.curVs : st.viewStartSec;
-      var ws = winAnim ? winAnim.curWin : st.winSec;
-      var ve = vs + ws;
-      var k0 = Math.max(0, Math.floor(vs / 30.0));
-      var k1 = Math.min(nEp - 1, Math.floor(Math.max(vs, ve - 1e-4) / 30.0));
-      var eegVals = [], eogVals = [];
-      for (var i = 0; i < st.chs.length; i++) {
-        var c = st.chs[i];
-        if (!c) continue;
-        if (isEogChannel(c)) eogVals.push(resolveEffectiveYlim(c, 0, getChannelAutoYlim(c, activeEp, k0, k1)));
-        else if (c.type === "eeg") eegVals.push(getChannelAutoYlim(c, activeEp, k0, k1));
-      }
-      var vals = eegVals.length ? eegVals : eogVals;
-      if (!vals.length) return null;
-      vals.sort(function (a, b) { return a - b; });
-      var mid = Math.floor(vals.length / 2);
-      return (vals.length % 2 === 1) ? vals[mid] : 0.5 * (vals[mid - 1] + vals[mid]);
-    }
-
-    /** Format the Auto amplitude `<option>` label (`"Auto (±N uV)"` or `"Amp: Auto"`). */
-    function formatAutoAmpLabel(yl) {
-      if (yl === null || !isFinite(yl) || yl <= 0) return "Amp: Auto";
-      return "Auto (\u00b1" + Math.max(1, Math.round(yl)) + " \u00b5V)";
-    }
-
-    /** Read non-negative amplitude options (`0` = Auto, plus fixed `uV`) from `#onera_amp_scale` in dropdown order. */
+    /** Read positive fixed amplitude options (`uV`) from `#onera_amp_scale` in dropdown order. */
     function getAmpScaleOptions() {
       var vals = [];
       if (ampSel && ampSel.options && ampSel.options.length) {
         for (var i = 0; i < ampSel.options.length; i++) {
           var n = parseInt(ampSel.options[i].value, 10);
-          if (!isNaN(n) && n >= 0 && vals.indexOf(n) < 0) vals.push(n);
+          if (!isNaN(n) && n > 0 && vals.indexOf(n) < 0) vals.push(n);
         }
       }
-      if (!vals.length) return [0, 35, 50, 75, 100, 150, 200];
+      if (!vals.length) return [35, 50, 75, 100, 150, 200];
       return vals;
     }
 
-    /** Pick the next/previous amplitude scale option in dropdown order (including `0` = Auto). */
+    /** Pick the next (`delta > 0`) or previous (`delta < 0`) fixed amplitude scale option in dropdown order. */
     function resolveAmpStepTarget(curScale, delta, options) {
       var dir = delta < 0 ? -1 : 1;
-      var cur = (isFinite(curScale) && curScale > 0) ? Number(curScale) : 0;
+      var cur = (isFinite(curScale) && curScale > 0) ? Number(curScale) : DEFAULT_AMP_SCALE_UV;
       var curIdx = options.indexOf(cur);
       if (curIdx >= 0) {
         return options[Math.max(0, Math.min(options.length - 1, curIdx + dir))];
@@ -548,11 +505,7 @@
       if (w60) w60.classList.toggle("is-active", st.winSec === 60);
       if (w90) w90.classList.toggle("is-active", st.winSec === 90);
       if (ampSel) {
-        if (ampAutoOpt) {
-          var nextAutoLabel = formatAutoAmpLabel(getActiveAutoEegYlim());
-          if (ampAutoOpt.textContent !== nextAutoLabel) ampAutoOpt.textContent = nextAutoLabel;
-        }
-        var ampVal = String(st.ampScale || 0);
+        var ampVal = String((isFinite(st.ampScale) && st.ampScale > 0) ? st.ampScale : DEFAULT_AMP_SCALE_UV);
         if (ampSel.value !== ampVal) ampSel.value = ampVal;
       }
     }
@@ -1883,6 +1836,7 @@
       }
 
       var epLabelBoxesByCol = [];
+      var epY = hasAnyEvents ? 15 : 4;
       for (var colI = 0; colI < cols; colI++) {
         epLabelBoxesByCol[colI] = [];
         var rowsInCol = cols === 2 ? (colI === 0 ? Math.ceil(nCh / 2) : Math.floor(nCh / 2)) : nRows;
@@ -1890,27 +1844,31 @@
         var yColBot = padT + rowsInCol * chH + (rowsInCol - 1) * gapY;
         var cPlot = colOrigins[colI] + padL;
 
-        if (wt.epBoundOverlay) {
+        if (wt.epBoundOverlay && epLineBnds.length) {
           ctx.save();
-          ctx.strokeStyle = wt.epBoundOverlay;
-          ctx.lineWidth = 1.0;
-          ctx.setLineDash([4, 3]);
-          var ebOv0 = Math.ceil(vs / 30.0) * 30.0;
-          for (var ebOv = ebOv0; ebOv <= ve; ebOv += 30.0) {
-            if (ebOv > vs + 0.05 && ebOv < ve - 0.05) {
-              var ebxOv = snapHalf(cPlot + ((ebOv - vs) / ws) * plotW);
+          ctx.setLineDash([]);
+          for (var ebiOv = 0; ebiOv < epLineBnds.length; ebiOv++) {
+            var ebxOv = snapHalf(cPlot + ((epLineBnds[ebiOv] - vs) / ws) * plotW);
+            if (ebxOv <= cPlot + 0.8 || ebxOv >= cPlot + plotW - 0.8) continue;
+            if (wt.epBoundHalo) {
+              ctx.strokeStyle = wt.epBoundHalo;
+              ctx.lineWidth = 3.2;
               ctx.beginPath();
-              ctx.moveTo(ebxOv, padT);
-              ctx.lineTo(ebxOv, yColBot);
+              ctx.moveTo(ebxOv, padT + 0.5);
+              ctx.lineTo(ebxOv, yColBot - 0.5);
               ctx.stroke();
             }
+            ctx.strokeStyle = wt.epBoundOverlay;
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.moveTo(ebxOv, epY);
+            ctx.lineTo(ebxOv, yColBot);
+            ctx.stroke();
           }
-          ctx.setLineDash([]);
           ctx.restore();
         }
 
         ctx.font = "700 9px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "top";
-        var epY = hasAnyEvents ? 15 : 4;
         var lastEpRx = -1e9;
         for (var ek2 = k0; ek2 <= k1; ek2++) {
           var exStart = Math.max(vs, ek2 * 30.0), exEnd = Math.min(ve, (ek2 + 1) * 30.0);
@@ -3027,7 +2985,7 @@
     if (ampSel) {
       ampSel.onchange = function () {
         var nv = parseInt(ampSel.value, 10);
-        if (isNaN(nv)) nv = 0;
+        if (isNaN(nv) || nv <= 0) nv = DEFAULT_AMP_SCALE_UV;
         ampSel.blur();
         if (st.ampScale !== nv) {
           triggerAmpScaleChange(nv);
@@ -3104,7 +3062,8 @@
           st.chs = saved.chs.slice();
           st.cols = saved.cols === 2 ? 2 : 1;
           st.winSec = (saved.winSec === 60 || saved.winSec === 90) ? saved.winSec : 30;
-          st.ampScale = Number(saved.ampScale || 0);
+          var savedAmp = Number(saved.ampScale);
+          st.ampScale = (isFinite(savedAmp) && savedAmp > 0) ? savedAmp : DEFAULT_AMP_SCALE_UV;
           if (saved.show75Guide !== undefined) st.show75Guide = Boolean(saved.show75Guide);
         } else {
           var chList = [];
@@ -3116,7 +3075,7 @@
           st.chs = chList;
           st.cols = 1;
           st.winSec = 30;
-          st.ampScale = 0;
+          st.ampScale = DEFAULT_AMP_SCALE_UV;
         }
         st.hlEp = Math.max(0, Math.min(sessionMeta.nEp - 1, activeEp || 0));
         st.viewStartSec = alignedViewSec(st.hlEp, st.winSec);
@@ -3273,12 +3232,12 @@
         return st.chs.map(function (c) { return c.name; });
       },
 
-      /** Step the EEG/EOG amplitude scale down (`delta > 0`) or up (`delta < 0`) across `#onera_amp_scale` options (including Auto). */
+      /** Step the EEG/EOG amplitude scale down (`delta > 0`) or up (`delta < 0`) across `#onera_amp_scale` options. */
       stepAmpScale: function (delta) {
         if (!sessionMeta || !delta) return;
         var options = getAmpScaleOptions();
         var rawScale = Number(st.ampScale);
-        var cur = (isFinite(rawScale) && rawScale > 0) ? rawScale : 0;
+        var cur = (isFinite(rawScale) && rawScale > 0) ? rawScale : DEFAULT_AMP_SCALE_UV;
         var nv = resolveAmpStepTarget(cur, delta, options);
         if (nv !== st.ampScale) {
           triggerAmpScaleChange(nv);

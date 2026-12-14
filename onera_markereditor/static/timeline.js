@@ -15,6 +15,7 @@
       text: "#334155",
       subtext: "#64748b",
       stageMuted: "#94a3b8",
+      hypnoRiser: "#526278",
       selRing: "#0f172a",
       selHalo: "rgba(37, 99, 235, 0.28)",
       pinBorder: "#ffffff",
@@ -30,6 +31,7 @@
       text: "#cbd5e1",
       subtext: "#7f91ab",
       stageMuted: "#556882",
+      hypnoRiser: "#90a7c7",
       selRing: "#f1f5f9",
       selHalo: "rgba(110, 164, 222, 0.34)",
       pinBorder: "#0a0f17",
@@ -45,6 +47,7 @@
       text: "#d4d8de",
       subtext: "#848b96",
       stageMuted: "#4b525e",
+      hypnoRiser: "#98a1ae",
       selRing: "#f8fafc",
       selHalo: "rgba(106, 142, 179, 0.36)",
       pinBorder: "#000000",
@@ -585,10 +588,11 @@
       ctx.rect(padL, yTop - 4, plotW, ySpan + 8);
       ctx.clip();
 
-      // Subtle vertical transition risers between contiguous stage steps
-      ctx.strokeStyle = pal.axis;
-      ctx.lineWidth = 0.9;
-      ctx.globalAlpha = hasSelection ? 0.12 : 0.22;
+      // Vertical transition risers between contiguous stage steps
+      ctx.strokeStyle = pal.hypnoRiser;
+      ctx.lineWidth = 1.15;
+      ctx.lineCap = "butt";
+      ctx.globalAlpha = hasSelection ? 0.24 : 0.56;
       ctx.beginPath();
       for (var ti = 1; ti < segs.length; ti++) {
         var prevSeg = segs[ti - 1];

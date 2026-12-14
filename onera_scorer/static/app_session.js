@@ -17,7 +17,7 @@
 
   /**
    * Derive canvas-ready hypnogram arrays and decluttered dot/label indices from `state.session`.
-   * @returns {Object} Derived `{stageY, s2StageY, s2DiffMask, artIdx, maIdx, visIdx, visKind, visR, visHover, lblIdx, lblEd, hasS4, hasUns}`.
+   * @returns {Object} Derived `{stageY, s2StageY, s2DiffMask, artIdx, maIdx, visIdx, visKind, visR, visHover, allHover, lblIdx, lblEd, hasS4, hasUns}`.
    */
   function computeHypnoDerived() {
     var sess = state.session;
@@ -145,6 +145,7 @@
       visKind: visKind,
       visR: visR,
       visHover: visHover,
+      allHover: hovers,
       lblIdx: lblIdx,
       lblEd: lblEd,
       hasS4: Boolean(sess.has_s4),

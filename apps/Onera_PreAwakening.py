@@ -1,4 +1,4 @@
-"""Standalone launcher for Onera PreAwakening (FastAPI + Uvicorn + vanilla HTML5/JS)."""
+"""Standalone launcher for Onera Pre-Awakening (FastAPI + Uvicorn + vanilla HTML5/JS)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from onera_preawakening.backend import app, lifecycle  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Forward CLI arguments to ``run_standalone_app`` for Onera PreAwakening.
+    """Forward CLI arguments to ``run_standalone_app`` for Onera Pre-Awakening.
 
     Args:
         argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         Integer process exit code returned by ``run_standalone_app``.
     """
-    return run_standalone_app("Onera PreAwakening", app, lifecycle, argv=argv)
+    return run_standalone_app("Onera Pre-Awakening", app, lifecycle, argv=argv)
 
 
 if __name__ == "__main__":

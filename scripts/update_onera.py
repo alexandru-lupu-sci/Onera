@@ -657,11 +657,19 @@ def _is_preserved(name: str) -> bool:
 
 
 def _copy_file_with_perms(src: Path, dst: Path) -> None:
-    """Copy ``src`` to ``dst`` with metadata and restore POSIX ``+x`` on launcher scripts."""
+    """Copy ``src`` to ``dst`` with metadata, normalize launcher line endings, and restore POSIX ``+x``."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
+    lower_name = dst.name.lower()
+    suffix = dst.suffix.lower()
+    if suffix in (".bat", ".cmd") or lower_name == "first_launch_windows.txt":
+        raw = dst.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+        dst.write_bytes(raw)
+    elif suffix in EXECUTABLE_SUFFIXES or lower_name == "first_launch_macos.txt":
+        raw = dst.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        dst.write_bytes(raw)
     # zipfile.extractall() strips Unix mode bits, so restore +x on macOS/Linux launchers.
-    if os.name != "nt" and dst.suffix.lower() in EXECUTABLE_SUFFIXES:
+    if os.name != "nt" and suffix in EXECUTABLE_SUFFIXES:
         mode = dst.stat().st_mode
         dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
@@ -740,7 +748,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
     except PermissionError as exc:
         raise UpdaterError(
             f"Could not overwrite a locked file ({exc.filename or exc}).\n"
-            "Please close Onera (including any open SleepScorer, PreAwakening, or MarkerEditor windows) "
+            "Please close Onera (including any open SleepScorer, Pre-Awakening, or MarkerEditor windows) "
             "and try updating again."
         ) from exc
     except OSError as exc:
@@ -748,7 +756,7 @@ def apply_update_from_dir(source_root: Path, target_root: Path = APP_DIR) -> int
         if getattr(exc, "winerror", None) in (5, 32, 33):
             raise UpdaterError(
                 f"A file is currently in use ({exc.filename or exc}).\n"
-                "Please close Onera (including any open SleepScorer, PreAwakening, or MarkerEditor windows) "
+                "Please close Onera (including any open SleepScorer, Pre-Awakening, or MarkerEditor windows) "
                 "and try updating again."
             ) from exc
         raise UpdaterError(f"Failed while updating files: {exc}") from exc

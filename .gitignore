@@ -4,12 +4,19 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # Onera local sessions, preferences, downloads & local AI notes
 .onera_sessions/
 .onera_prefs.json
+.onera_prefs_*.tmp
+.onera_write_probe_*.tmp
+.onera_tmp_*
+.onera_bv_tmp_*
 .onera_backups/
 *.onera.json
+onera_exports/
 Downloads/
 Onera-*.zip
 GEMINI.md
